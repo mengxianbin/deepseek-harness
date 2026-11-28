@@ -147,6 +147,12 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(rowDeclarations('.time')?.get('margin-inline-end')).toBe('-1px')
   })
 
+  it('pins the workspace group header at the seat top while its section scrolls (header-sticky-1113)', () => {
+    expect(rowDeclarations('.projectRow')?.get('position')).toBe('sticky')
+    expect(rowDeclarations('.projectRow')?.get('top')).toBe('0')
+    expect(rowDeclarations('.projectRow')?.get('background-color')).toBe('var(--dsw-specific-sidebar-fill)')
+  })
+
   it('left-aligns the whole header row now that the title label is gone (2026-11-26)', () => {
     // No 工作区 / 会话 label leads the row any more, so the search control and
     // every icon after it pack against the left edge instead of floating right.
