@@ -684,6 +684,7 @@ export function apply(ctx: Context, config: Config): void {
     webCtx.effect(() => webCtx.webServer.register({
       kind: 'exact',
       path: STATE_PATH,
+      auth: 'anonymous',
       handler: (req, res) => {
         if (!isLoopbackProbeRequest(req)) {
           res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
