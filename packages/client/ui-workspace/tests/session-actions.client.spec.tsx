@@ -8,7 +8,7 @@ import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
  * subject. The browser and the slot machinery stay out; the assembled
  * chain lives in rename-assembly.client.spec.
  */
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -28,7 +28,7 @@ import type {
   SessionRenameDialogInjected, SessionRenameTarget,
 } from '../src/client/contract/slots.ts'
 import {
-  ArchiveSessionRowButton, SessionArchiveConfirmDialog,
+  ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
 import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
@@ -177,6 +177,118 @@ describe('archive action', () => {
     render(<ArchiveSessionRowButton {...actionRow} {...archive} blank />)
     fireEvent.click(screen.getByRole('button', { name: '归档会话' }))
     expect(archive.archiveSession).toHaveBeenCalledWith(sid('one'))
+  })
+})
+
+// archive-managed-rowbtn-1129: the managed档 toggle seated order 90 (left of
+// the archive button's 100). Its faces mirror the settings archive card's
+// button word for word — effective档 label + （默认） suffix, one click flips
+// the override both ways, and an answer the service cannot produce stays
+// greyed on 托管档不可读 instead of presenting a default as a fact.
+describe('archive managed档 toggle', () => {
+  /** The toggle's only injected share: the archived membership that hides it. */
+  const managedShare = (archived: readonly string[] = []) => ({ useArchived: hook(idSet(...archived)) })
+
+  /** One row's answer, echoing the addressed id the way the route does. */
+  const answer = (mode: 'managed' | 'non-managed', source: 'default' | 'override'): Response => ({
+    ok: true,
+    json: async () => ({ ok: true, results: [{ id: ROW.sessionId, mode, source, sessionType: 'bot-worker' }] }),
+  } as unknown as Response)
+
+  const fetchMock = vi.fn<typeof fetch>()
+  beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  /** The body one POST carried, parsed. */
+  const postedBody = (call: number): unknown => {
+    const raw = fetchMock.mock.calls[call]?.[1]?.body
+    if (typeof raw !== 'string') throw new Error(`POST #${String(call)} carried no JSON body`)
+    return JSON.parse(raw) as unknown
+  }
+
+  it('shows the loading face until the answer lands and never flips from it', () => {
+    fetchMock.mockReturnValue(new Promise(() => {}) as unknown as ReturnType<typeof fetch>)
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = screen.getByRole('button', { name: '托管档…' })
+    expect(button.getAttribute('data-unavailable')).toBe('true')
+    fireEvent.click(button)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('labels the effective档, keeps （默认） only while the type default is in force, and flips both ways', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    expect(fetchMock).toHaveBeenCalledWith('/api/dsh-session-archive/managed', expect.objectContaining({ method: 'POST' }))
+    const button = await screen.findByRole('button', { name: '非托管（默认）' })
+    expect(button.getAttribute('data-unavailable')).toBeNull()
+
+    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: '托管' })
+    expect(postedBody(1)).toEqual({ ids: ['one'], mode: 'managed' })
+
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'override'))
+    fireEvent.click(screen.getByRole('button', { name: '托管' }))
+    await screen.findByRole('button', { name: '非托管' })
+    expect(postedBody(2)).toEqual({ ids: ['one'], mode: 'non-managed' })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('fails closed on an unreadable档: grey 托管档不可读, never a guessed default', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '托管档不可读' })
+    expect(button.getAttribute('data-unavailable')).toBe('true')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button)
+    // An unreadable face writes nothing: one read, no flip attempt.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the last true label when a flip is refused and raises the failure on the hint', async () => {
+    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '托管' })
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) } as unknown as Response)
+    fireEvent.click(button)
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(2) })
+    // The label stays the truth (the override did not move) and the button
+    // remains clickable, so the operator can retry.
+    await waitFor(() => { expect(screen.getByRole('button', { name: '托管' }).getAttribute('data-unavailable')).toBeNull() })
+  })
+
+  it('offers nothing on an archived row, and reads nothing without archive access', () => {
+    fetchMock.mockResolvedValue(answer('managed', 'default'))
+    const archived = render(<ArchiveManagedRowButton {...actionRow} {...managedShare(['one'])} />)
+    expect(archived.container.innerHTML).toBe('')
+    archived.unmount()
+    const useSessionAccess = vi.fn(() => false)
+    const refused = render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} useSessionAccess={useSessionAccess} />)
+    expect(refused.container.innerHTML).toBe('')
+    expect(useSessionAccess).toHaveBeenCalledWith(sid('one'), 'workspace/archiveSession')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  // The placement pair: apply.client.spec pins the registration order
+  // (archive-managed 90 before archive 100), and the strip renders its list
+  // in that order — so the toggle is the archive button's left neighbour.
+  it('seats the toggle left of the archive button', async () => {
+    fetchMock.mockResolvedValue(answer('managed', 'override'))
+    const view = render(
+      <>
+        <ArchiveManagedRowButton {...actionRow} {...managedShare()} />
+        <ArchiveSessionRowButton
+          {...actionRow}
+          useArchived={hook(idSet())}
+          archiveSession={vi.fn()}
+          unarchiveSession={vi.fn()}
+        />
+      </>,
+    )
+    const toggle = await screen.findByRole('button', { name: '托管' })
+    const archive = screen.getByRole('button', { name: '归档会话' })
+    expect(Boolean(toggle.compareDocumentPosition(archive) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    view.unmount()
   })
 })
 

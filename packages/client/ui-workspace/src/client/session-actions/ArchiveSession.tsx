@@ -9,8 +9,13 @@
  * The same entries restore an archived row; the notice a successful archive
  * raises and the diagnostics for Host rejections live in the injected
  * callbacks, not here.
+ *
+ * archive-managed-rowbtn-1129 adds the managed档 toggle beside them: the
+ * row-seated twin of the settings archive card's override button, registered
+ * order 90 (left of the archive button's 100) because the card was an entry
+ * the ruling found nobody could locate.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SessionActivity, SessionActivityItem } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Type-only: the family keys each provider merges; a key this program did not compile takes the generic line.
 import type {} from '@deepseek-ai/dsh-agent/types'
@@ -21,9 +26,10 @@ import {
   Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
+  ArchiveManagedInjected, ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionRowActionProps,
 } from '../contract/slots.ts'
+import { requestManagedState, setManagedState, type ManagedState } from './managed.ts'
 import { isStaleSeal, type SessionSealInfo } from './seal.ts'
 import css from '../rows/Rows.module.css'
 import browserCss from '../rows/WorkspaceBrowser.module.css'
@@ -49,6 +55,104 @@ export function ArchiveSessionRowButton({
         onClick={() => { (archived ? unarchiveSession : archiveSession)(sessionId) }}
       >
         {archived ? <IconUnarchiveOutlineRegular size={14} /> : <IconArchiveOutlineRegular size={14} />}
+      </button>
+    </Tooltip>
+  )
+}
+
+/**
+ * The managed档 face a row button renders: the answer has not landed yet,
+ * it landed (the effective mode plus where it came from), or the service
+ * could not be read — the last one is fail-closed, never a guessed default.
+ */
+type ManagedFace =
+  | { status: 'pending' }
+  | { status: 'ready'; state: ManagedState }
+  | { status: 'unreadable' }
+
+/**
+ * Hover button (order 90): the archive managed档 toggle, seated immediately
+ * LEFT of the archive button (order 100) — the placement ruling of
+ * archive-managed-rowbtn-1129, which moved it here out of the settings
+ * archive card because the card was an entry nobody could find.
+ *
+ * The wording and the flip are the settings card's own (single source of the
+ * semantics, see `managed.ts`): the label is the effective档 — `托管` /
+ * `非托管` — with the `（默认）` suffix while the session-type default is what
+ * is in force, one click writes the opposite override, and an answer the
+ * service cannot produce leaves the button greyed on `托管档不可读` instead of
+ * presenting a default as a fact. An archived row drops the toggle with the
+ * archive verb's own access seat gating it: the档 only governs live sessions.
+ * @param props - owner share, the access Hook, and the locale seat.
+ * @returns the toggle, or nothing for an archived or refused Session.
+ */
+export function ArchiveManagedRowButton({
+  sessionId, useArchived, useSessionAccess, t,
+}: SessionRowActionProps<ArchiveManagedInjected>) {
+  const archived = useArchived(set => set.has(sessionId))
+  const allowed = useSessionAccess(sessionId, 'workspace/archiveSession')
+  const [face, setFace] = useState<ManagedFace>({ status: 'pending' })
+  const [writeFailed, setWriteFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!allowed || archived) return
+    let cancelled = false
+    setFace({ status: 'pending' })
+    requestManagedState(sessionId).then((answer) => {
+      if (cancelled) return
+      setFace(answer === null ? { status: 'unreadable' } : { status: 'ready', state: answer })
+    }).catch(() => {
+      // Unreachable by contract (the read never rejects) but settled either
+      // way: a reject lands on the fail-closed face, never a guessed default.
+      if (!cancelled) setFace({ status: 'unreadable' })
+    })
+    return () => { cancelled = true }
+  }, [sessionId, allowed, archived])
+  if (archived || !allowed) return null
+  // `state` is the settled answer only: the pending and unreadable faces both
+  // read as null, which is what keeps a guess out of the label.
+  const state: ManagedState | null = face.status === 'ready' ? face.state : null
+  const modeWord = (value: ManagedState): string => t(value.mode === 'managed' ? 'actions.managed.on' : 'actions.managed.off')
+  const label = state !== null
+    ? `${modeWord(state)}${state.source === 'default' ? t('actions.managed.default') : ''}`
+    : t(face.status === 'pending' ? 'actions.managed.loading' : 'actions.managed.unknown')
+  const hint = writeFailed
+    ? t('actions.managed.writeFailed')
+    : state !== null
+      ? t('actions.managed.flip', { mode: modeWord(state) })
+      : label
+  const unavailable = state === null || busy
+  const flip = (): void => {
+    if (state === null || busy) return
+    const next: ManagedState['mode'] = state.mode === 'managed' ? 'non-managed' : 'managed'
+    setBusy(true)
+    setManagedState(sessionId, next).then((answer) => {
+      setBusy(false)
+      // A refused write keeps the label that is still true (the override did
+      // not move) and raises the failure on the hint; only a settled write
+      // refreshes the face.
+      if (answer === null) setWriteFailed(true)
+      else {
+        setFace({ status: 'ready', state: answer })
+        setWriteFailed(false)
+      }
+    }).catch(() => {
+      // Unreachable by contract (the call never rejects) but settled either
+      // way: a reject must not strand the row busy or silent.
+      setBusy(false)
+      setWriteFailed(true)
+    })
+  }
+  return (
+    <Tooltip label={hint} side="bottom" align="end" delayMs={500} portal>
+      <button
+        type="button"
+        className={css.managedAction}
+        data-unavailable={unavailable || undefined}
+        aria-disabled={unavailable || undefined}
+        onClick={flip}
+      >
+        {label}
       </button>
     </Tooltip>
   )

@@ -22,7 +22,7 @@ import {
   type WorkspaceViewStoreHandle,
 } from '../src/client/contract/slots.ts'
 import { WorkspaceBrowser } from '../src/client/rows/WorkspaceBrowser.tsx'
-import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from '../src/client/session-actions/ArchiveSession.tsx'
+import { ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from '../src/client/session-actions/ArchiveSession.tsx'
 import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
@@ -374,9 +374,10 @@ describe('ui-workspace apply', () => {
     expect(after.slots.entries('conversation.hero.workspace')[0]!.component).toBe(WorkspacePicker)
     // The row actions follow the browser's own declaration, whenever it lands.
     // FORK menu model = contextMenu 单属主 (Path B, merge对账): no menu.item
-    // slots; row actions = archive + pin (relay 摘除 with the freeze batch).
+    // slots; row actions = archive-managed + archive + pin (relay 摘除 with
+    // the freeze batch; archive-managed = archive-managed-rowbtn-1129).
     expect(after.slots.entries(MENU_ITEM)).toHaveLength(0)
-    expect(after.slots.entries(ROW_ACTION)).toHaveLength(2)
+    expect(after.slots.entries(ROW_ACTION)).toHaveLength(3)
     expect(after.slots.entries('shell.overlay')).toHaveLength(3)
   })
 
@@ -397,6 +398,9 @@ describe('ui-workspace apply', () => {
       .map(registration => [registration.options.id, registration.options.order, registration.component, registration.locale])
     expect(rows(MENU_ITEM)).toEqual([])
     expect(rows(ROW_ACTION)).toEqual([
+      // archive-managed-rowbtn-1129: order 90 seats the managed档 toggle LEFT
+      // of the archive button (100) — this tuple is its placement assertion.
+      ['archive-managed', 90, ArchiveManagedRowButton, 'workspace'],
       ['archive', 100, ArchiveSessionRowButton, 'workspace'],
       ['pin', 200, PinSessionRowButton, 'workspace'],
     ])
@@ -1416,7 +1420,9 @@ describe('ui-workspace apply', () => {
     const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
     await fiber.await()
     expect(b.slots.entries(MENU_ITEM)).toHaveLength(0)
-    expect(b.slots.entries(ROW_ACTION)).toHaveLength(2)
+    // archive-managed-rowbtn-1129: three row actions now (archive-managed 90,
+    // archive 100, pin 200) — they all leave with the browser teardown.
+    expect(b.slots.entries(ROW_ACTION)).toHaveLength(3)
     expect(b.slots.entries('shell.overlay')).toHaveLength(3)
     await fiber.dispose()
     expect(b.slots.entries('sidebar.workspaces')).toHaveLength(0)

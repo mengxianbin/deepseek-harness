@@ -539,6 +539,46 @@
   }
 }
 
+/* The managed档 toggle (archive-managed-rowbtn-1129) carries its mode as
+   text, so it sizes to the label instead of the icon footprint; the greyed
+   face and the focus/hover rules follow the gated-row-action ruling above
+   (stays focusable so Tooltip can say why it will not move). */
+.managedAction {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin: -4px 0;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0 4px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.managedAction:focus-visible {
+  outline-offset: -2px;
+}
+
+.managedAction[data-unavailable] {
+  cursor: default;
+  opacity: 0.4;
+}
+
+@media (hover: hover) {
+  .managedAction:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .managedAction[data-unavailable]:hover {
+    color: var(--dsw-alias-label-tertiary);
+  }
+}
+
 /* Chevrons ride the caption grey (#ADB2B8); the folder glyph stays one step
    darker (tertiary, #81858C) per the cell spec. */
 .chevron {

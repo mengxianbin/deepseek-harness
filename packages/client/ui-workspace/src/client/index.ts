@@ -48,7 +48,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import {
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
-  type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
+  type ArchiveManagedInjected, type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
   type WorkspaceActionRequest, type SessionIdInjected, type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
@@ -56,7 +56,7 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './sh
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
-import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
+import { ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import {
   archiveOverrideRequest, isGreenSeal, isStaleSeal, postArchiveOverride, requestSealCheck, STALE_SEAL,
   type SessionSealInfo,
@@ -402,6 +402,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     archiveSession: (sessionId) => { archiveSealGated(sessionId) },
     unarchiveSession,
   })
+  // archive-managed-rowbtn-1129: the managed档 toggle reads the plugin's own
+  // REST (no Host hop), so its share is only the membership that hides it.
+  const archiveManagedInjected = (): ArchiveManagedInjected => ({ hooks: { archived: archivedSet } })
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession,
     (reason) => { notify({ kind: 'shortcutForkFailed', reason }) }, markSession)
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
@@ -582,6 +585,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     markSession,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
+    // archive-managed-rowbtn-1129: order 90 seats the managed档 toggle LEFT of
+    // the archive button (100); the list renders ascending by order.
+    yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive-managed', order: 90, locale: NS, inject: archiveManagedInjected }, ArchiveManagedRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)
   })

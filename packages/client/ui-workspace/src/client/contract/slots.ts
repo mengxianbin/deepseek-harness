@@ -489,6 +489,19 @@ export interface PinSessionInjected {
 }
 
 /**
+ * Archive managed档 share (archive-managed-rowbtn-1129): the row toggle
+ * reads and flips the override through the plugin's own REST, so it needs
+ * nothing but the archived membership — an archived row's档 no longer gates
+ * anything and the toggle simply is not there.
+ */
+export interface ArchiveManagedInjected {
+  hooks: {
+    /** Archived Session ids (the toggle only exists on live rows). */
+    archived: HostObservable<ReadonlySet<SessionId>>
+  }
+}
+
+/**
  * Archive action share (menu row and hover button). The callbacks carry the
  * whole behavior: the seal check that fronts the Host call (FORK
  * archive-seal-gate-ui-1028 — green or an unreachable seal service archives
