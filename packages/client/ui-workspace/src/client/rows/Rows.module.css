@@ -113,6 +113,16 @@
   height: 32px;
   align-items: center;
   box-sizing: border-box;
+  /* Group header pins at the list seat's top while its section scrolls and is
+     released when the section ends: the seat (listArea) is the nearest
+     scrollport and the groupSection is the sticky containing block
+     (header-sticky-1113 / sticky-upgrade-1127). The fill matches the seat so
+     scrolling rows never show through the pinned row — same token the drag
+     preview floats over the list with. */
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--dsw-specific-sidebar-fill);
 }
 
 .projectRow .rowActions {
