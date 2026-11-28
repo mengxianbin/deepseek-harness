@@ -52,6 +52,7 @@
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh-home-paths": "workspace:*",
+    "@deepseek-ai/dsh-unit-scheduler": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~"
   },
   "peerDependencies": {
