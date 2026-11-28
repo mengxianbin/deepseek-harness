@@ -31,6 +31,11 @@ beforeEach(() => {
   vi.stubEnv('DSH_COVERAGE_PARTITIONS', undefined)
   vi.stubEnv('DSH_CLI_HELP_CONCURRENCY', undefined)
   vi.stubEnv('DSH_CI_PLAYWRIGHT_INSTALL', undefined)
+  // Death/exit audit isolation (heavyio-silentdeath-1128): runGate/runAggregate
+  // append die-log lines for abnormal outcomes, and the kill-audit
+  // cross-reference must never inherit a real reaper row from this machine.
+  vi.stubEnv('DSH_HEAVY_IO_DIELOG', join(tmpdir(), 'run-gates-spec-die.log'))
+  vi.stubEnv('DSH_KILL_AUDIT_LOG', join(tmpdir(), 'run-gates-spec-kill-audit.log'))
 })
 afterEach(() => vi.unstubAllEnvs())
 
