@@ -104,18 +104,22 @@ async function bench(
     pending.set(value, delegate)
     return () => { pending.delete(value) }
   })
+  // The answer divert reads the same published carriers the seat does.
+  // Provided both ways: as the `uiSession` member (structural face) and as the
+  // standalone dotted service `uiSession.sessionStatus` the inject gate checks.
+  const sessionStatus = {
+    getSnapshot: () => {
+      const snapshot = new Map<SessionId, { pendingInteraction: PendingQuestion | undefined }>()
+      for (const [carrier] of pending) snapshot.set(carrier.sessionId, { pendingInteraction: carrier })
+      return snapshot
+    },
+    subscribe: () => () => {},
+  }
   ctx.provide('uiSession', {
     registerPendingInteraction,
-    // The answer divert reads the same published carriers the seat does.
-    sessionStatus: {
-      getSnapshot: () => {
-        const snapshot = new Map<SessionId, { pendingInteraction: PendingQuestion | undefined }>()
-        for (const [carrier] of pending) snapshot.set(carrier.sessionId, { pendingInteraction: carrier })
-        return snapshot
-      },
-      subscribe: () => () => {},
-    },
+    sessionStatus,
   } as never)
+  ctx.provide('uiSession.sessionStatus', sessionStatus as never)
   const registerNode = vi.fn((_definition: { kind: string }) => () => {})
   ctx.provide('uiConversation', { events: { register: registerNode } } as never)
   // Slash-pipeline stub: only reached through the entry inject's sessionId
@@ -340,7 +344,7 @@ describe('apply', () => {
 
   it('declares the services it binds', () => {
     expect(inject).toEqual([
-      'sessions', 'remote', 'remote.userQuestions', 'uiSession', 'slots', 'locale', 'uiConversation', 'inputTriggers',
+      'sessions', 'remote', 'remote.userQuestions', 'uiSession', 'uiSession.sessionStatus', 'slots', 'locale', 'uiConversation', 'inputTriggers',
     ])
   })
 

@@ -73,9 +73,12 @@ type ClientQuestionAnswer = Awaited<ReturnType<QuestionListener>>
 /**
  * Required services: Agent scopes, Remote Events, Session UI, Slot registry,
  * conversation nodes, copy, and the slash pipeline the answer field joins.
+ * `uiSession.sessionStatus` is the dotted-path status table the plain-send
+ * divert (`questionAnswerSink`) reads — a separate service gate from `uiSession`,
+ * so it must be listed here or the read throws `without inject`.
  */
 export const inject = [
-  'sessions', 'remote', 'remote.userQuestions', 'uiSession', 'slots', 'locale', 'uiConversation', 'inputTriggers',
+  'sessions', 'remote', 'remote.userQuestions', 'uiSession', 'uiSession.sessionStatus', 'slots', 'locale', 'uiConversation', 'inputTriggers',
 ]
 
 /** One card and the composer seat it moves in and out of. */
