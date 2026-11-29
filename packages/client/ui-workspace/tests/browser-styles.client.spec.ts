@@ -151,6 +151,11 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(rowDeclarations('.projectRow')?.get('position')).toBe('sticky')
     expect(rowDeclarations('.projectRow')?.get('top')).toBe('0')
     expect(rowDeclarations('.projectRow')?.get('background-color')).toBe('var(--dsw-specific-sidebar-fill)')
+    // The wrapper is the sticky subject (the row itself is clamped by that
+    // 32px containing block), and the live DOM wrapper is a block-level span —
+    // never a bare div — so the subject selector must match any classed parent.
+    expect(rowDeclarations('[class]:has(> .projectRow)')?.get('position')).toBe('sticky')
+    expect(rowDeclarations('[class]:has(> .projectRow)')?.get('top')).toBe('0')
   })
 
   it('left-aligns the whole header row now that the title label is gone (2026-11-26)', () => {
