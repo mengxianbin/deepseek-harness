@@ -144,6 +144,18 @@ async function main(args: string[]): Promise<number> {
 }
 
 /**
+ * Optional per-gate hooks for one aggregate (heavy-io-stage-split-1129).
+ * `beforeGate` runs immediately before each gate's executor call — with a
+ * single worker that is a quiescent boundary (no gate of the aggregate is
+ * running), which is what makes it safe for a sink to release and re-queue the
+ * machine lock between stages. Parallel aggregates must not pass hooks: the
+ * guard below refuses instead of yielding while another gate still runs.
+ */
+export interface AggregateHooks {
+  beforeGate?: (gate: Gate) => Promise<void>
+}
+
+/**
  * Run one aggregate through the real child-process executor with the CLI's
  * environment-selected scheduling and reporting: `DSH_GATE_CONCURRENCY`
  * overrides the worker default, `DSH_GATE_FAIL_FAST=1` stops at the first
@@ -151,19 +163,38 @@ async function main(args: string[]): Promise<number> {
  * @param name - aggregate name printed in the start line.
  * @param gates - complete aggregate to execute.
  * @param concurrencyDefault - worker count used when `DSH_GATE_CONCURRENCY` is unset.
+ * @param hooks - optional stage-boundary hooks; requires a single worker.
  * @returns 1 when a blocking gate failed or was skipped, otherwise 0.
  */
-export async function runAggregate(name: string, gates: Gate[], concurrencyDefault: ConcurrencyDefault): Promise<number> {
+export async function runAggregate(
+  name: string,
+  gates: Gate[],
+  concurrencyDefault: ConcurrencyDefault,
+  hooks?: AggregateHooks,
+): Promise<number> {
   const concurrencyOverride = process.env.DSH_GATE_CONCURRENCY
   const maxConcurrency = concurrencyFromEnv('DSH_GATE_CONCURRENCY', concurrencyDefault.workers)
   const concurrencySource = concurrencyOverride === undefined || concurrencyOverride === ''
     ? concurrencyDefault.source
     : '$DSH_GATE_CONCURRENCY'
   const failFast = flagEnabled('DSH_GATE_FAIL_FAST')
+  const beforeGate = hooks?.beforeGate
+  if (beforeGate !== undefined && maxConcurrency > 1) {
+    throw new Error(
+      `run-gates: beforeGate stage hooks require a single worker, got ${maxConcurrency} `
+      + '(yielding while another gate of the same aggregate still runs would break exclusive holds).',
+    )
+  }
   const startedAt = performance.now()
   console.log(`run-gates: ${name} running ${gates.length} gate(s) with ${maxConcurrency} worker(s) from ${concurrencySource}${failFast ? ', fail-fast after first blocking failure' : ''}.`)
 
-  const results = await runGates(gates, maxConcurrency, runGateWithRetry, printResult, cliGateOptions(failFast))
+  const execute: GateExecutor = beforeGate === undefined
+    ? runGateWithRetry
+    : async (gate, signal) => {
+      await beforeGate(gate)
+      return runGateWithRetry(gate, signal)
+    }
+  const results = await runGates(gates, maxConcurrency, execute, printResult, cliGateOptions(failFast))
   printSummary(results, performance.now() - startedAt)
   const code = results.some(result => result.gate.allowFailure !== true && (result.status === 'failed' || result.status === 'skipped'))
     ? 1

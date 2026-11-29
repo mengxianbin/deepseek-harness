@@ -38,9 +38,21 @@
  * refusal order are untouched, and a live holder still keeps the queue waiting
  * exactly as before (地板红管「不起新活」，不管已在跑的).
  *
+ * A job may declare an ordered stage list (heavy-io-stage-split-1129): the gate
+ * then runs one stage — or one atomic group of stages — per lock hold and
+ * re-queues between them, so other jobs interleave instead of starving behind
+ * a whole-task hold. Declaration comes from the command-family sidecar table
+ * (`scripts/heavy-io-stages.json`) or an explicit `--stage-plan <file>` — a
+ * mechanical declaration, never a verbal promise. Waiters elect their turn
+ * through a fair queue (`./heavy-io-queue.ts`: round-robin across task streams
+ * + FIFO inside a stream), and a broad command that was never declared gets a
+ * one-shot `nudge` on the holder's own stderr — advice only: never a refusal,
+ * never a kill, never a bypass of the floor / full-cold / passthrough order.
+ *
  * Every transition also appends one observation line to a history.log kept
  * outside the lock directory (acquire / waiting / floor-red / stale-break /
- * release / passthrough / refused, each with ISO time, pid and command). Pure observation:
+ * release / passthrough / refused / stage / nudge, each with ISO time, pid and
+ * command). Pure observation:
  * no gate decision reads it and every write failure is swallowed, so a full disk
  * costs at most the log line, never the gate.
  *
@@ -59,8 +71,29 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { killAuditRef, memorySnapshot, recordDie } from './die-log.ts'
 import type { LockReleaseReason } from './die-log.ts'
+import { isBroadCommand, parseGateArgv, resolveStagePlan } from './heavy-io-stage-plan.ts'
+import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
+import {
+  listQueueEntries,
+  markServed,
+  pickQueueHead,
+  queueDirectory,
+  readLastServed,
+  registerQueueEntry,
+  removeQueueEntry,
+} from './heavy-io-queue.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
+
+/**
+ * Advisory nudge line for an undeclared holder (heavy-io-stage-split-1129).
+ * This is NOT a kill threshold and NOT a refusal — it is the single number at
+ * which a waiter starts telling the holder to split. It references the
+ * documented per-block bound (m-note heavy-io-jobs.md 单块上界 258s) as an
+ * advice line only; `DSH_HEAVY_IO_NUDGE_MS` overrides it (>=0, fixtures pin 0).
+ * The watchdog tier budgets (`_TIER_*`) are a separate account and untouched.
+ */
+const DEFAULT_NUDGE_HOLD_MS = 258_000
 // 纯排队（2026-11-12 定稿）：waiters queue without a bound. The former 45 min
 // wait bound + fail-open let a waiter race a live holder (observed 2026-11-12
 // 09:57Z); memory headroom belongs to interactive sessions, never to a build
@@ -121,7 +154,7 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * Every failure path (full disk, missing permission, bad override path) is
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
- * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough / refused).
+ * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough / refused / stage / nudge).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -156,6 +189,26 @@ export interface HeavyIoLockOwner {
   readonly pid: number
   readonly startedAt: string
   readonly command: string
+  /** True when a stage plan declared this job (staged or single-quantum). */
+  readonly declared?: boolean
+  /** True while the holder is executing a declared stage chain. */
+  readonly staged?: boolean
+}
+
+/** Optional acquire fields for staged / family-stable holds (heavy-io-stage-split-1129). */
+export interface HeavyIoAcquireOptions {
+  /**
+   * Command written into owner.json instead of the logged command. Stage
+   * chains and sink yields keep the ORIGINAL aggregate command here so the
+   * watchdog's family classification (`_tier_family` reads owner.json) never
+   * drifts to a per-stage shape — a cold `tsc -b …` stage must not inherit
+   * the typecheck family's tight tHard budget just because the job yielded.
+   */
+  readonly ownerCommand?: string
+  /** Declared by a stage plan (suppresses the admission nudge). */
+  readonly declared?: boolean
+  /** Currently executing a stage chain (informational, mirrors declared). */
+  readonly staged?: boolean
 }
 
 function isOwnerRecord(value: unknown): value is HeavyIoLockOwner {
@@ -179,10 +232,21 @@ function isOwnerRecord(value: unknown): value is HeavyIoLockOwner {
  * running without an owner record.
  * @param directory - Lock directory path.
  * @param command - The gated command, recorded for waiters to report.
+ * @param options - Stage-declaration fields (ownerCommand / declared / staged).
  * @returns the owner record on success, or undefined when another job holds the lock.
  */
-export async function acquireHeavyIoLock(directory: string, command: string): Promise<HeavyIoLockOwner | undefined> {
-  const owner: HeavyIoLockOwner = { pid: process.pid, startedAt: new Date().toISOString(), command }
+export async function acquireHeavyIoLock(
+  directory: string,
+  command: string,
+  options: HeavyIoAcquireOptions = {},
+): Promise<HeavyIoLockOwner | undefined> {
+  const owner: HeavyIoLockOwner = {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    command: options.ownerCommand ?? command,
+    ...(options.declared === true ? { declared: true } : {}),
+    ...(options.staged === true ? { staged: true } : {}),
+  }
   try {
     await mkdir(directory)
   } catch {
@@ -480,32 +544,26 @@ async function holderCommandForAudit(env: NodeJS.ProcessEnv): Promise<string> {
   }
 }
 
+/** What admission does with one command, judged without side effects. */
+type AdmissionVerdict =
+  | { readonly kind: 'ci' }
+  | { readonly kind: 'off' }
+  | { readonly kind: 'held' }
+  | { readonly kind: 'refused'; readonly detail: string }
+  | { readonly kind: 'queue' }
+
 /**
- * Queue for the machine-wide heavy lock and hold it until the lease is released.
- * Pure queue (2026-11-12 定稿): no wait bound, no fail-open — a waiter polls
- * until every live holder has released *and* the memory floor reads green
- * (heavy-admit-floor-1124 · 口子②, 处置 A 留队至绿); only a dead owner breaks early.
- * When the lease is taken on `process.env` (the in-process sink default), the
- * holder marks `DSH_HEAVY_IO_HELD=1` so nested gate wrappers pass through.
- * @param command - Description recorded in owner.json and history.log.
- * @param env - Environment to read gate settings from; defaults to this process.
- * @returns an idempotent release handle (every call also appends a die-log
- *   `release` line carrying a non-empty `reason=正常收口|被杀|超时|stale-break`,
- *   heavyio-silentdeath-1128 凡死必有死因留痕), or undefined when the call
- *   passes through.
+ * Judge admission for one command — the single source used both by
+ * `enterHeavyIoGate` and by main's staged-chain decision, so the order
+ * (CI → full-cold ticket → off/held passthrough) exists exactly once.
+ * No history writes and no throws: callers render the verdict.
+ * @param command - The command string to judge.
+ * @param env - Environment supplying CI / ticket / passthrough settings.
+ * @returns the verdict with the ticket detail when refused.
  */
-export async function enterHeavyIoGate(
-  command: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<{ release: (reason?: LockReleaseReason) => Promise<void> } | undefined> {
+async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
   // CI = 授权环境：全量检查是 CI 本职，一律透传（token 不适用）。
-  if (env.CI === 'true') {
-    recordHistory(historyFile(env), 'passthrough', command, {
-      reason: 'ci',
-      holderCmd: await holderCommandForAudit(env),
-    })
-    return undefined
-  }
+  if (env.CI === 'true') return { kind: 'ci' }
   // 三级准入（fullcheck-token 2026-11-14 → 短效硬切 2026-11-27
   // fullcheck-token-short-1127）：全-冷命令 default-deny——排队前拒绝（不是
   // 排队），history 留 refused 行供审计。授权载体 = 短效 ticket 文件
@@ -516,60 +574,172 @@ export async function enterHeavyIoGate(
   // 合法嵌套不受影响（ticket 文件全机同落点，子树各查各的仍同证）。
   if (isFullColdCommand(command)) {
     const ticket = await fullcheckTicketStatus(env)
-    if (!ticket.ok) {
-      recordHistory(historyFile(env), 'refused', command, { reason: 'fullcheck-token' })
-      throw new Error(
-        `heavy-io-gate: full-cold command refused (fullcheck ticket ${ticket.detail}): ${command}\n`
-        + 'Full-repo checks are cold-path only (design: m-note content/tech/ai/dsh/fullcheck-token-1114.md §七). '
-        + 'Issue a short-lived ticket: python scripts/dsh/fullcheck-ticket-issue.py --reason "…" (TTL 300s, expired → re-issue). '
-        + 'Legacy DSH_FULLCHECK_OK=1 env prefix is retired and no longer authorizes; '
-        + 'iterate with staged lint / targeted tests instead.',
-      )
-    }
+    if (!ticket.ok) return { kind: 'refused', detail: ticket.detail }
   }
   const reason = passthroughReason(env)
-  if (reason !== undefined) {
+  if (reason !== undefined) return { kind: reason }
+  return { kind: 'queue' }
+}
+
+/** Lease handed out by `enterHeavyIoGate` (heavy-io-stage-split-1129). */
+export interface HeavyIoLease {
+  /**
+   * Idempotent final release (every call also appends a die-log `release`
+   * line carrying a non-empty `reason=正常收口|被杀|超时|stale-break`,
+   * heavyio-silentdeath-1128 凡死必有死因留痕).
+   */
+  release: (reason?: LockReleaseReason) => Promise<void>
+  /**
+   * Stage boundary for in-process sinks: release this quantum, re-enter the
+   * fair queue, and re-acquire under `nextCommand` (its acquire/release lines
+   * then carry the stage's own command while owner.json keeps the original
+   * aggregate command for family classification). Throws after `release` — a
+   * finished lease never silently re-enters the gate.
+   */
+  yieldStage: (nextCommand: string) => Promise<void>
+}
+
+/** Stage-declaration options accepted by `enterHeavyIoGate`. */
+export interface HeavyIoGateOptions extends HeavyIoAcquireOptions {
+  /** Stream id for fair-queue rotation (default: this process). */
+  readonly streamId?: string
+}
+
+/**
+ * Queue for the machine-wide heavy lock and hold it until the lease is released.
+ * Pure queue (2026-11-12 定稿): no wait bound, no fail-open — a waiter polls
+ * until every live holder has released *and* the memory floor reads green
+ * (heavy-admit-floor-1124 · 口子②, 处置 A 留队至绿); only a dead owner breaks early.
+ * Between the two, the fair queue (`heavy-io-queue.ts`) elects who may try the
+ * lock: round-robin across task streams, FIFO inside one.
+ * When the lease is taken on `process.env` (the in-process sink default), the
+ * holder marks `DSH_HEAVY_IO_HELD=1` so nested gate wrappers pass through;
+ * every release restores the previous value so a stage chain's next group
+ * queues instead of self-passthrough-ing.
+ * @param command - Description recorded in history.log (and owner.json unless overridden).
+ * @param env - Environment to read gate settings from; defaults to this process.
+ * @param options - Stage-declaration fields (declared / staged / ownerCommand / streamId).
+ * @returns an idempotent release handle with `yieldStage`, or undefined when the call passes through.
+ */
+export async function enterHeavyIoGate(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: HeavyIoGateOptions = {},
+): Promise<HeavyIoLease | undefined> {
+  const verdict = await admissionVerdict(command, env)
+  if (verdict.kind === 'ci') {
     recordHistory(historyFile(env), 'passthrough', command, {
-      reason,
+      reason: 'ci',
+      holderCmd: await holderCommandForAudit(env),
+    })
+    return undefined
+  }
+  if (verdict.kind === 'refused') {
+    recordHistory(historyFile(env), 'refused', command, { reason: 'fullcheck-token' })
+    throw new Error(
+      `heavy-io-gate: full-cold command refused (fullcheck ticket ${verdict.detail}): ${command}\n`
+      + 'Full-repo checks are cold-path only (design: m-note content/tech/ai/dsh/fullcheck-token-1114.md §七). '
+      + 'Issue a short-lived ticket: python scripts/dsh/fullcheck-ticket-issue.py --reason "…" (TTL 300s, expired → re-issue). '
+      + 'Legacy DSH_FULLCHECK_OK=1 env prefix is retired and no longer authorizes; '
+      + 'iterate with staged lint / targeted tests instead.',
+    )
+  }
+  if (verdict.kind === 'off' || verdict.kind === 'held') {
+    recordHistory(historyFile(env), 'passthrough', command, {
+      reason: verdict.kind,
       holderCmd: await holderCommandForAudit(env),
     })
     return undefined
   }
   const directory = env.DSH_HEAVY_IO_LOCK_DIR ?? defaultLockDirectory(env)
   const history = historyFile(env)
-  await waitForHeavyIoLock(directory, command, env)
+  const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
+  await waitForHeavyIoLock(directory, command, env, options)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
-  const acquiredAt = Date.now()
-  let released = false
+  // Admission nudge (heavy-io-stage-split-1129 · one-shot, zero timers): a
+  // broad command that no channel declared. Advice only — the job has already
+  // been admitted and runs to completion; nothing here refuses, kills, or
+  // opens a bypass.
+  if (options.declared !== true && isBroadCommand(options.ownerCommand ?? command)) {
+    recordHistory(history, 'nudge', command, { reason: 'broad-undeclared' })
+    try {
+      process.stderr.write(
+        `heavy-io-gate: nudge — broad command with no stage declaration: ${command}\n`
+        + '  advice only: not refused, not killed, no bypass. Split it per command family '
+        + '(scripts/heavy-io-stages.json) or pass --stage-plan <file>; an empty stages list '
+        + 'declares a single-quantum unbreakable job.\n',
+      )
+    } catch {
+      // stderr unavailable: the audit line already carries the nudge.
+    }
+  }
+  let acquiredAt = Date.now()
+  let currentCommand = command
+  let held = true
+  let finished = false
+  const relinquish = async (reason: LockReleaseReason): Promise<void> => {
+    if (!held) return
+    held = false
+    if (env === process.env) {
+      if (previousHeld === undefined) delete process.env.DSH_HEAVY_IO_HELD
+      else process.env.DSH_HEAVY_IO_HELD = previousHeld
+    }
+    await releaseHeavyIoLock(directory)
+    const heldMs = Date.now() - acquiredAt
+    recordHistory(history, 'release', currentCommand, { heldMs })
+    // Die-log release line: history.log's release format is pinned by three
+    // consumers (harness spec regexes / m-note build-watchdog / gate-run-probe),
+    // so the release *reason* lives here instead — every lock removal stays
+    // answerable without touching the frozen history grammar.
+    const { freeMb, floorMb } = memorySnapshot(env)
+    recordDie(env, 'release', currentCommand, { heldMs, reason, freeMb, floorMb })
+  }
   return {
     release: async (reason: LockReleaseReason = '正常收口'): Promise<void> => {
-      if (released) return
-      released = true
-      await releaseHeavyIoLock(directory)
-      const heldMs = Date.now() - acquiredAt
-      recordHistory(history, 'release', command, { heldMs })
-      // Die-log release line: history.log's release format is pinned by three
-      // consumers (harness spec regexes / m-note build-watchdog / gate-run-probe),
-      // so the release *reason* lives here instead — every lock removal stays
-      // answerable without touching the frozen history grammar.
-      const { freeMb, floorMb } = memorySnapshot(env)
-      recordDie(env, 'release', command, { heldMs, reason, freeMb, floorMb })
+      if (finished) return
+      finished = true
+      await relinquish(reason)
+    },
+    yieldStage: async (nextCommand: string): Promise<void> => {
+      if (finished) throw new Error('heavy-io-gate: yieldStage after release — the lease is finished')
+      if (!held) throw new Error('heavy-io-gate: yieldStage without a hold')
+      await relinquish('正常收口')
+      currentCommand = nextCommand
+      await waitForHeavyIoLock(directory, nextCommand, env, options)
+      if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
+      acquiredAt = Date.now()
+      held = true
     },
   }
 }
 
 /**
  * Wait until the lock directory is free (or its owner is dead), the memory
- * floor is green, then take it.
- * Records acquire / waiting / floor-red / stale-break transitions to the history log.
+ * floor is green, then take it — via the fair queue: register one entry, and
+ * only when elected head attempt the `mkdir` (heavy-io-stage-split-1129).
+ * A queue we cannot write or read degrades to the plain arrival race (the
+ * pre-queue semantics), never to a blocked gate.
+ * Records acquire / waiting / floor-red / stale-break / nudge transitions to the history log.
  * @param directory - Lock directory path.
  * @param command - The gated command, reported to waiters and the log.
- * @param env - Environment supplying poll interval, floor and history overrides.
+ * @param env - Environment supplying poll interval, floor, nudge and history overrides.
+ * @param options - Stage-declaration fields forwarded to the owner record.
  * @returns the acquire timestamp (ms).
  */
-async function waitForHeavyIoLock(directory: string, command: string, env: NodeJS.ProcessEnv): Promise<number> {
+async function waitForHeavyIoLock(
+  directory: string,
+  command: string,
+  env: NodeJS.ProcessEnv,
+  options: HeavyIoGateOptions = {},
+): Promise<number> {
   const history = historyFile(env)
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
+  const nudgeRaw = Number(env.DSH_HEAVY_IO_NUDGE_MS ?? DEFAULT_NUDGE_HOLD_MS)
+  const nudgeMs = Number.isFinite(nudgeRaw) && nudgeRaw >= 0 ? nudgeRaw : DEFAULT_NUDGE_HOLD_MS
+  const streamId = options.streamId ?? env.DSH_HEAVY_IO_STREAM ?? `pid-${String(process.pid)}`
+  const queueDir = queueDirectory(env, directory)
+  const entryId = await registerQueueEntry(queueDir, { streamId, command })
+  const nudgedHolders = new Set<number>()
   const startedAt = Date.now()
   let waitingLoggedAt = 0
   let floorLoggedAt = 0
@@ -594,15 +764,29 @@ async function waitForHeavyIoLock(directory: string, command: string, env: NodeJ
       await sleep(pollMs + Math.floor(Math.random() * 500))
       continue
     }
-    if (await acquireHeavyIoLock(directory, command) !== undefined) {
+    // Fair-queue head election: only the elected head tries the lock (段内
+    // 不重入 — a holder removed its entry at acquire, so it can never be its
+    // own re-entrant head; a chain re-registers after each release). Fail-open:
+    // no entryId / unreadable queue = "always head" = the arrival race.
+    let isHead = true
+    if (entryId !== undefined) {
+      const head = pickQueueHead(await listQueueEntries(queueDir), await readLastServed(queueDir))
+      isHead = head === undefined || head.entryId === entryId
+    }
+    if (isHead && await acquireHeavyIoLock(directory, command, options) !== undefined) {
+      if (entryId !== undefined) {
+        await markServed(queueDir, streamId)
+        await removeQueueEntry(queueDir, entryId)
+      }
       recordHistory(history, 'acquire', command)
       return startedAt
     }
     // Observation pre-read: breakStaleHeavyIoLock answers only yes/no (its
     // internal reads may already be past this point), so the owner record about
-    // to be judged is captured here for the log.
+    // to be judged is captured here for the log. Non-heads never break: the
+    // head (or the next listing, once a dead head is pruned) owns that turn.
     const heldForLog = await readHeavyIoLock(directory)
-    if (await breakStaleHeavyIoLock(directory)) {
+    if (isHead && await breakStaleHeavyIoLock(directory)) {
       if (heldForLog !== undefined) {
         const holderAgeMs = Date.now() - Date.parse(heldForLog.startedAt)
         const holderAlive = isProcessAlive(heldForLog.pid)
@@ -657,6 +841,36 @@ async function waitForHeavyIoLock(directory: string, command: string, env: NodeJ
       continue
     }
     const holder = await readHeavyIoLock(directory)
+    // Waiter-side nudge (heavy-io-stage-split-1129 · one-shot per holder,
+    // reuses this poll loop — zero new timers): an undeclared holder past the
+    // advisory hold line gets told to split. Advice only — no refusal, no
+    // kill, no bypass; the holder and this waiter both keep queueing exactly
+    // as before. Declared holders (owner.declared=true, staged chains and
+    // single-quantum declarations) are silent by construction.
+    if (
+      holder !== undefined
+      && holder.declared !== true
+      && !nudgedHolders.has(holder.pid)
+      && Date.now() - Date.parse(holder.startedAt) > nudgeMs
+    ) {
+      nudgedHolders.add(holder.pid)
+      const heldMs = Date.now() - Date.parse(holder.startedAt)
+      recordHistory(history, 'nudge', holder.command, {
+        reason: 'hold-timeout',
+        holderPid: holder.pid,
+        heldMs,
+      })
+      try {
+        process.stderr.write(
+          `heavy-io-gate: nudge — holder pid ${String(holder.pid)} held the gate ${String(Math.round(heldMs / 1000))}s with no stage declaration: ${holder.command}\n`
+          + '  advice only: not refused, not killed, no bypass. Split it per command family '
+          + '(scripts/heavy-io-stages.json) or pass --stage-plan <file>; an empty stages list '
+          + 'declares a single-quantum unbreakable job.\n',
+        )
+      } catch {
+        // stderr unavailable: the audit line already carries the nudge.
+      }
+    }
     process.stderr.write(
       `heavy-io-gate: waiting for ${holder?.command ?? 'another heavy job'} (pid ${holder?.pid ?? 'unknown'})\n`,
     )
@@ -672,12 +886,150 @@ async function waitForHeavyIoLock(directory: string, command: string, env: NodeJ
   }
 }
 
-async function main(): Promise<void> {
-  const command = process.argv.slice(2).join(' ')
-  if (command === '') throw new Error('heavy-io-gate: expected a shell command argument after --.')
-  let lease: { release: (reason?: LockReleaseReason) => Promise<void> } | undefined
+/** Group consecutive stages that share an atomic-group id; ungrouped stages stand alone. */
+function groupStages(stages: readonly StageSpec[]): StageSpec[][] {
+  const groups: StageSpec[][] = []
+  for (const stage of stages) {
+    const last = groups[groups.length - 1]
+    const leader = last?.[0]
+    if (last !== undefined && leader !== undefined && stage.group !== undefined && leader.group === stage.group) {
+      last.push(stage)
+    } else {
+      groups.push([stage])
+    }
+  }
+  return groups
+}
+
+/** State shared between a staged chain and its signal handler. */
+interface StagedRunState {
+  lease: HeavyIoLease | undefined
+  child: ChildProcess | undefined
+  signalled: boolean
+}
+
+/**
+ * Execute a declared stage chain (heavy-io-stage-split-1129): one lock hold per
+ * atomic group, release + re-queue between groups, so other jobs insert at the
+ * boundaries. Every stage appends a `stage` observation line (name / global idx
+ * / group); a non-zero stage stops the chain with its own exit code because
+ * stage order carries dependencies. The owner record keeps the ORIGINAL
+ * aggregate command (family stability for the watchdog) while acquire/release
+ * history lines carry each stage's command.
+ * @param plan - The resolved declaration (≥1 stage).
+ * @param originalCommand - The pre-expansion command recorded in owner.json.
+ * @param env - Gate environment (lock / history / queue / floor settings).
+ * @param state - Shared lease/child/signal state for the handler in `runStagedMain`.
+ * @returns the exit code of the first failing stage, or 0.
+ */
+async function runStageChain(
+  plan: StagePlan,
+  originalCommand: string,
+  env: NodeJS.ProcessEnv,
+  state: StagedRunState,
+): Promise<number> {
+  const groups = groupStages(plan.stages)
+  const total = plan.stages.length
+  let position = 0
+  for (const group of groups) {
+    const leader = group[0]
+    if (leader === undefined) continue
+    const lease = await enterHeavyIoGate(leader.cmd, env, {
+      declared: true,
+      staged: true,
+      ownerCommand: originalCommand,
+    })
+    state.lease = lease
+    try {
+      for (const stage of group) {
+        position += 1
+        recordHistory(historyFile(env), 'stage', stage.cmd, {
+          name: stage.name,
+          idx: `${String(position)}/${String(total)}`,
+          group: stage.group ?? 'single',
+        })
+        const code = await runCommand(stage.cmd, env, (spawned) => { state.child = spawned })
+        if (code !== 0) return code
+      }
+    } finally {
+      state.lease = undefined
+      await lease?.release()
+    }
+  }
+  return 0
+}
+
+/**
+ * Run a staged chain as the CLI main path: signal handling, death records and
+ * the admission-refusal exit parity of the single-shot path (message without a
+ * stack, exit 2 — the queue for that group was never entered).
+ * @param plan - The resolved declaration (≥1 stage).
+ * @param originalCommand - The pre-expansion command (audit + nudge wording).
+ */
+async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<void> {
+  const state: StagedRunState = { lease: undefined, child: undefined, signalled: false }
+  const onSignal = (signal: NodeJS.Signals): void => {
+    state.signalled = true
+    if (state.child?.pid !== undefined && state.child.exitCode === null && state.child.signalCode === null) {
+      killChildTree(state.child.pid)
+    }
+    const { freeMb, floorMb } = memorySnapshot(process.env)
+    recordDie(process.env, 'exit', originalCommand, { path: 'killed', signal, freeMb, floorMb })
+    void (state.lease?.release('被杀') ?? Promise.resolve()).finally(() => {
+      process.exit(signal === 'SIGINT' ? 130 : 143)
+    })
+  }
+  process.once('SIGINT', onSignal)
+  process.once('SIGTERM', onSignal)
   try {
-    lease = await enterHeavyIoGate(command, process.env)
+    const code = await runStageChain(plan, originalCommand, process.env, state)
+    process.exitCode = code
+    if (!state.signalled) {
+      const { freeMb, floorMb } = memorySnapshot(process.env)
+      recordDie(process.env, 'exit', originalCommand, { path: 'normal', exitCode: code, freeMb, floorMb })
+    }
+  } catch (error) {
+    const message = (error as Error).message
+    if (message.startsWith('heavy-io-gate:')) {
+      process.stderr.write(`${message}\n`)
+      process.exit(2)
+    }
+    if (!state.signalled) {
+      const { freeMb, floorMb } = memorySnapshot(process.env)
+      recordDie(process.env, 'exit', originalCommand, { path: 'spawn-error', error: message, freeMb, floorMb })
+    }
+    throw error
+  } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    await state.lease?.release()
+  }
+}
+
+async function main(): Promise<void> {
+  const { command, stagePlanFile } = parseGateArgv(process.argv.slice(2))
+  if (command === '') throw new Error('heavy-io-gate: expected a shell command argument after --.')
+  let plan: StagePlan
+  try {
+    plan = await resolveStagePlan(command, process.env, stagePlanFile)
+  } catch (error) {
+    // An explicit --stage-plan that cannot be read must not silently run
+    // unstaged: print the message without a stack and exit 2.
+    process.stderr.write(`${(error as Error).message}\n`)
+    process.exit(2)
+  }
+  // Stage chain only on the queueing path: CI / off / held keep the historical
+  // single-command passthrough, and the ORIGINAL command keeps its pre-queue
+  // full-cold refusal (judged here, before any expansion — expansion can never
+  // weaken admission: no escape hatch).
+  const verdict = await admissionVerdict(command, process.env)
+  if (plan.stages.length > 0 && verdict.kind === 'queue') {
+    await runStagedMain(plan, command)
+    return
+  }
+  let lease: HeavyIoLease | undefined
+  try {
+    lease = await enterHeavyIoGate(command, process.env, { declared: plan.declared })
   } catch (error) {
     // Full-cold refusal (and any enter failure): print the message without a
     // stack dump and exit 2 — the queue was never entered.
