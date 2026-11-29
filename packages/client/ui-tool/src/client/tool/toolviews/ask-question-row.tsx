@@ -1,10 +1,9 @@
-import { useCallback } from 'react'
 import { IconQuestionOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent/types'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 // Also merges the userQuestions key into SessionProjectionMap for useProjection.
-import type { AskUserQuestionAnswerItem } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswerItem, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -61,6 +60,9 @@ function queuedAnswerBatch(message: unknown, callId: string): { answers: AskUser
   return answerBatchOf(content.text)
 }
 
+/** No projection entry: the row renders its raw record without a question area. */
+const NO_QUESTIONS: readonly AskUserQuestionItem[] = []
+
 /** Answered-count summary of one recorded batch. */
 function answeredCountSummary(answers: readonly AskUserQuestionAnswerItem[], t: AskQuestionRowProps['t']): string {
   const answered = answers.filter(answer => answer.selected.length > 0 || (answer.custom ?? '') !== '').length
@@ -100,21 +102,31 @@ type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & Inj
 /**
  * Summarizes a pending, answered, cancelled, or interrupted question set.
  * ask-panel-retire-1127: the transcript card and the read-only record panel
- * are retired — the row keeps its summary/state, falls back to the raw
- * input/output sections, and only an answerable call keeps the reopen action.
+ * are retired — the row keeps its summary/state and falls back to the raw
+ * input/output sections.
+ * ask-pending-stem-1129 (修正①): an answerable call renders the readable
+ * question row instead of an answer button — the composer input panel is the
+ * answering entry, so the injected `revealPanel` face stays registered (the
+ * toolview declaration, 登记层) while this row no longer calls it.
  */
 export function AskQuestionRow({
-  callId, toolName, block, inspect, useDisclosure, useProjection, revealPanel, t,
+  callId, toolName, block, inspect, useDisclosure, useProjection, t,
 }: AskQuestionRowProps) {
   const model = toolRowModel(toolName, block)
   // The `userQuestions` projection lists exactly the timed calls that can still
   // take an answer — the running ones and the ones the agent continued past —
-  // so it, not the recorded result, decides whether this row offers its panel.
+  // so it, not the recorded result, decides whether this row renders its
+  // readable question area.
   // A recorded pending result stays recorded after the reply, the skip, or the
   // timeout lands, and a legacy blocking call is never listed: its row reads
   // exactly as it did before timed questions existed.
   const answerable = useProjection('userQuestions', view =>
     view?.active.some(row => row.callId === callId) ?? false)
+  // The readable stem and options come from that same projection: its active
+  // entry already carries the parsed question items, so the row never
+  // re-reads the argument JSON for its human text (ask-pending-stem-1129).
+  const questions = useProjection('userQuestions', view =>
+    view?.active.find(row => row.callId === callId)?.questions)
   // The same projection settles every answered timed call with its batch: the
   // one its own result carried, or the one a late reply carried after the
   // result recorded the timeout. A legacy call is never settled there, so its
@@ -131,7 +143,6 @@ export function AskQuestionRow({
     }
     return view?.['next-step'].find(matches) ?? view?.['next-turn'].find(matches)
   })
-  const reopen = useCallback(() => revealPanel(callId), [callId, revealPanel])
   // Composer verdicts settle the call as specific UserQuestionErrors
   // (ask_user_question handler): 'ASK_CANCELLED' is the user's own
   // dismissal of the set, 'ASK_ABORTED' is a turn interrupt landing while the
@@ -141,9 +152,10 @@ export function AskQuestionRow({
   const code = 'kind' in block ? block.error?.code : undefined
   let summary = model.summary
   let state = model.state
-  // An answerable call reopens its panel; everything else reads as a plain row.
-  let rowAction: (() => boolean) | undefined
-  const rowActionLabel = t('ask.reopen')
+  // An answerable, unqueued call renders the readable question row; everything
+  // else reads as a plain row (ask-pending-stem-1129: no answer button — the
+  // composer input panel is the answering entry).
+  let questionRow = false
   if (code === 'ASK_CANCELLED') {
     summary = t('ask.cancelled')
     state = 'ok'
@@ -152,14 +164,14 @@ export function AskQuestionRow({
     state = 'stopped'
   } else if (model.state === 'running') {
     summary = t('ask.waiting')
-    if (answerable) rowAction = reopen
+    if (answerable) questionRow = true
   } else if (code === 'TOOL_OUTCOME_UNKNOWN' && (answerable || settled !== undefined)) {
     // Crash repair has no pending result text; the durable question projection
     // still knows whether the interrupted call can take a late answer.
     state = 'ok'
     if (answerable) {
       summary = t('ask.pending')
-      rowAction = reopen
+      questionRow = true
     } else if (settled?.answers.length === 0) {
       summary = t('ask.closed')
     } else if (settled !== undefined) {
@@ -171,7 +183,7 @@ export function AskQuestionRow({
       const pending = isPendingResult(text)
       if (pending && answerable) {
         summary = t('ask.pending')
-        rowAction = reopen
+        questionRow = true
       } else if (pending && (settled === undefined || settled.answers.length === 0)) {
         summary = t('ask.closed')
       } else {
@@ -184,18 +196,18 @@ export function AskQuestionRow({
       }
     }
   }
-  if (answerable && queuedReply !== undefined && rowAction === reopen) {
+  if (answerable && queuedReply !== undefined && questionRow) {
     // A queued reply already owns this call's answer: keep the summary accurate
-    // but drop the reopen action — a second submission would reject with
+    // but drop the question row — a second submission would reject with
     // REPLY_QUEUED, and the admitted reply lands as its own conversation bubble.
     const batch = queuedAnswerBatch(queuedReply, callId)
     if (batch !== null) summary = answeredCountSummary(batch.answers, t)
-    rowAction = undefined
+    questionRow = false
   }
-  if (rowAction !== undefined) return (
-    <QuestionToolRow useDisclosure={useDisclosure} t={t} summary={summary}
+  if (questionRow) return (
+    <QuestionToolRow t={t} summary={summary}
       bodyRaw={model.bodyRaw} output={model.output} state={state} inspect={inspect}
-      openPanel={rowAction} panelLabel={rowActionLabel} />
+      questions={questions ?? NO_QUESTIONS} />
   )
   return (
     <ToolRow

@@ -1,31 +1,38 @@
-.panelButton {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 8px;
-  padding: 0 10px;
-  height: calc(22px + var(--dsh-content-font-delta, 0px));
-  border: none;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-button-floating-fill);
+/* ask-pending-stem-1129 (修正③): the pending question area is a deep-yellow
+   ground, its options pale yellow — background only, no stroke anywhere. */
+.area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-state-warn-secondary);
+  /* The ground stays amber in both themes, so its ink stays dark to match. */
+  color: var(--dsw-static-amber-900);
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option {
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-state-warn-tertiary);
   color: var(--dsw-alias-label-primary);
-  font-family: inherit;
+}
+
+.hint {
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 100ms ease;
-}
-
-.panelButton svg {
-  width: 13px;
-  height: 13px;
-}
-
-@media (hover: hover) {
-  .panelButton:hover {
-    background: var(--dsw-alias-button-floating-hover);
-  }
+  line-height: 1.5;
+  opacity: 0.8;
 }
