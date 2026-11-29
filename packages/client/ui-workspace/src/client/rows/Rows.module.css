@@ -125,6 +125,17 @@
   background-color: var(--dsw-specific-sidebar-fill);
 }
 
+/* The row's own sticky is clamped by its 32px wrapper (the HoverCard root is
+   its containing block), so the wrapper carries the sticky subject instead:
+   its parent groupSection spans the whole section, giving the header room to
+   pin at the seat top and release at the section end, while the row's fill
+   covers the pinned area (header-sticky-1113 / sticky-upgrade-1127). */
+div[class]:has(> .projectRow) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
 .projectRow .rowActions {
   height: 20px;
 }
