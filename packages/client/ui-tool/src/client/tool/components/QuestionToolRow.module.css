@@ -36,3 +36,33 @@
   line-height: 1.5;
   opacity: 0.8;
 }
+
+/* ask-json-toggle-1130: the raw IN/OUT record opens through its own quiet
+   text button, collapsed by default — no stroke anywhere in this file
+   (修正③), so the UA button chrome is dropped with appearance only. */
+.rawToggle {
+  appearance: none;
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  background: none;
+  font: inherit;
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.rawToggle:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.rawToggle:focus-visible {
+  text-decoration: underline;
+}
+
+.rawChevron {
+  width: 12px;
+  height: 12px;
+}
