@@ -12,11 +12,14 @@
  * Precedence (implementation choice over the design's condition table, so a
  * transient build state cannot emit a noisy source judgment, and a
  * half-built tree never sends the user to a white restart — R4):
- * `INIT` → `BUILDING` → `BUILD_FAILED` → `NEED_BUILD` → `NEED_RESTART` →
- * `CLIENT_UPDATED` → `OK`. When the current source stamps are unavailable
- * (git or the stamp CLI failed), the source comparison degrades
- * conservatively to `NEED_BUILD` with the failure surfaced in `detail` and
- * one stderr line — never a silent `OK`.
+ * `BUILDING` → `INIT` → `BUILD_FAILED` → `NEED_BUILD` → `NEED_RESTART` →
+ * `CLIENT_UPDATED` → `OK` (`BUILDING` before `INIT`, 2026-11-29
+ * restart-lamp-building-init-1129: a live build in flight outranks a missing
+ * baseline, matching the watchdog's own BUILDING-first order, so the lamp no
+ * longer masks a running build as `INIT`). When the current source stamps
+ * are unavailable (git or the stamp CLI failed), the source comparison
+ * degrades conservatively to `NEED_BUILD` with the failure surfaced in
+ * `detail` and one stderr line — never a silent `OK`.
  *
  * Linked-split (口径拆分, 2026-11-01): `INIT` can only come from this tree's
  * own manifest being missing (`readRestartStamp` keeps linked absences in
@@ -227,9 +230,6 @@ export function judgeRestartSignal(inputs: RestartSignalInputs): RestartSignalJu
 }
 
 function judgeCore(inputs: RestartSignalInputs): RestartSignalJudgment {
-  if (inputs.fresh.state === 'INIT') {
-    return { state: 'INIT', detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}` }
-  }
   if (inputs.building) {
     const startedAt = inputs.buildingStartedAt
     return {
@@ -237,6 +237,9 @@ function judgeCore(inputs: RestartSignalInputs): RestartSignalJudgment {
       ...(startedAt === undefined ? {} : { startedAt }),
       detail: `build-start capture present at ${STAMP_DIR}/${START_CAPTURE_FILE}`,
     }
+  }
+  if (inputs.fresh.state === 'INIT') {
+    return { state: 'INIT', detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}` }
   }
   if (inputs.failed) {
     return { state: 'BUILD_FAILED', detail: `build-failure record present at ${STAMP_DIR}/${FAILURE_FILE}` }

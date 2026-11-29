@@ -70,6 +70,28 @@ describe('judgeRestartSignal', () => {
     expect(judgment.state).toBe('BUILDING')
   })
 
+  it('reports BUILDING over a missing baseline while a build is in flight (restart-lamp-building-init-1129)', () => {
+    // A live build outranks INIT: baseline missing is a source fact, and the
+    // build in flight is exactly what re-establishes it — the lamp must show
+    // the running build (the watchdog's BUILDING-first order), not INIT.
+    const judgment = judgeRestartSignal(inputs({
+      fresh: { ...inputs().fresh, state: 'INIT', reasons: ['harness manifest missing: x'], hostFaceHash: undefined },
+      building: true,
+      currentHostFace: undefined,
+    }))
+    expect(judgment.state).toBe('BUILDING')
+    expect(judgment.detail).toContain('build-start capture present')
+  })
+
+  it('still reports INIT when the baseline is missing and no build is in flight', () => {
+    const judgment = judgeRestartSignal(inputs({
+      fresh: { ...inputs().fresh, state: 'INIT', reasons: ['harness manifest missing: x'], hostFaceHash: undefined },
+      building: false,
+      currentHostFace: undefined,
+    }))
+    expect(judgment.state).toBe('INIT')
+  })
+
   it('carries the build-start time on a BUILDING judgment, and none without one (build-timer-tooltip-1101)', () => {
     const startedAt = '2026-11-01T13:36:21.476Z'
     expect(judgeRestartSignal(inputs({ building: true, buildingStartedAt: startedAt })).startedAt).toBe(startedAt)
