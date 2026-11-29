@@ -28,6 +28,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the ctx.connection merge (exact Fetch-route registry).
 import type {} from '@deepseek-ai/dsh-client-connection'
+// Loopback fence for the anonymous exact leg (auth-anonymous-fix-1129) — same
+// probe predicate the event-loop and unit-scheduler state routes serve behind.
+import { isLoopbackProbeRequest } from '@deepseek-ai/dsh-unit-scheduler'
 import { recordClientRunningCount } from './restart-disposition.ts'
 import {
   collectRestartSignal,
@@ -103,54 +106,115 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   // once, so the collector's judgment can keep its NEED_RESTART branch.
   const persistRuntime = internals.persistRuntime ?? ((): void => { persistRestartSignalRuntime() })
   persistRuntime()
+  // The browser rides its own running-count report on the state pull (P3
+  // attestation): the disposition compares it against the host count and a
+  // missing or malformed body simply leaves the slot unrefreshed, which
+  // holds the automatic restart (fail-closed, P11 报告 §五). Shared by both
+  // registration legs below so the attestation can never drift between them.
+  const recordBody = (text: string): void => {
+    if (text.trim() === '') return
+    let parsed: unknown
+    try { parsed = JSON.parse(text) } catch { return }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+    recordClientRunningCount(Reflect.get(parsed, 'runningCount'))
+  }
+  // One deadline per request. `Promise.race` subscribes to the collect
+  // outcome too, so a late rejection of the timed-out read is absorbed
+  // here instead of surfacing as an unhandled rejection, and the timer
+  // never outlives the answer. Shared answer core (auth-anonymous-fix-1129):
+  // the Connection leg and the anonymous loopback leg serve byte-identical
+  // judgments from this single function.
+  const serveState = (): Promise<Response> => {
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      deadline = setTimeout(() => { resolve('timeout') }, timeoutMs)
+      deadline.unref()
+    })
+    const outcome = collect().then(
+      judgment => ({ judgment }),
+      (error: unknown) => ({ error }),
+    )
+    return Promise.race([outcome, timeout]).then((winner): Response => {
+      if (winner === 'timeout') {
+        const last = lastJudgment()
+        process.stderr.write(`ui-settings-general: restart-signal state read timed out after ${String(timeoutMs)}ms${last === undefined ? '' : '; answering with the last judgment'}\n`)
+        if (last === undefined) return Response.json({ error: 'restart-signal state read timed out' }, { status: 504 })
+        return Response.json(judgmentBody(last))
+      }
+      if ('error' in winner) {
+        if (winner.error instanceof RestartSignalStateUnavailableError) {
+          process.stderr.write(`ui-settings-general: restart-signal state unavailable: ${winner.error.message}\n`)
+          return Response.json({ error: 'restart-signal state unavailable' }, { status: 504 })
+        }
+        process.stderr.write(`ui-settings-general: restart-signal state read failed: ${winner.error instanceof Error ? winner.error.message : String(winner.error)}\n`)
+        return Response.json({ error: 'restart-signal state read failed' }, { status: 500 })
+      }
+      return Response.json(judgmentBody(winner.judgment))
+    }).finally(() => {
+      if (deadline !== undefined) clearTimeout(deadline)
+    })
+  }
   ctx.connection.fetch.register({
     path: RESTART_SIGNAL_STATE_PATH,
     methods: ['POST'],
     requestBody: 'buffered',
-    // The browser rides its own running-count report on the state pull (P3
-    // attestation): the disposition compares it against the host count and a
-    // missing or malformed body simply leaves the slot unrefreshed, which
-    // holds the automatic restart (fail-closed, P11 报告 §五).
     fetch: (request) => {
-      void request.text().then((text) => {
-        if (text.trim() === '') return
-        let parsed: unknown
-        try { parsed = JSON.parse(text) } catch { return }
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
-        recordClientRunningCount(Reflect.get(parsed, 'runningCount'))
-      }, () => {})
-      // One deadline per request. `Promise.race` subscribes to the collect
-      // outcome too, so a late rejection of the timed-out read is absorbed
-      // here instead of surfacing as an unhandled rejection, and the timer
-      // never outlives the answer.
-      let deadline: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<'timeout'>((resolve) => {
-        deadline = setTimeout(() => { resolve('timeout') }, timeoutMs)
-        deadline.unref()
-      })
-      const outcome = collect().then(
-        judgment => ({ judgment }),
-        (error: unknown) => ({ error }),
-      )
-      return Promise.race([outcome, timeout]).then((winner): Response => {
-        if (winner === 'timeout') {
-          const last = lastJudgment()
-          process.stderr.write(`ui-settings-general: restart-signal state read timed out after ${String(timeoutMs)}ms${last === undefined ? '' : '; answering with the last judgment'}\n`)
-          if (last === undefined) return Response.json({ error: 'restart-signal state read timed out' }, { status: 504 })
-          return Response.json(judgmentBody(last))
-        }
-        if ('error' in winner) {
-          if (winner.error instanceof RestartSignalStateUnavailableError) {
-            process.stderr.write(`ui-settings-general: restart-signal state unavailable: ${winner.error.message}\n`)
-            return Response.json({ error: 'restart-signal state unavailable' }, { status: 504 })
-          }
-          process.stderr.write(`ui-settings-general: restart-signal state read failed: ${winner.error instanceof Error ? winner.error.message : String(winner.error)}\n`)
-          return Response.json({ error: 'restart-signal state read failed' }, { status: 500 })
-        }
-        return Response.json(judgmentBody(winner.judgment))
-      }).finally(() => {
-        if (deadline !== undefined) clearTimeout(deadline)
-      })
+      void request.text().then(recordBody, () => {})
+      return serveState()
     },
+  })
+
+  // Anonymous loopback leg (auth-anonymous-fix-1129): cookieless local
+  // callers (restart probes) reach the state through an exact WebRoute that
+  // shadows client/connection's `/api` prefix `auth:'required'` — the
+  // webserver match order is exact → longest prefix (host/webserver
+  // src/index.ts), and the fence runs before the method check so an
+  // untrusted caller learns nothing — not even the schema (the same shape
+  // the event-loop and unit-scheduler state probes serve behind). The
+  // Connection leg above stays untouched for its owner in-process callers.
+  ctx.inject(['webServer'], (webCtx) => {
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: RESTART_SIGNAL_STATE_PATH,
+      auth: 'anonymous',
+      handler: (req, res) => {
+        if (!isLoopbackProbeRequest(req)) {
+          res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: false, error: 'forbidden: loopback-only' }))
+          return
+        }
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
+          res.end()
+          return
+        }
+        if (res.destroyed) return
+        const chunks: Buffer[] = []
+        let size = 0
+        req.on('data', (chunk: Buffer) => {
+          // Bounded like Connection's buffered body: an oversized attestation
+          // truncates instead of growing the heap (the disposition treats a
+          // malformed body as unrefreshed, fail-closed).
+          if (size + chunk.length <= 65536) { chunks.push(chunk); size += chunk.length }
+        })
+        req.on('error', () => {
+          if (!res.headersSent) { res.writeHead(500, { 'cache-control': 'no-store' }); res.end() }
+        })
+        req.on('end', () => {
+          recordBody(Buffer.concat(chunks).toString('utf8'))
+          void serveState().then(async (answer) => {
+            if (res.destroyed) return
+            const body = await answer.text()
+            res.writeHead(answer.status, {
+              'content-type': answer.headers.get('content-type') ?? 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            })
+            res.end(body)
+          }, () => {
+            if (!res.headersSent) { res.writeHead(500, { 'cache-control': 'no-store' }); res.end() }
+          })
+        })
+      },
+    }), 'ui-settings-general: restart-signal state anonymous exact route')
   })
 }
