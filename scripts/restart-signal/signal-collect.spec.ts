@@ -479,6 +479,56 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(journal).toContain('orphan-start-marker-cleared')
     expect(journal).toContain(`pid=${String(pid)}`)
   })
+
+  it('answers BUILDING from a live build-start capture even while the baseline manifest is missing (restart-lamp-building-init-1129)', async () => {
+    // The repro gate: baseline missing used to short-circuit to INIT before
+    // the marker was consulted, masking a running build as INIT (the
+    // watchdog judged BUILDING for the same moment). The marker's liveness
+    // probe runs first (dead pid / >90min → orphan clear), so a LIVE pid
+    // here must win the judgment.
+    const { repositoryRoot, dshHome } = fixtureTree()
+    const capturePath = join(repositoryRoot, '.dsh-build', 'restart-stamp.start.json')
+    mkdirSync(join(repositoryRoot, '.dsh-build'), { recursive: true })
+    writeFileSync(capturePath, JSON.stringify({
+      version: 1,
+      kind: 'harness-start',
+      time: new Date().toISOString(),
+      pid: process.pid,
+      faces: ['host', 'client'],
+      sStart: { repo: 'r', host: HOST_HASH, client: CLIENT_HASH },
+    }))
+    const runStampCli = vi.fn()
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.state).toBe('BUILDING')
+    expect(state.judgment.startedAt).toBeTruthy()
+    // A build in flight answers before any source gather: no CLI spawn.
+    expect(runStampCli).not.toHaveBeenCalled()
+    // The live marker stays — the anti-blind-clearing half.
+    expect(existsSync(capturePath)).toBe(true)
+  })
+
+  it('answers INIT and clears an orphan start marker while the baseline manifest is missing (restart-lamp-building-init-1129)', async () => {
+    // The other half of the order swap: with no live build behind the
+    // marker, the liveness probe clears it (journal line) and the judgment
+    // falls back to INIT — never a stuck BUILDING over a dead pid.
+    const { repositoryRoot, dshHome } = fixtureTree()
+    const capturePath = join(repositoryRoot, '.dsh-build', 'restart-stamp.start.json')
+    mkdirSync(join(repositoryRoot, '.dsh-build'), { recursive: true })
+    writeFileSync(capturePath, JSON.stringify({
+      version: 1,
+      kind: 'harness-start',
+      time: new Date().toISOString(),
+      pid: 2_147_480_000,
+      faces: ['host', 'client'],
+      sStart: { repo: 'r', host: HOST_HASH, client: CLIENT_HASH },
+    }))
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli: vi.fn() })
+    expect(state.judgment.state).toBe('INIT')
+    expect(existsSync(capturePath)).toBe(false)
+    const journal = readFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.log'), 'utf8')
+    expect(journal).toContain('orphan-start-marker-cleared')
+    expect(journal).toContain('pid=2147480000')
+  })
 })
 
 describe('state write the host consumes', () => {
