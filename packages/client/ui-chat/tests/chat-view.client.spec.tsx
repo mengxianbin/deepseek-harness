@@ -2741,6 +2741,31 @@ describe('ChatView', () => {
     ])
   })
 
+  it('renders every cancellation cause and a blocked turn as a stopped notice', () => {
+    // Audit sweep: parent/disposed/legacy/hook stops and gate-blocked turns
+    // each state their cause instead of vanishing behind the quiet chip.
+    const row = (seq: number, code: string, message: string): TurnErrorNode => ({
+      kind: 'turn-error', seq, time: seq * 1_000, turn: 1, step: 0, message, code,
+    })
+    const h = makeHarness({ nodes: [
+      user(1, 'try'),
+      row(2, 'PARENT_STOPPED', 'Stopped because the owning parent ended this session.'),
+      row(3, 'AGENT_DISPOSED', 'Stopped because this agent was shut down.'),
+      row(4, 'LEGACY_STOPPED', 'Stopped; the imported record carried no cause.'),
+      row(5, 'HOOK_STOPPED', 'scripted hook abort'),
+      row(6, 'BLOCKED', ''),
+    ] })
+    const view = render(<h.ChatView {...h.props} />)
+    const statuses = view.getAllByRole('status')
+    expect(statuses.map(status => status.textContent)).toEqual([
+      '任务已停止本轮已停止——上级会话结束了本会话。PARENT_STOPPED',
+      '任务已停止本轮已停止——本代理已关闭。AGENT_DISPOSED',
+      '任务已停止本轮已停止——导入的旧记录未存原因。LEGACY_STOPPED',
+      '任务已停止本轮已停止——被钩子（hook）中止：scripted hook abortHOOK_STOPPED',
+      '任务已停止本轮在模型运行前结束——输入被闸门拦截。BLOCKED',
+    ])
+  })
+
   it('renders the max-tokens notice with localized guidance, distinct from turn errors', () => {
     const h = makeHarness({ nodes: [user(1, 'try'), assistant(2, 'truncated'), turnMaxTokens(3)] })
     const view = render(<h.ChatView {...h.props} />)

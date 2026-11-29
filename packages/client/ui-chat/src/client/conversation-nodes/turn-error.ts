@@ -30,28 +30,49 @@ function lastStep(context: ConversationNodeContext<TurnErrorState>): number {
 }
 
 /**
- * Failure shown for a turn ending: a recorded error, a user cancellation,
- * a sign-out cancellation, or a turn that restart recovery closed because the
- * DSH process exited mid-turn.
+ * Failure shown for a turn ending: a recorded error, a cancellation that
+ * names its cause, a blocked turn, or a turn that restart recovery closed
+ * because the DSH process exited mid-turn. Every stop states a reason — a
+ * row the cause cannot name would read as an unexplained stop.
  */
 function endFailure(reason: TurnEndReason): { readonly message: string; readonly code?: string } | undefined {
   switch (reason.kind) {
     case 'error':
       return reason.error
-    case 'aborted':
-      // A user cancellation gets a strong failure row (R1 visibility fix): the
-      // silent stopped-turn label alone left the missing complete reply
-      // invisible. Parent cancellations still show only that summary.
-      if (reason.reason.kind === 'user') {
+    case 'aborted': {
+      // Each cancellation cause owns its row: the silent stopped-turn label
+      // alone read as a complete answer (R1), and a stop without a stated
+      // cause cannot be audited. A hook's reason stays raw machine text so
+      // the exact trigger remains visible.
+      const cause = reason.reason
+      if (cause.kind === 'user') {
         return { message: 'Stopped by you before this turn completed.', code: 'USER_STOPPED' }
       }
-      return reason.reason.kind === 'hook' && reason.reason.reason === 'deepseek-account/signed-out'
-        ? { message: 'Stopped because you signed out of DeepSeek.', code: 'ACCOUNT_SIGNED_OUT' }
-        : undefined
+      if (cause.kind === 'parent') {
+        return { message: 'Stopped because the owning parent ended this session.', code: 'PARENT_STOPPED' }
+      }
+      if (cause.kind === 'disposed') {
+        return { message: 'Stopped because this agent was shut down.', code: 'AGENT_DISPOSED' }
+      }
+      if (cause.kind === 'legacy') {
+        return { message: 'Stopped; the imported record carried no cause.', code: 'LEGACY_STOPPED' }
+      }
+      if (cause.kind === 'hook') {
+        return cause.reason === 'deepseek-account/signed-out'
+          ? { message: 'Stopped because you signed out of DeepSeek.', code: 'ACCOUNT_SIGNED_OUT' }
+          : { message: cause.reason, code: 'HOOK_STOPPED' }
+      }
+      return undefined
+    }
+    case 'blocked':
+      // A gate closed the turn before any model call. `source` names the
+      // gate once a producer records it; without one the localized copy
+      // stands alone.
+      return { message: '', code: 'BLOCKED' }
     case 'interrupted':
       return { message: 'The DSH process exited before this turn finished.', code: 'INTERRUPTED' }
     default:
-      // Completed, blocked, max-tokens, forked, and plugin-merged endings have no failure row.
+      // Completed, max-tokens, forked, and plugin-merged endings have no failure row.
       return undefined
   }
 }

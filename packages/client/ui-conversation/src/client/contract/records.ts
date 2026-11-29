@@ -143,8 +143,12 @@ export interface TurnErrorNode {
   message: string
   /**
    * Stable provider failure code when recorded, or a Client display code:
-   * `USER_STOPPED` for a user cancellation, `ACCOUNT_SIGNED_OUT` for a
-   * sign-out cancellation, `INTERRUPTED` for a turn closed after DSH stopped.
+   * `USER_STOPPED` for a user cancellation, `PARENT_STOPPED` for a parent
+   * cancellation, `AGENT_DISPOSED` for a disposed agent, `HOOK_STOPPED` for
+   * a hook cancellation other than sign-out (its `message` keeps the raw
+   * hook reason), `LEGACY_STOPPED` for an imported record with no cause,
+   * `BLOCKED` for a gate-closed turn, `ACCOUNT_SIGNED_OUT` for a sign-out
+   * cancellation, `INTERRUPTED` for a turn closed after DSH stopped.
    */
   code?: string
 }

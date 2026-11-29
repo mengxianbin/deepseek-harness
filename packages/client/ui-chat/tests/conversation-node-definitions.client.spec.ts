@@ -3266,3 +3266,26 @@ it('surfaces a strong failure row for a user cancellation and keeps forked endin
   const forked = assembler([at(7, 'turn/end', { turn: 1, reason: { kind: 'forked' } })], true)
   expect(node(snapshot(forked), 'turn-error')).toBeUndefined()
 })
+
+it('states a cause for every cancellation and blocked ending', () => {
+  // Audit sweep: each stop path names its reason so no turn stops without
+  // one. Codes stay stable display identifiers; hook keeps its raw reason.
+  const cases = [
+    { reason: { kind: 'aborted', reason: { kind: 'parent' } }, code: 'PARENT_STOPPED' },
+    { reason: { kind: 'aborted', reason: { kind: 'disposed' } }, code: 'AGENT_DISPOSED' },
+    { reason: { kind: 'aborted', reason: { kind: 'legacy' } }, code: 'LEGACY_STOPPED' },
+    { reason: { kind: 'blocked' }, code: 'BLOCKED', message: '' },
+  ] as const
+  for (const { reason, code, ...expected } of cases) {
+    const value = assembler([at(7, 'turn/end', { turn: 1, reason })], true)
+    expect(node(snapshot(value), 'turn-error')?.data, JSON.stringify(reason))
+      .toMatchObject({ code, message: 'message' in expected ? expected.message : expect.any(String) })
+  }
+  const hooked = assembler([
+    at(7, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'scripted hook abort' } } }),
+  ], true)
+  expect(node(snapshot(hooked), 'turn-error')?.data).toMatchObject({
+    code: 'HOOK_STOPPED',
+    message: 'scripted hook abort',
+  })
+})
