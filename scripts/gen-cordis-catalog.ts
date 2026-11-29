@@ -240,6 +240,8 @@ export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   sidebarRightTabs: 'client-side right-Sidebar tab-type registry — packages/client/ui-sidebar-right/README.md owns the API',
   forgeChanges: 'client-side changes view face for other plugins — docs/subsystems/forge.md#extension-api owns the API',
   documentPreviews: 'client-side document renderer registry — docs/subsystems/sidebar-right.md owns the API',
+  questionAnswerSink: 'client-side optional pending-question answer divert provided by ui-user-questions — packages/client/ui-conversation/README.md owns the API',
+  browserAuth: 'not a service: optional browser-authentication owner (BrowserAuth | undefined) surfaced only through a .d.ts Context contract — packages/host/authentication-token/README.md owns the API',
 }
 
 /**
@@ -558,6 +560,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   UserMessage: 'session.md',
   ApiSessionAgentResult: 'session.md',
   PreStepDecision: 'core.md',
+  PreClaimDecision: 'core.md',
   PreStepContext: 'core.md',
   RequestErrorAction: 'core.md',
   RequestFailureContext: 'core.md',
@@ -791,6 +794,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionEventWindow: 'session-query.md',
   SessionLineageTrace: 'session-query.md',
   SessionListMetadata: 'session-query.md',
+  SessionListQueryOptions: 'session-query.md',
   SessionObservation: 'session-query.md',
   SessionObservationOptions: 'session-query.md',
   SessionRecord: 'session-query.md',
