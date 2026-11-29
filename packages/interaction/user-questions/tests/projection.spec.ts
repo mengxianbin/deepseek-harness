@@ -121,19 +121,25 @@ describe('userQuestions projection fold', () => {
     })
   })
 
-  it('settles an in-time answer batch with that batch and drops every failure a live Host records', () => {
+  it('settles an in-time answer batch with that batch and holds every failure as continued (判据③ A+)', () => {
     expect(foldUserQuestions([timedHeader, asked, resulted('{"answers":[{"id":"scope","selected":["Tool only"]}]}')]))
       .toEqual({ active: [], settled: [{ callId, answers: [{ id: 'scope', selected: ['Tool only'] }] }] })
-    expect(foldUserQuestions([timedHeader, asked, resulted('cancelled', { name: 'UserQuestionError', code: 'ASK_CANCELLED' })])).toEqual(empty)
-    expect(foldUserQuestions([timedHeader, asked, resulted('aborted', { name: 'UserQuestionError', code: 'ASK_ABORTED' })])).toEqual(empty)
-    expect(foldUserQuestions([timedHeader, asked, resulted('boom', { name: 'Error', code: 'UNEXPECTED' })])).toEqual(empty)
-    expect(foldUserQuestions([timedHeader, asked, resulted('not json at all')])).toEqual(empty)
-    expect(foldUserQuestions([timedHeader, asked, resulted('{"answers":"nope"}')])).toEqual(empty)
+    // Only an answer batch leaves the active set: a live Host's failure
+    // results (abort, cancellation, unexpected errors) and a non-batch
+    // success keep the card `continued` and answerable instead of vanishing
+    // silently — the admission gate must have something to hold.
+    const continued = { active: [{ callId, questions, state: 'continued' }], settled: [] }
+    expect(foldUserQuestions([timedHeader, asked, resulted('cancelled', { name: 'UserQuestionError', code: 'ASK_CANCELLED' })])).toEqual(continued)
+    expect(foldUserQuestions([timedHeader, asked, resulted('aborted', { name: 'UserQuestionError', code: 'ASK_ABORTED' })])).toEqual(continued)
+    expect(foldUserQuestions([timedHeader, asked, resulted('boom', { name: 'Error', code: 'UNEXPECTED' })])).toEqual(continued)
+    expect(foldUserQuestions([timedHeader, asked, resulted('NO_PROVIDER: no answerer', { name: 'UserQuestionError', code: 'NO_PROVIDER' })])).toEqual(continued)
+    expect(foldUserQuestions([timedHeader, asked, resulted('not json at all')])).toEqual(continued)
+    expect(foldUserQuestions([timedHeader, asked, resulted('{"answers":"nope"}')])).toEqual(continued)
     // A batch spelled inside an error result is a failure, whatever its text says.
     expect(foldUserQuestions([timedHeader, asked, event(2, 'tool/result', {
       turn: 1, step: 1,
       message: createToolResultMessage({ callId, content: [{ type: 'text', text: '{"answers":[]}' }], isError: true }),
-    })])).toEqual(empty)
+    })])).toEqual(continued)
   })
 
   it('keeps a pending call, or one the process never finished, answerable as continued', () => {
@@ -247,10 +253,10 @@ describe('userQuestions projection fold', () => {
       .toEqual([[otherId, 'open'], [callId, 'open']])
   })
 
-  it('closes a tracked call whose result carries no text at all', () => {
+  it('keeps a tracked call whose result carries no text at all answerable as continued (判据③ A+)', () => {
     expect(foldUserQuestions([timedHeader, asked, event(2, 'tool/result', {
       turn: 1, step: 1, message: createToolResultMessage({ callId, content: [], isError: false }),
-    })])).toEqual(empty)
+    })])).toEqual({ active: [{ callId, questions, state: 'continued' }], settled: [] })
   })
 
   it('records the card-level remark beside the batch it settled with (ask-focus-restore-1125)', () => {

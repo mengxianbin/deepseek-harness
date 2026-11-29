@@ -262,7 +262,9 @@ function settleQuestion(
  * answerable as `continued` in exactly two cases: the tool returned the
  * pending payload, or Session resume repair appended the synthetic
  * `TOOL_OUTCOME_UNKNOWN` result for a call the process never finished. An
- * answer batch settles it with that batch; any failure drops it. A PTC
+ * answer batch settles it with that batch; a failure result keeps it
+ * `continued` instead of dropping it (A+, ask-nopass-lamp-1126 判据③ — only
+ * answer/skip leaves the active set). A PTC
  * sub-call enters the fold when its recorded result is pending. A late reply
  * settles only when the agent admits its user message; queued inbox messages
  * can still be discarded before that point.
@@ -310,12 +312,27 @@ export function applyUserQuestionEvent(fold: UserQuestionFold, event: SessionEve
       const batch = event.data.error === undefined && event.data.message.isError !== true
         ? answerBatchOf(event.data.message.content)
         : null
-      return {
-        ...fold,
-        questions: batch === null
-          ? { ...view, active: view.active.filter(question => question.callId !== callId) }
-          : settleQuestion(view, callId, batch.answers, batch.note),
+      // A+ (ask-nopass-lamp-1126 判据③): only an answer batch — a real
+      // answer or the empty-entry skip shape — leaves the active set. A
+      // failure result (abort, NO_PROVIDER, any non-TOOL_OUTCOME_UNKNOWN
+      // error) and a non-batch success keep the card and move it to
+      // `continued`, because the call itself can no longer return the
+      // answer: the card stays visible and `answer()`-eligible instead of
+      // vanishing silently and leaving the admission gate with nothing to
+      // hold. TOOL_OUTCOME_UNKNOWN keeps its standing `continued` outcome
+      // above.
+      if (batch === null) {
+        return {
+          ...fold,
+          questions: {
+            ...view,
+            active: view.active.map(question => question.callId === callId
+              ? { ...question, state: 'continued' }
+              : question),
+          },
+        }
       }
+      return { ...fold, questions: settleQuestion(view, callId, batch.answers, batch.note) }
     }
     case 'tool/ptc-dispatch': {
       if (event.data.name !== ASK_USER_QUESTION_TOOL || event.data.isError || !isPendingResult(event.data.content)) return fold
