@@ -100,6 +100,20 @@ export class ReactLoopInbox implements InboxContract {
   }
 
   /**
+   * Read the complete batch one claim would take, without taking it.
+   * @param target - whether that boundary also consumes one queued turn.
+   * @returns next-step input followed by the queued turn head, when requested.
+   */
+  peek(target: InboxTarget): UserMessage[] {
+    const pending = [...this.nextStep]
+    if (target === 'next-turn') {
+      const head = this.nextTurn[0]
+      if (head !== undefined) pending.push(head)
+    }
+    return pending
+  }
+
+  /**
    * Remove and return the complete batch proposed for one step.
    * @param target - whether this boundary also consumes one queued turn.
    * @param turn - turn that will own the claimed batch.

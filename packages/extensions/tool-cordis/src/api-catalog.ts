@@ -875,17 +875,6 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when another account already uses the key or the package.'],
       },
       {
-        signature: 'authorizeRefresh(request: ConnectionIndexRequest, response: ConnectionIndexResponse): void',
-        description: 'Re-issue the browser session cookie for a still-valid session, resetting its absolute window; owns a 204, 405, or structured 401 response.',
-        parameters: [{ name: 'request', description: 'GET request on the refresh route carrying the session cookie.' }, { name: 'response', description: 'response owned to completion.' }],
-      },
-      {
-        signature: 'authenticatedUrl(baseUrl: string): string',
-        description: 'Add the fresh process token to an ordinary Web application URL.',
-        parameters: [{ name: 'baseUrl', description: 'clean application URL whose authority and mount are preserved.' }],
-        returns: 'tokenized URL for initial login; a mount proxy strips its prefix before {@link authorizeIndex}.',
-      },
-      {
         signature: '@Remote({ mode: \'stream\' }) async *watch(signal: AbortSignal): AsyncIterable<ConnectorAccountsView>',
         description: 'Follow every registered account; each new subscriber starts a check of each account that runs no operation.',
         parameters: [{ name: 'signal', description: 'the Client\'s observation lifetime; disposal also ends the stream.' }],
@@ -5658,6 +5647,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'payload', description: '.message - the inserted message. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
+    name: 'agent/pre-claim',
+    mode: 'waterfall',
+    signature: '\'agent/pre-claim\'(this: Scoped<Agent>, payload: { agent: Agent; pending: readonly UserMessage[]; turn: number; step: number; signal: AbortSignal }, next: () => PreClaimDecision | Promise<PreClaimDecision>): PreClaimDecision | Promise<PreClaimDecision>',
+    summary: 'Decide whether the loop may claim the pending input its next proposed step would take.',
+    description: 'Decide whether the loop may claim the pending input its next proposed step would take. `next()` admits the claim; a listener that parks ends the turn `blocked` BEFORE `inbox.claim()`, so nothing is removed from the durable inbox projection and every peeked message stays for the next wake to reconsider — the park is a hold, never a discard (the discard semantics of `agent/pre-step`\'s `reject` do not apply here). The default decision is `open`. `next()` and a synchronous listener decide in the turn\'s opening tick — the loop only yields for the claim when some listener returns a promise, so sync admission policy never moves the claim point that cancel and same-tick steering races pin.',
+    parameters: [{ name: 'payload', description: '.signal - the current turn\'s cancellation signal. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
+  },
+  {
     name: 'agent/pre-step',
     mode: 'waterfall',
     signature: '\'agent/pre-step\'(this: Scoped<Agent>, payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal; modelSelection: Readonly<ModelSelection> }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision>',
@@ -6578,20 +6575,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AgentStatus = \'idle\' | \'running\';',
   },
   {
-    name: 'AlertInboxEntryView',
-    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n}',
-  },
-  {
-    name: 'AlertInboxReport',
-    declaration: 'export interface AlertInboxReport {\n    readonly at: number;\n    readonly unread: number;\n    readonly escalated: number;\n    readonly total: number;\n    readonly entries: readonly AlertInboxEntryView[];\n}',
-  },
-  {
     name: 'AgentTerminal',
     declaration: 'export interface AgentTerminal {\n    readonly id: WebTerminalId;\n    readonly pid: number;\n    readonly info: WebTerminalInfo;\n    readonly revision: number;\n    changed(after: number, signal: AbortSignal): Promise<number>;\n    write(data: string): Promise<void>;\n    drain(): Promise<void>;\n    read(request: TerminalScreenRequest): TerminalScreenPage;\n    mark(): TerminalScreenMark;\n    inspectForeground(): Promise<SubprocessTerminalForeground | undefined>;\n    signal(signal: SubprocessTerminalSignal): Promise<number>;\n    close(): Promise<void>;\n}',
   },
   {
     name: 'AgentTerminalRequest',
     declaration: 'export interface AgentTerminalRequest {\n    readonly title: string;\n    readonly cwd?: string;\n    readonly cols: number;\n    readonly rows: number;\n    readonly policy: SandboxExecutionPolicy;\n    readonly preferredShells: readonly string[];\n    readonly env?: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'AlertInboxEntryView',
+    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n}',
+  },
+  {
+    name: 'AlertInboxReport',
+    declaration: 'export interface AlertInboxReport {\n    readonly at: number;\n    readonly unread: number;\n    readonly escalated: number;\n    readonly total: number;\n    readonly entries: readonly AlertInboxEntryView[];\n}',
   },
   {
     name: 'AllowedModelRoute',
@@ -6658,8 +6655,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface AskUserQuestionAnswer {\n    answers: AskUserQuestionAnswerItem[];\n    note?: string;\n}',
   },
   {
+    name: 'AskUserQuestionAnswerAttachment',
+    declaration: 'export interface AskUserQuestionAnswerAttachment {\n    path: string;\n    name?: string;\n    mimeType?: string;\n}',
+  },
+  {
     name: 'AskUserQuestionAnswerItem',
-    declaration: 'export interface AskUserQuestionAnswerItem {\n    id: string;\n    selected: string[];\n    custom?: string;\n}',
+    declaration: 'export interface AskUserQuestionAnswerItem {\n    id: string;\n    selected: string[];\n    custom?: string;\n    attachments?: AskUserQuestionAnswerAttachment[];\n}',
   },
   {
     name: 'AskUserQuestionAttachment',
@@ -7563,7 +7564,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DutyInventoryReport',
-    declaration: 'export interface DutyInventoryReport {\n    readonly ok: boolean;\n    readonly fresh: boolean;\n    readonly ageSec?: number;\n    readonly counts: {\n        readonly total: number;\n        readonly healthy: number;\n        readonly disabled: number;\n        readonly failed: number;\n    };\n    readonly items: readonly DutyInventoryItem[];\n}',
+    declaration: 'export interface DutyInventoryReport {\n    readonly ok: boolean;\n    readonly fresh: boolean;\n    readonly ageSec?: number;\n    readonly sleepExempt?: boolean;\n    readonly sleepOverlapSec?: number;\n    readonly counts: {\n        readonly total: number;\n        readonly healthy: number;\n        readonly disabled: number;\n        readonly failed: number;\n    };\n    readonly items: readonly DutyInventoryItem[];\n}',
   },
   {
     name: 'DynamicCordisPackage',
@@ -9226,6 +9227,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type PostToolDecision = {\n    kind: \'accept\';\n    content?: ContentBlock[];\n    value?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'accept\';\n    value: JsonValue;\n    content?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'block\';\n    feedback: ContentBlock[];\n    info?: ToolErrorInfo;\n    additionalContexts?: UserMessage[];\n};',
   },
   {
+    name: 'PreClaimDecision',
+    declaration: 'export type PreClaimDecision = {\n    kind: \'open\';\n} | {\n    kind: \'park\';\n};',
+  },
+  {
     name: 'PreparedAdapterCall',
     declaration: 'export interface PreparedAdapterCall {\n    readonly model: LlmResolvedModelInfo;\n    stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
@@ -9686,12 +9691,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ReviewDecision = \'approved\' | \'changes-requested\' | \'review-required\' | \'none\';',
   },
   {
-    name: 'ReviveHealthReport',
-    declaration: 'export interface ReviveHealthReport {\n    readonly ok: boolean;\n    readonly mode: \'shadow\' | \'live\';\n    readonly status: \'ok\' | \'error\';\n    readonly breakerTrips: number;\n    readonly halted: boolean;\n    readonly failed: readonly string[];\n    readonly at: number;\n}',
-  },
-  {
     name: 'ReviewVerdict',
     declaration: 'export type ReviewVerdict = \'approved\' | \'changes-requested\' | \'commented\' | \'dismissed\';',
+  },
+  {
+    name: 'ReviveHealthReport',
+    declaration: 'export interface ReviveHealthReport {\n    readonly ok: boolean;\n    readonly mode: \'shadow\' | \'live\';\n    readonly status: \'ok\' | \'error\';\n    readonly breakerTrips: number;\n    readonly halted: boolean;\n    readonly failed: readonly string[];\n    readonly at: number;\n}',
   },
   {
     name: 'RpcId',
@@ -9895,7 +9900,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    get currentBatchPublication(): SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n        opts?: LogIntent\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
+    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    get currentBatchPublication(): SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n        opts?: LogIntent\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    d /* …truncated — full shape in source */',
   },
   {
     name: 'SessionAccess',
@@ -10134,6 +10139,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
   },
   {
+    name: 'SessionHeaderMeta',
+    declaration: 'export interface SessionHeaderMeta {\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly createdAt?: number;\n    readonly isSeeded?: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
+  },
+  {
     name: 'SessionHealthCounts',
     declaration: 'export interface SessionHealthCounts {\n    readonly running: number;\n    readonly awaiting: number;\n    readonly failed: number;\n    readonly rest: number;\n}',
   },
@@ -10148,10 +10157,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionHealthReport',
     declaration: 'export interface SessionHealthReport {\n    readonly ok: boolean;\n    readonly total: number;\n    readonly counts: SessionHealthCounts;\n    readonly issues: readonly SessionHealthIssue[];\n    readonly duty?: DutyInventoryReport;\n    readonly autoRoute?: AutoRoutePollReport;\n    readonly reviveHealth?: ReviveHealthReport;\n    readonly alertInbox?: AlertInboxReport;\n    readonly repairSignals?: RepairSignalReport;\n}',
-  },
-  {
-    name: 'SessionHeaderMeta',
-    declaration: 'export interface SessionHeaderMeta {\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly createdAt?: number;\n    readonly isSeeded?: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
   },
   {
     name: 'SessionHistoryRecord',
@@ -10174,12 +10179,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionLineageTrace = {\n    target: SessionRecord;\n    ancestors: SessionRecord[];\n    descendants: SessionLineageNode[];\n} & ({\n    complete: true;\n    root: SessionRecord;\n} | {\n    complete: false;\n    unresolvedParentId: SessionId;\n});',
   },
   {
-    name: 'SessionListQueryOptions',
-    declaration: 'export interface SessionListQueryOptions {\n    readonly excludeSessionIds?: ReadonlySet<SessionId>;\n    readonly select?: (header: SessionHeader) => boolean;\n}',
-  },
-  {
     name: 'SessionListMetadata',
     declaration: 'export interface SessionListMetadata {\n    readonly blank: boolean;\n    readonly lastPromptAt: number | null;\n}',
+  },
+  {
+    name: 'SessionListQueryOptions',
+    declaration: 'export interface SessionListQueryOptions {\n    readonly excludeSessionIds?: ReadonlySet<SessionId>;\n    readonly select?: (header: SessionHeader) => boolean;\n}',
   },
   {
     name: 'SessionListRequest',

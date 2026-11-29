@@ -16,6 +16,7 @@ import type {
   ModelSelectionProjectionState,
   InboxTarget,
   InboxState,
+  PreClaimDecision,
   PreStepDecision,
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
@@ -389,6 +390,20 @@ export class ReactLoopAgent implements Agent {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
+    // Admission before the claim (`agent/pre-claim`): a park ends the turn
+    // `blocked` while the peeked batch is still in the durable inbox, so the
+    // wake that lifts the hold re-considers the very same messages — a park
+    // holds, it never discards (contrast `reject` below, which does).
+    // Sync by design: the default and the host gate both decide without
+    // yielding, so the claim stays in this tick — only a listener that
+    // returns a promise defers it.
+    const admission = this.dispatch.waterfall(
+      'agent/pre-claim',
+      { pending: this.inbox.peek(target), ...position, signal },
+      (): PreClaimDecision => ({ kind: 'open' }),
+    )
+    const decision = admission instanceof Promise ? await admission : admission
+    if (decision.kind === 'park') return { kind: 'reject' }
     const claimed = this.inbox.claim(target, position.turn)
     // The claim already dropped these from the durable projection; track them
     // until `step()` records them so an abort can still flush them to the log.

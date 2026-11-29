@@ -33,6 +33,7 @@ import { buildModelCatalog, hasProviderApiKey } from './catalog.ts'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
+import { UserQuestionGate } from './user-question-gate.ts'
 import { reconcileSessionHealth } from './health.ts'
 import { readDutyInventory } from './duty.ts'
 import { readAutoRoutePoll } from './auto-route.ts'
@@ -240,6 +241,10 @@ export class SessionController extends TypertRemoteService {
     // until it is restored; what it still runs is stopped by the owners that
     // answer the Workspace registry's archive-admission events.
     ctx.plugin(ArchivedSessionGate)
+    // An unanswered ask card holds every new round: revive "continue",
+    // round-end nudge, session-send, queued input, and crash-resume retry
+    // park before the claim until the card settles (A+, ask-nopass-lamp-1126).
+    ctx.plugin(UserQuestionGate)
 
     ctx.on('session/created', (session) => {
       // A Workspace-attached create/fork holds its first frame in the

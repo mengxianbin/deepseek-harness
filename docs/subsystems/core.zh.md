@@ -404,6 +404,17 @@ type PreStepDecision =
   }
 ```
 
+`agent/pre-claim` 在更早的一层 waterfall 运行：此时下一步拟领取的批次仍留在持久 inbox 中。`open` 照常进入领取；`park` 在任何消息被领取前就以 `blocked` 结束本轮，因此抬起阻塞的那次唤醒会重新考虑同一批消息——park 是持有，绝不丢弃：
+
+```ts type-equiv
+/** Whether the loop may claim the pending input its next proposed step would take. */
+type PreClaimDecision =
+  /** Claim the peeked batch and propose the step as usual. */
+  | { kind: 'open' }
+  /** End the turn `blocked` before anything leaves the durable inbox. */
+  | { kind: 'park' }
+```
+
 `agent/request-error` 在失败的模型步骤关闭之后、其轮次关闭之前运行。listener 可以在失败轮次的 signal 仍然存活时修复持久状态或 await 策略工作。处理该错误的 listener 返回 `{ kind: 'retry' }` 且不调用 `next()`；默认的 `undefined` 会让失败保持终态。
 
 ```ts type-equiv
@@ -1075,6 +1086,41 @@ One message entered the live inbox.
  * @mode emit
  */
 'agent/inbox/inserted'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage }): void
+```
+
+Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
+<a id="agentpre-claim--waterfall"></a>
+
+#### `agent/pre-claim` — waterfall
+
+Decide whether the loop may claim the pending input its next proposed step would take. `next()` admits the claim; a listener that parks ends the turn `blocked` BEFORE `inbox.claim()`, so nothing is removed from the durable inbox projection and every peeked message stays for the next wake to reconsider — the park is a hold, never a discard (the discard semantics of `agent/pre-step`'s `reject` do not apply here). The default decision is `open`. `next()` and a synchronous listener decide in the turn's opening tick — the loop only yields for the claim when some listener returns a promise, so sync admission policy never moves the claim point that cancel and same-tick steering races pin.
+
+```ts cordis-catalog
+/**
+ * Decide whether the loop may claim the pending input its next proposed
+ * step would take. `next()` admits the claim; a listener that parks ends
+ * the turn `blocked` BEFORE `inbox.claim()`, so nothing is removed from
+ * the durable inbox projection and every peeked message stays for the
+ * next wake to reconsider — the park is a hold, never a discard (the
+ * discard semantics of `agent/pre-step`'s `reject` do not apply here).
+ * The default decision is `open`. `next()` and a synchronous listener
+ * decide in the turn's opening tick — the loop only yields for the claim
+ * when some listener returns a promise, so sync admission policy never
+ * moves the claim point that cancel and same-tick steering races pin.
+ * @param payload.agent - the agent whose step would claim.
+ * @param payload.pending - the exact messages the next claim would take:
+ *   the whole next-step batch plus the queued-turn head when that
+ *   boundary consumes one.
+ * @param payload.turn - the turn that would own the step.
+ * @param payload.step - the step index the loop proposes.
+ * @param payload.signal - the current turn's cancellation signal.
+ * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+ * @mode waterfall
+ */
+'agent/pre-claim'(this: Scoped<Agent>, payload: { agent: Agent; pending: readonly UserMessage[]; turn: number; step: number; signal: AbortSignal }, next: () => PreClaimDecision | Promise<PreClaimDecision>): PreClaimDecision | Promise<PreClaimDecision>
 ```
 
 Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)

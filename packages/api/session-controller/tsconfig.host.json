@@ -34,6 +34,7 @@
     "src/media-references.ts",
     "src/publication-gate.ts",
     "src/archived-session-gate.ts",
+    "src/user-question-gate.ts",
     "src/skill-catalog.ts",
     "src/continuation.ts"
   ],
