@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "build-complete-scopes",
+      "pattern": "^(?:tsx scripts/build\\.ts|(?:pnpm|npm|yarn) (?:run )?build)$",
+      "stages": [
+        { "name": "artifacts", "cmd": "tsx scripts/build.ts --scope artifacts" },
+        { "name": "check", "cmd": "tsx scripts/build.ts --scope check" }
+      ],
+      "note": "complete = artifacts ∪ check 门集之并（heavy-io-jobs §二B 在册拆分）；artifacts 先产新声明、check 后校验（check 读盘上已有声明，顺序反了就只校验旧物）。副作用 beginBuild/record 属 artifacts 段，两 scope 分跑逐项保留。"
+    },
+    {
+      "id": "build-lib-host-client",
+      "pattern": "^(?:pnpm|npm|yarn) (?:run )?build:lib$",
+      "stages": [
+        { "name": "host", "cmd": "pnpm run build:lib:host" },
+        { "name": "client", "cmd": "pnpm run build:lib:client" }
+      ],
+      "note": "与 package key build:lib 的 host && client 原序一致（client 依赖 host 产物）。"
+    },
+    {
+      "id": "build-profile-single-quantum",
+      "pattern": "^tsx scripts/build\\.ts --profile ",
+      "stages": [],
+      "note": "profile 形 = 单量子（artifacts 族内 CLI 层不可再拆）；stages:[] = 已声明，静默 nudge。"
+    },
+    {
+      "id": "build-scope-artifacts-single-quantum",
+      "pattern": "^(?:pnpm exec )?tsx scripts/build\\.ts --scope artifacts$",
+      "stages": [],
+      "note": "scope 级量子本体（~6min 单持闸）；已声明，静默 nudge。"
+    },
+    {
+      "id": "build-scope-typecheck-single-quantum",
+      "pattern": "^(?:pnpm exec )?tsx scripts/build\\.ts --scope typecheck$|^(?:pnpm|npm|yarn) (?:run )?typecheck$",
+      "stages": [],
+      "note": "闸层单量子（外层持锁时子进程 HELD 透传，sink 无法让出）；5 门阶段链走直跑 pnpm run typecheck 的 sink 自持路径（heavy-io-stage-split-1129 §六）。"
+    },
+    {
+      "id": "docs-build-steps",
+      "pattern": "^tsx website/build\\.ts && pnpm run verify-doc-site-fragments$",
+      "stages": [
+        { "name": "site", "cmd": "tsx website/build.ts" },
+        { "name": "verify", "cmd": "pnpm run verify-doc-site-fragments" }
+      ],
+      "note": "docs:build 的 && 两段（heavy-io-jobs §二A 在册拆分）。"
+    }
+  ]
+}

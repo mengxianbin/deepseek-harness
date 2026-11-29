@@ -1,0 +1,240 @@
+/**
+ * Stage declaration for the machine-wide heavy-io gate (heavy-io-stage-split-1129).
+ *
+ * A gated job may declare an ordered stage list; the gate then runs one stage
+ * per lock hold and re-queues between stages (design: m-note
+ * content/tech/ai/dsh/heavy-io-stage-split-1129.md §二). Two channels, one schema:
+ *
+ * - **sidecar table** (primary, "命令族声明"): `scripts/heavy-io-stages.json`
+ *   maps a command-family pattern to its stages, checked into git so the split
+ *   travels with the family instead of relying on the invoking session's good
+ *   faith. `DSH_HEAVY_IO_STAGES_FILE` overrides the path (spec isolation).
+ * - **`--stage-plan <file>`** (explicit override): the argv flag wins over the
+ *   table; the file holds `{ "stages": [...] }`.
+ *
+ * Declaration has three states: a matched plan with ≥1 stage runs staged; a
+ * matched plan with an empty stages list declares a single-quantum
+ * (unbreakable) job and silences the nudge; no match = undeclared (a broad
+ * command then gets a one-shot nudge — advice only, never a refusal).
+ *
+ * Table parsing is fail-soft and loud: a missing file means "no declarations";
+ * a malformed file or entry is reported on stderr and skipped — never silent,
+ * never fatal (the gate must keep queueing).
+ */
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+
+/** One stage of a declared chain. */
+export interface StageSpec {
+  /** Short stage name recorded on the `stage` history line. */
+  readonly name: string
+  /** Shell command executed while holding the lock for this stage. */
+  readonly cmd: string
+  /** Optional atomic-group id: consecutive stages sharing it run under one hold. */
+  readonly group?: string
+}
+
+/** Resolved declaration for one gated command. */
+export interface StagePlan {
+  readonly stages: readonly StageSpec[]
+  /** Whether any channel declared this command (true silences the nudge). */
+  readonly declared: boolean
+  readonly source: 'flag' | 'table' | 'none'
+  readonly entryId?: string
+}
+
+/** Parsed gate argv: flags first, then the command (joined as before). */
+export interface GateArgv {
+  readonly command: string
+  readonly stagePlanFile?: string
+}
+
+/**
+ * Parse the gate command line: leading `--stage-plan <file>` pairs, then the
+ * remaining arguments joined into the command (the historical
+ * `argv.slice(2).join(' ')` semantics, unchanged for every existing caller).
+ * @param argv - Arguments after the script path.
+ * @returns the command and the optional explicit plan file.
+ * @throws If `--stage-plan` is present without a file path.
+ */
+export function parseGateArgv(argv: readonly string[]): GateArgv {
+  let stagePlanFile: string | undefined
+  let index = 0
+  while (index < argv.length && argv[index] === '--stage-plan') {
+    const file = argv[index + 1]
+    if (file === undefined || file === '') {
+      throw new Error('heavy-io-gate: --stage-plan requires a file path')
+    }
+    stagePlanFile = file
+    index += 2
+  }
+  const command = argv.slice(index).join(' ')
+  return stagePlanFile === undefined ? { command } : { command, stagePlanFile }
+}
+
+function parseStages(raw: unknown, label: string): StageSpec[] {
+  if (!Array.isArray(raw)) throw new Error(`${label}: "stages" must be an array`)
+  return raw.map((item, position) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new Error(`${label}: stage #${String(position + 1)} must be an object`)
+    }
+    const record = item as Record<string, unknown>
+    if (typeof record.name !== 'string' || record.name === '') {
+      throw new Error(`${label}: stage #${String(position + 1)} needs a non-empty "name"`)
+    }
+    if (typeof record.cmd !== 'string' || record.cmd.trim() === '') {
+      throw new Error(`${label}: stage #${String(position + 1)} needs a non-empty "cmd"`)
+    }
+    if (record.group !== undefined && typeof record.group !== 'string') {
+      throw new Error(`${label}: stage #${String(position + 1)} "group" must be a string`)
+    }
+    return record.group === undefined
+      ? { name: record.name, cmd: record.cmd }
+      : { name: record.name, cmd: record.cmd, group: record.group }
+  })
+}
+
+/** One row of the sidecar table. */
+interface StageTableEntry {
+  readonly id?: string
+  readonly pattern: RegExp
+  readonly exclude?: RegExp
+  readonly stages: readonly StageSpec[]
+}
+
+function warn(detail: string): void {
+  try {
+    process.stderr.write(`heavy-io-gate: stage table: ${detail}\n`)
+  } catch {
+    // stderr unavailable: still never take the gate down.
+  }
+}
+
+/**
+ * Load and validate the sidecar stage table.
+ * @param path - Table file path.
+ * @returns usable entries; [] for a missing or malformed file (fail-soft).
+ */
+async function loadStageTable(path: string): Promise<StageTableEntry[]> {
+  let raw: string
+  try {
+    raw = await readFile(path, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT') warn(`cannot read ${path} (${code ?? 'error'}) — treating as no declarations`)
+    return []
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    warn(`${path} is not JSON (${(error as Error).message}) — treating as no declarations`)
+    return []
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as Record<string, unknown>).entries)) {
+    warn(`${path} must be an object with an "entries" array — treating as no declarations`)
+    return []
+  }
+  const entries: StageTableEntry[] = []
+  for (const [position, candidate] of ((parsed as Record<string, unknown>).entries as unknown[]).entries()) {
+    if (typeof candidate !== 'object' || candidate === null) {
+      warn(`entry #${String(position + 1)} is not an object — skipped`)
+      continue
+    }
+    const record = candidate as Record<string, unknown>
+    const label = `${path} entry #${String(position + 1)}${typeof record.id === 'string' ? ` (${record.id})` : ''}`
+    if (typeof record.pattern !== 'string') {
+      warn(`${label}: missing string "pattern" — skipped`)
+      continue
+    }
+    let pattern: RegExp
+    let exclude: RegExp | undefined
+    try {
+      pattern = new RegExp(record.pattern)
+      if (record.exclude !== undefined) {
+        if (typeof record.exclude !== 'string') throw new Error('"exclude" must be a string')
+        exclude = new RegExp(record.exclude)
+      }
+    } catch (error) {
+      warn(`${label}: bad pattern (${(error as Error).message}) — skipped`)
+      continue
+    }
+    let stages: StageSpec[]
+    try {
+      stages = parseStages(record.stages, label)
+    } catch (error) {
+      warn(`${(error as Error).message} — skipped`)
+      continue
+    }
+    entries.push({
+      ...(typeof record.id === 'string' ? { id: record.id } : {}),
+      pattern,
+      ...(exclude !== undefined ? { exclude } : {}),
+      stages,
+    })
+  }
+  return entries
+}
+
+/**
+ * Default sidecar table path: `scripts/heavy-io-stages.json` beside this module.
+ * @returns the in-repo table location.
+ */
+export function defaultStageTablePath(): string {
+  return fileURLToPath(new URL('./heavy-io-stages.json', import.meta.url))
+}
+
+/**
+ * Resolve the stage declaration for one gated command (flag first, then table).
+ * @param command - The command string the gate is about to queue.
+ * @param env - Environment supplying the table override.
+ * @param stagePlanFile - Explicit `--stage-plan` file, when given.
+ * @returns the plan; `{stages: [], declared: false}` when nothing matches.
+ * @throws If the explicit flag plan is malformed (loud: an explicit
+ *   declaration that cannot be read must not silently run unstaged).
+ */
+export async function resolveStagePlan(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  stagePlanFile?: string,
+): Promise<StagePlan> {
+  if (stagePlanFile !== undefined) {
+    const raw: unknown = JSON.parse(await readFile(stagePlanFile, 'utf8'))
+    if (typeof raw !== 'object' || raw === null) {
+      throw new Error(`heavy-io-gate: --stage-plan ${stagePlanFile} must be an object with "stages"`)
+    }
+    const stages = parseStages((raw as Record<string, unknown>).stages, `--stage-plan ${stagePlanFile}`)
+    return { stages, declared: true, source: 'flag' }
+  }
+  const tablePath = env.DSH_HEAVY_IO_STAGES_FILE ?? defaultStageTablePath()
+  for (const entry of await loadStageTable(tablePath)) {
+    if (!entry.pattern.test(command)) continue
+    if (entry.exclude !== undefined && entry.exclude.test(command)) continue
+    return {
+      stages: entry.stages,
+      declared: true,
+      source: 'table',
+      ...(entry.id !== undefined ? { entryId: entry.id } : {}),
+    }
+  }
+  return { stages: [], declared: false, source: 'none' }
+}
+
+/**
+ * Whether a command is "broad" — a bare whole-repository job that should have
+ * been split into stage quanta (heavy-io-stage-split-1129 nudge input; same
+ * string-matching style as FULL_COLD_PATTERNS, but advisory only).
+ * Scoped/profiled forms are already family quanta and never match.
+ * @param command - The gated command string.
+ * @returns true for bare full build / typecheck / lint / matrix / suite shapes.
+ */
+export function isBroadCommand(command: string): boolean {
+  if (/(?:--scope|--profile)\b/.test(command)) return false
+  return /tsx scripts\/build\.ts/.test(command)
+    || /\b(?:pnpm|npm|yarn) (?:run )?build(?![\w:-])/.test(command)
+    || /\b(?:pnpm|npm|yarn) (?:run )?typecheck(?![\w:-])/.test(command)
+    || /\b(?:pnpm|npm|yarn) (?:run )?lint\b/.test(command)
+    || /\b(?:pnpm|npm|yarn) (?:run )?check:all\b/.test(command)
+    || /run-oxlint\.ts \./.test(command)
+    || /vitest\s+run(?:\s+--coverage)?(?=\s*(?:&&|$))/.test(command)
+}

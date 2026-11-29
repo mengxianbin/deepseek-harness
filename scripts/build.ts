@@ -29,7 +29,7 @@ import { readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
 import { pnpmCommand } from './release/process.ts'
 import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { runAggregate } from './run-gates.ts'
-import type { Gate } from './run-gates.ts'
+import type { AggregateHooks, Gate } from './run-gates.ts'
 
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
@@ -179,8 +179,26 @@ async function main(): Promise<number> {
   // 纯排队 sink（2026-11-12 定稿）：build 全 scope 在真实入口进机器级锁——包
   // package.json 拦不住裸 `tsx scripts/build.ts --scope typecheck`（18:47 打穿
   // 的洞），sink 才是入口级封堵。CI / DSH_HEAVY_IO=0 / 嵌套持锁照旧透传。
+  // 阶段化（heavy-io-stage-split-1129）：typecheck/check 两 scope 的门图本为
+  // 链式，声明为阶段链（门间 yieldStage = 释放→回队列→再取），其余 scope 保持
+  // 整段（并行门图不可让出）；裸 complete 形未声明 → 入闸 nudge 指路 package
+  // key 的拆分形。显式 DSH_GATE_CONCURRENCY>1 时退回整段现状。
   const command = `scripts/build.ts${process.argv.slice(2).map(arg => ` ${arg}`).join('')}`
-  const lease = await enterHeavyIoGate(command, process.env)
+  const stageCapable = scope === 'typecheck' || scope === 'check'
+  const concurrencyOverride = process.env.DSH_GATE_CONCURRENCY
+  const parallelOverride = concurrencyOverride !== undefined && concurrencyOverride !== ''
+    && Number(concurrencyOverride) > 1
+  const stageSplitRequested = stageCapable && !parallelOverride
+  const lease = await enterHeavyIoGate(command, process.env, {
+    declared: scope !== 'complete',
+    staged: stageSplitRequested,
+    // Family stability (design §六): every yieldStage re-acquire rewrites
+    // owner.json, so pin the ORIGINAL aggregate command — watchdog tiers off it
+    // (`--scope typecheck` = full-typecheck tHard=12952s vs a stage's
+    // `tsc -b …` = typecheck tHard=258s; drifting would push cold stages into
+    // the hot tier kill, the exact regression the design forbids).
+    ownerCommand: command,
+  })
   // Death record for the aggregate holder itself (heavyio-silentdeath-1128 ·
   // 腿①): a signal reaching this process means the build/typecheck aggregate is
   // going down mid-run — write the exit line first (the process may never come
@@ -196,7 +214,7 @@ async function main(): Promise<number> {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
   try {
-    return await executeBuild(scope, profile, serial, root)
+    return await executeBuild(scope, profile, serial, root, lease, stageSplitRequested)
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
@@ -204,7 +222,14 @@ async function main(): Promise<number> {
   }
 }
 
-async function executeBuild(scope: BuildScope, profile: string | undefined, serial: boolean, root: string): Promise<number> {
+async function executeBuild(
+  scope: BuildScope,
+  profile: string | undefined,
+  serial: boolean,
+  root: string,
+  lease: Awaited<ReturnType<typeof enterHeavyIoGate>>,
+  stageSplitRequested: boolean,
+): Promise<number> {
   const name = scope === 'complete' ? 'build' : scope === 'typecheck' ? 'typecheck' : `build:${scope}`
   const budget = defaultParallelism()
   const workers = (gates: readonly Gate[]) => ({
@@ -213,7 +238,28 @@ async function executeBuild(scope: BuildScope, profile: string | undefined, seri
   })
   if (scope === 'check' || scope === 'typecheck') {
     const gates = buildGates(root, scope, {}, serial)
-    return runAggregate(name, gates, workers(gates))
+    // Stage-split (heavy-io-stage-split-1129): one machine-lock quantum per
+    // gate — release → fair queue → re-acquire between gates. Only legal with
+    // a single worker (a quiescent boundary) and a live lease; CI / held
+    // passthroughs and an explicit parallel override keep today's behavior.
+    const stageSplit = stageSplitRequested && lease !== undefined
+    const plan = stageSplit
+      ? { workers: 1, source: 'stage-split (heavy-io-stage-split-1129)' }
+      : workers(gates)
+    let firstGate = true
+    const heldLease = lease
+    const hooks: AggregateHooks | undefined = stageSplit && heldLease !== undefined
+      ? {
+        beforeGate: async (gate: Gate): Promise<void> => {
+          if (firstGate) {
+            firstGate = false
+            return
+          }
+          await heldLease.yieldStage(gate.displayCommand)
+        },
+      }
+      : undefined
+    return runAggregate(name, gates, plan, hooks)
   }
 
   const repositoryEnvironment = repositoryClientBuildEnvironment(root, process.env)
