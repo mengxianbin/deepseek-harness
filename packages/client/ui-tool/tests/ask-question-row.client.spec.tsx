@@ -179,10 +179,19 @@ describe('AskQuestionRow', () => {
     )} />)
 
     // The panel row owns no row-wide disclosure target: only its leading
-    // glyph toggles the body. 修正⑤: it starts open, so the raw record and
-    // the readable stem are on screen before any click.
+    // glyph toggles the body. 修正⑤: it starts open, so the readable stem is
+    // on screen before any click; ask-json-toggle-1130: the raw record waits
+    // behind its own sub-toggle, collapsed by default.
     expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('role')).toBeNull()
     expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
+    const rawToggle = view.container.querySelector('[data-question-raw-toggle]')
+    expect(rawToggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
+
+    // The sub-toggle owns the raw record alone: opening it never disturbs
+    // the readable questions.
+    fireEvent.click(rawToggle as Element)
     expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
 
@@ -194,6 +203,8 @@ describe('AskQuestionRow', () => {
     fireEvent.click(screen.getByRole('button', { name: TOGGLE }))
     expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
+    // Reopening the row restores the default: the raw record waits again.
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
 
     // 修正①: no answer verb anywhere; the panel face is never called.
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
@@ -288,6 +299,8 @@ describe('AskQuestionRow', () => {
     const area = view.container.querySelector('[data-question-area]')
     expect(area).not.toBeNull()
     expect(area?.textContent).toContain('What do you want to accomplish?')
+    // ask-json-toggle-1130: the raw record sits behind its sub-toggle.
+    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
     const io = view.container.querySelector('[class*="ioCard"]')
     expect(io).not.toBeNull()
     expect(io?.textContent).toContain('"pending":true')
@@ -422,6 +435,8 @@ describe('AskQuestionRow', () => {
     expect(screen.getByText('已继续工作，仍可回答')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
+    // ask-json-toggle-1130: one sub-toggle away, collapsed by default.
+    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
     const io = view.container.querySelector('[class*="ioCard"]')
     expect(io).not.toBeNull()
     // IN carries the formatted argument JSON verbatim, OUT the result text.
@@ -755,11 +770,18 @@ describe('AskQuestionRow', () => {
     // 先工具行，再题目区: the tool row precedes the question area…
     const position = toolRow!.compareDocumentPosition(area!)
     expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    // …and the raw JSON lives outside the question area's subtree.
+    // …and the raw JSON lives outside the question area's subtree — one
+    // sub-toggle away, collapsed by default (ask-json-toggle-1130).
     expect(area!.contains(toolRow)).toBe(false)
     expect(area!.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(toolRow!.querySelector('[data-question-raw-toggle]')).not.toBeNull()
+    expect(toolRow!.querySelector('[class*="ioCard"]')).toBeNull()
+    fireEvent.click(toolRow!.querySelector('[data-question-raw-toggle]') as Element)
     expect(toolRow!.textContent).toContain('"pending"')
     expect(toolRow!.textContent).toContain('"question": "What do you want to accomplish?"')
+    // Opening the raw record leaves the question area untouched.
+    expect(area).not.toBeNull()
+    expect(area!.querySelector('[class*="ioCard"]')).toBeNull()
   })
 
   it('stems and options render as Markdown, unclipped (修正④)', () => {
@@ -784,5 +806,33 @@ describe('AskQuestionRow', () => {
     // Markdown source never leaks as literal plain text:
     expect(area?.textContent).not.toContain('**bold**')
     expect(area?.textContent).not.toContain('![shot]')
+  })
+
+  it('the raw record collapses by default and opens on its own, away from the questions (ask-json-toggle-1130)', () => {
+    const view = render(<AskQuestionRow {...rowProps(
+      resultNode(READABLE_ARGS, PENDING_RESULT),
+      { answerable: ['c1'] },
+    )} />)
+
+    // Default: the readable questions are up, the raw record is not.
+    const area = view.container.querySelector('[data-question-area]')
+    const toggle = view.container.querySelector('[data-question-raw-toggle]')
+    expect(area).not.toBeNull()
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+
+    // Opening the raw record leaves the questions exactly where they were.
+    fireEvent.click(toggle as Element)
+    expect(view.container.querySelector('[data-question-raw-toggle]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-question-area]')).toBe(area)
+
+    // …and closing it again hides only the JSON.
+    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.querySelector('[data-question-raw-toggle]')?.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-question-area]')).toBe(area)
   })
 })
