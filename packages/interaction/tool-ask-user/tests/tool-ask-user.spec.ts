@@ -541,6 +541,10 @@ describe('ask_user_question tool', () => {
       isError: false,
       value: { pending: true, callId: 'ask-timeout' },
     })
+    // 判据④ (ask-nopass-lamp-1126): the pending success concludes the turn, so
+    // no round continues past the unanswered card — the card itself stays
+    // answerable below.
+    expect(settled.concludesTurn).toBe(true)
     const content = settled.content[0]
     expect(content?.type).toBe('text')
     if (content?.type !== 'text') throw new Error('expected a text tool result')
@@ -586,7 +590,13 @@ describe('ask_user_question tool', () => {
 
       await vi.advanceTimersByTimeAsync(1_000)
 
-      await expect(result).resolves.toMatchObject({ isError: false, value: { pending: true, callId: 'ask-unclaimed' } })
+      // 判据④: even an unclaimed deadline ends the turn rather than letting the
+      // round run on with the card unanswered.
+      await expect(result).resolves.toMatchObject({
+        isError: false,
+        value: { pending: true, callId: 'ask-unclaimed' },
+        concludesTurn: true,
+      })
       await ctx.fiber.dispose()
     } finally {
       vi.useRealTimers()

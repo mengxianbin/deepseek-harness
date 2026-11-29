@@ -58,8 +58,8 @@ const description = 'Ask brief, direct, self-contained questions about missing i
  * from it that the recorded result is the timeout, not an answer batch.
  */
 const pendingNotice = 'No answer batch arrived before the timeout. This is pending, not a skipped answer. '
-  + 'Continue useful independent work. The user can still answer; their reply will be a user message '
-  + 'identified as answer_to_pending_question with this callId and the original questions. '
+  + 'This turn ends here with the questions still answerable; the user can still answer, and their reply '
+  + 'will be a user message identified as answer_to_pending_question with this callId and the original questions. '
   + 'Do not treat this as permission.'
 
 interface ToolQuestion {
@@ -225,7 +225,16 @@ export function registerTimedAskUser(ctx: Context, timeout = 120): void {
       if (timeout !== -1) {
         if (exec.agent === undefined) throw new ToolContextUnavailableError('timed questions require a live agent')
         const result = await ctx.userQuestions.askTimed({ ...request, agent: exec.agent }, exec.callId, timeout * 1000)
-        return 'pending' in result ? { ...result, message: pendingNotice } : answerResult(result)
+        if ('pending' in result) {
+          // 判据④ (ask-nopass-lamp-1126): the deadline releases the model with
+          // the card unanswered, so the turn must end right here — no round may
+          // continue past an unanswered card. The card itself stays answerable
+          // (`continued` in the projection) and a late reply rides the next wake
+          // exactly like a gate park; only the "keep working" path closes.
+          exec.concludeTurn()
+          return { ...result, message: pendingNotice }
+        }
+        return answerResult(result)
       }
       // `wait` without `timed`: this tool's indefinite form still keys the
       // Client card by call id, so the UI can reopen a closed panel from the
