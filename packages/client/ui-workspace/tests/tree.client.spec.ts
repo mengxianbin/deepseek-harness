@@ -1092,6 +1092,36 @@ it('leaves unnamed history titles empty for locale-owned row labels', () => {
   expect(deriveFlat(sessions, [item.id], noRows, noAttention)[0]?.title).toBe('')
 })
 
+it('marks a question row only when every active card is continued (B″ 灯改真 供给腿)', () => {
+  const cards = (state: string): SessionProjectionSnapshot => ({
+    values: projectionValues({
+      userQuestions: { active: [{ callId: 'c1', questions: [], state }], settled: [] },
+    }),
+    state: 'ready',
+    error: null,
+  })
+  const base = list(summary('all-continued', 30), summary('one-open', 20), summary('unreadable', 10))
+  const withCards: SessionListState = {
+    ...base,
+    projectionsBySession: {
+      [sid('all-continued')]: cards('continued'),
+      [sid('one-open')]: cards('open'),
+      // `unreadable` carries the question status but no projection block: the
+      // flag stays off, so the row keeps the awaiting presentation (未知不吞已知).
+    },
+  }
+  const statuses: SessionStatusSnapshot = new Map([
+    [sid('all-continued'), status({ key: 'question:1', kind: 'question', sessionId: sid('all-continued') } as SessionPendingInteraction)],
+    [sid('one-open'), status({ key: 'question:2', kind: 'question', sessionId: sid('one-open') } as SessionPendingInteraction)],
+    [sid('unreadable'), status({ key: 'question:3', kind: 'question', sessionId: sid('unreadable') } as SessionPendingInteraction)],
+  ])
+  const flags = new Map(deriveFlat(withCards, base.ids, noRows, statuses)
+    .map(node => [node.id, node.pendingQuestionContinued ?? false]))
+  expect(flags.get(sid('all-continued'))).toBe(true)
+  expect(flags.get(sid('one-open'))).toBe(false)
+  expect(flags.get(sid('unreadable'))).toBe(false)
+})
+
 describe('deriveQueue (classification only since queue-zone-1113 — no segment renders these tiers)', () => {
   it('leads P0 awaiting-interaction over P1 unread failed stops, each by recency', () => {
     const sessions = list(

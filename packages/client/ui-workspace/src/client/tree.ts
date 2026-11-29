@@ -52,6 +52,14 @@ export interface SessionNode {
   blank: boolean
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus
+  /**
+   * Every active ask card is past its foreground wait (`continued`): the row
+   * carries leftover cards, none in flight. A running row with this flag
+   * works rather than waits, so it wears only the running spinner — never the
+   * 等人 warning seat (B″, ask-nopass-lamp-1126). Absent when no card is
+   * listed, any card is still `open`, or the projection block is unreadable.
+   */
+  pendingQuestionContinued?: true
   running: boolean
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number
@@ -130,6 +138,9 @@ export interface SearchResultNode {
   workspace: string
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus
+  /** Every active ask card is `continued` (none in flight): a running row
+   * spins instead of waiting — see {@link SessionNode.pendingQuestionContinued}. */
+  pendingQuestionContinued?: true
   running: boolean
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number
@@ -488,6 +499,30 @@ function runningChildCount(list: SessionListState, parentId: SessionId, statuses
   ) ?? 0
 }
 
+/**
+ * Whether every active ask card on this Session is past its foreground wait
+ * (`continued`): the row then carries leftover cards rather than a card in
+ * flight, so a running row must not wear the 等人 seat (B″,
+ * ask-nopass-lamp-1126). The read rides the same summary projection block the
+ * attention fold reads (`ui-session` list leg); absent block, an empty
+ * active list, or any `open` card leaves the flag off, so unknown state keeps
+ * the awaiting presentation instead of swallowing it.
+ * @param list - the session list carrying shared projection values.
+ * @param sessionId - Session whose cards are read.
+ * @param kind - the row's pending interaction kind; only `question` cards ride this projection.
+ * @returns `true` only when a listed card exists and all of them are `continued`.
+ */
+function leftoverQuestionCards(
+  list: SessionListState,
+  sessionId: SessionId,
+  kind: SessionPendingInteractionStatus | undefined,
+): true | undefined {
+  if (kind !== 'question') return undefined
+  const active = list.projectionsBySession[sessionId]?.values.userQuestions?.active
+  if (active === undefined || active.length === 0) return undefined
+  return active.every(card => card.state === 'continued') ? true : undefined
+}
+
 function sessionNode(
   s: SessionSummary,
   list: SessionListState,
@@ -498,6 +533,7 @@ function sessionNode(
 ): SessionNode {
   const status = statuses.get(s.id)
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+  const pendingQuestionContinued = leftoverQuestionCards(list, s.id, pendingInteraction)
   const completionOutcome = status?.completionOutcome
   const completionInterrupted = status?.completionInterrupted
   const activeJobCount = status?.activeJobCount
@@ -530,6 +566,7 @@ function sessionNode(
     ...(s.cwd === undefined || s.cwd === '' ? {} : { cwd: s.cwd }),
     ...(homeLabel === '' ? {} : { homeLabel }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
+    ...(pendingQuestionContinued === undefined ? {} : { pendingQuestionContinued }),
   }
 }
 
@@ -792,6 +829,7 @@ export function deriveSearchResults(
       const match = contentBySession.get(summary.id)
       const status = statuses.get(summary.id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+      const pendingQuestionContinued = leftoverQuestionCards(list, summary.id, pendingInteraction)
       const completionOutcome = status?.completionOutcome
       const completionInterrupted = status?.completionInterrupted
       const activeJobCount = status?.activeJobCount
@@ -807,6 +845,9 @@ export function deriveSearchResults(
         ...(pendingInteraction === undefined
           ? {}
           : { pendingInteraction }),
+        ...(pendingQuestionContinued === undefined
+          ? {}
+          : { pendingQuestionContinued }),
         completed: status?.completionUnread === true,
         ...(completionOutcome === undefined ? {} : { completionOutcome }),
         ...(completionInterrupted === undefined ? {} : { completionInterrupted }),

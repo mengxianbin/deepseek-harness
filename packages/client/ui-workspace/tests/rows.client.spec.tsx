@@ -361,6 +361,9 @@ describe('workspace browser rows', () => {
     ['plan-review', '计划待审'],
     ['question', '等待回答'],
   ] as const)('shows %s ahead of running in search results', (pendingInteraction, label) => {
+    // New口径 (B″, ask-nopass-lamp-1126): the question case here carries no
+    // `pendingQuestionContinued`, i.e. its card is `open` (in flight) or its
+    // state is unreadable — the user is truly waited on, so it still leads.
     const result: SearchResultNode = {
       id: sid(pendingInteraction), title: 'Needs input', workspace: 'Project',
       pendingInteraction, running: true, runningSubagentCount: 0, completed: false, failed: false, archived: false,
@@ -371,6 +374,20 @@ describe('workspace browser rows', () => {
     expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
     expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
     expect(screen.getByText(label)).toBeTruthy()
+  })
+
+  it('spins past running in search results when every question card is continued (B″ 灯改真)', () => {
+    const result: SearchResultNode = {
+      id: sid('question-leftover'), title: 'Needs input', workspace: 'Project',
+      pendingInteraction: 'question', pendingQuestionContinued: true,
+      running: true, runningSubagentCount: 0, completed: false, failed: false, archived: false,
+    }
+    render(<SearchResultItem result={result} currentId={undefined}
+      onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
+    const row = screen.getByRole('treeitem')
+    expect(row.querySelector('[data-state="ongoing"]')).toBeTruthy()
+    expect(row.querySelector('[data-state="warning"]')).toBeNull()
+    expect(screen.queryByText('等待回答')).toBeNull()
   })
 
   it('renders an active Workspace and keeps its create action separate from toggling', () => {
@@ -1454,6 +1471,37 @@ describe('workspace browser rows', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows only the running spinner while a running row holds continued question cards (B″ 灯改真)', () => {
+    const node: SessionNode = {
+      id: sid('question-leftover'), title: 'Working', blank: false,
+      pendingInteraction: 'question', pendingQuestionContinued: true,
+      running: true, runningSubagentCount: 0, completed: false, failed: false,
+      updatedAt: 0, pinned: false, archived: false,
+    }
+    render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
+    const row = screen.getByRole('treeitem')
+    expect(row.querySelector('[data-state="ongoing"]')).toBeTruthy()
+    expect(row.querySelector('[data-state="warning"]')).toBeNull()
+    expect(screen.queryByText('等待回答')).toBeNull()
+    expect(screen.queryByText('待回答')).toBeNull()
+    // The row time still shows: only a leading warning seat replaces it, so
+    // its presence pins that no 等人 seat took the leading cell.
+    expect(row.textContent).toContain('刚刚')
+  })
+
+  it('keeps the 等人 seat for a stopped row holding continued question cards', () => {
+    const node: SessionNode = {
+      id: sid('question-idle'), title: 'Waiting', blank: false,
+      pendingInteraction: 'question', pendingQuestionContinued: true,
+      running: false, runningSubagentCount: 0, completed: false, failed: false,
+      updatedAt: 0, pinned: false, archived: false,
+    }
+    render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
+    const row = screen.getByRole('treeitem')
+    expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
+    expect(screen.getByText('等待回答')).toBeTruthy()
   })
 
   it.each([

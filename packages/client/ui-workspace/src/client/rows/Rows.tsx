@@ -408,6 +408,12 @@ function ownsLeadingCell(status: SessionStatus): boolean {
  * Every arrangement that loses its primary seat rides into the hover card as a
  * secondary line.
  *
+ * One exception to the leading pending seat (B″ 灯改真,
+ * ask-nopass-lamp-1126): a **running** row whose `question` cards are all
+ * `continued` (leftover, none in flight) is working rather than waiting, so
+ * it wears the running spinner and no 等人 wording — an `open` card or a
+ * stopped row still leads with the warning seat.
+ *
  * The chain only ranks 现态: a **failed** primary carries the `!running` gate
  * (失败 ⟺ 停轮未读 — a re-run still wears the ongoing ring), and the 💤 mark
  * sits behind `running` by branch order (💤 ⟺ goal 活跃 + `!running`), so a
@@ -419,7 +425,7 @@ function ownsLeadingCell(status: SessionStatus): boolean {
  * completion keeps its ③-tier place below every ②-tier arrangement.
  */
 function sessionBaseStatuses(
-  node: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount'
+  node: Pick<SessionNode, 'pendingInteraction' | 'pendingQuestionContinued' | 'running' | 'runningSubagentCount'
     | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'activeJobCount' | 'pendingWakeup'
     | 'statusStale' | 'heartbeatStale' | 'heartbeatStaleSeconds'>,
   t: RowTranslate,
@@ -489,7 +495,16 @@ function sessionBaseStatuses(
     primary,
     ...rest.filter((status): status is SessionStatus => status !== undefined),
   ]
-  if (pending !== undefined) return ranked(pending, subagents, jobs, wakeup)
+  // B″ 灯改真 (ask-nopass-lamp-1126): 等人 seats only while somebody is
+  // truly waited on — a card in flight (`open`) or a stopped row holding its
+  // cards. A RUNNING row whose question cards are all past their foreground
+  // wait works with leftovers instead: it drops the warning seat to the
+  // running spinner below, so no 黄灯 and no 等人 wording while the machine
+  // keeps working. approval / plan-review cards never ride that projection
+  // state and keep the seat unchanged.
+  if (pending !== undefined && !(node.running && node.pendingQuestionContinued === true)) {
+    return ranked(pending, subagents, jobs, wakeup)
+  }
   // 失败例外 + 改序 (statusdot-chain-order-1123, 2026-11-23 裁定): a failed
   // stop ranks over live activity and the wake-up weak mark — but only while
   // the row is not itself running (失败 ⟺ 停轮未读带 `!running` 闸): a re-run
@@ -536,7 +551,7 @@ function sessionBaseStatuses(
  * @returns the primary status (ringed while unconfirmable) plus every secondary line.
  */
 function sessionStatuses(
-  node: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount'
+  node: Pick<SessionNode, 'pendingInteraction' | 'pendingQuestionContinued' | 'running' | 'runningSubagentCount'
     | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'activeJobCount' | 'pendingWakeup'
     | 'statusStale' | 'heartbeatStale' | 'heartbeatStaleSeconds'>,
   t: RowTranslate,
