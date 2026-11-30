@@ -1056,6 +1056,26 @@ export interface AlertInboxEntryView {
   readonly unread: boolean
   /** Archived = human 已读 (right column within 24h; never a physical delete). */
   readonly archived: boolean
+
+  // ── 改判 G (2026-11-30, detail view): everything the row's accordion needs.
+  // Read side only — the writer document (foldAlertInbox / alert-inbox.json)
+  // keeps byte-identical shape; reportOf just publishes more of what it holds. ──
+  /** 起: first observed attempt of the family. */
+  readonly startedAt: number
+  /** 止: archive stamp (null while open) — `endedAt ?? lastAt` closes the window. */
+  readonly endedAt: number | null
+  /** 次数: failure observations folded into this family (`count`'s source fact). */
+  readonly attempts: number
+  /** 消耗: summed failure tokens. */
+  readonly tokens: number
+  /** 影响会话数: `sessionIds.length` (bounded count; the id list stays on disk). */
+  readonly sessionCount: number
+  /** 自愈方式: `auto` / `relay` / `manual`; null while unresolved. */
+  readonly heal: string | null
+  /** 超时升级 flag (改判 C: retired, always false — published for shape parity). */
+  readonly escalated: boolean
+  /** 结论回填: pointer to the conclusion doc / board row; null until backfilled. */
+  readonly resolution: { readonly at: number; readonly ref: string; readonly note?: string } | null
 }
 
 export interface AlertInboxReport {

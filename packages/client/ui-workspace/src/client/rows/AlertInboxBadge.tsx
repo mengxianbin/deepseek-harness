@@ -37,6 +37,21 @@
  *
  * ⛔ never the `question` attention kind (it feeds health's `awaiting` count:
  * lighting it would collide semantically AND inflate the metric).
+ *
+ * **改判 G (2026-11-30, 行内详情展开)**: each row is a single-open accordion —
+ * click a row (its header button, or the row itself) to expand a detail region
+ * underneath, click the same row again to close it, click ANOTHER row and the
+ * old detail closes as the new one opens (`expandedId` lives in the Panel, so
+ * at most one detail exists at a time). The detail renders ONLY facts the
+ * writer already stored (window / attempts / tokens / sessions / heal /
+ * resolution) and rides the same 15s health frame — no new endpoint. Expanding
+ * changes NO state: 已读 / 恢复 remain the only two moves (展开 ≠ 标已读; the
+ * red-green predicate `unread && !archived` is untouched), and the row's
+ * action button stops propagation so a 【已读】 click never toggles the row.
+ * Every class name is localized now (`LOCALIZED_CAUSES` = the full cause
+ * inventory) with a one-line human explanation
+ * (`alertInbox.cause.<key>.desc`); a cause the dictionaries do not know still
+ * falls back to its raw key (never a wrong translation).
  */
 import { useState } from 'react'
 import clsx from 'clsx'
@@ -61,13 +76,49 @@ type AlertInboxBadgeProps = {
 /** 24h view window (改判 A): matches the fold report's `entries` filter. */
 const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000
 
-/** Source classes with a localized name; every other cause falls back to its key. */
-const LOCALIZED_CAUSES = new Set(['restart-storm', 'restart-no-reason', 'host-death-unknown'])
+/**
+ * Source classes with a localized name (改判 G: 3 键 → 全 cause 集 — the
+ * inventory = `alert-inbox.json` 实存 cause ∪ `V2FailureForm` 全集 ∪ stopped
+ * 停用原因 ∪ restart 信源 cause ∪ 探针告警 ∪ `unknown` 兜底); any cause
+ * outside this set still falls back to its raw key (never a wrong translation).
+ */
+const LOCALIZED_CAUSES = new Set([
+  // V2FailureForm 全集 (dsh-web classifyAttempt)
+  'zero-token',
+  'spend-no-progress',
+  'spend-progress',
+  // stopped 停用原因 (cause = lastFailureForm ?? stopped ?? unknown)
+  'zero-cost-3strike',
+  'relay-recidive',
+  'progress-retry-failed',
+  // restart-alert-source 信源事实
+  'restart-storm',
+  'restart-no-reason',
+  'host-death-unknown',
+  // 探针告警 + 未分类兜底
+  'probe-red-alarm',
+  'unknown',
+])
 
 function causeLabel(t: WorkspaceBrowserProps['t'], cause: string): string {
   if (!LOCALIZED_CAUSES.has(cause)) return cause
   const label = t(`alertInbox.cause.${cause}` as Parameters<typeof t>[0])
   return label === `alertInbox.cause.${cause}` ? cause : label
+}
+
+/** 改判 G: the one-line 人话 explanation; null when the dictionary has none. */
+function causeDesc(t: WorkspaceBrowserProps['t'], cause: string): string | null {
+  const key = `alertInbox.cause.${cause}.desc`
+  const desc = t(key as Parameters<typeof t>[0])
+  return desc === key ? null : desc
+}
+
+/** 改判 G: 自愈方式 label — localized enum, raw value when unknown, 未自愈 when null. */
+function healLabel(t: WorkspaceBrowserProps['t'], heal: string | null): string {
+  if (heal === null) return t('alertInbox.detail.healNone')
+  const key = `alertInbox.heal.${heal}`
+  const label = t(key as Parameters<typeof t>[0])
+  return label === key ? heal : label
 }
 
 function stampOf(at: number): string {
@@ -76,26 +127,96 @@ function stampOf(at: number): string {
 
 type PanelAction = (id: string, action: 'read' | 'restore') => void
 
-/** One row of either tab: the class name, its window count + last hit, one action. */
+/**
+ * One row of either tab: the class name, its window count + last hit, one
+ * action — and, per 改判 G, the single-open detail region underneath.
+ *
+ * The whole `li` toggles the detail (点击行展开 / 再点关闭); the header button
+ * carries `aria-expanded` and the keyboard path (Enter/Space → click → bubbles
+ * to the row). The action button partitions itself with `stopPropagation` so a
+ * 【已读】 click never opens the accordion, and clicks INSIDE the detail are
+ * swallowed too (the detail is content to read and select, not a close target).
+ */
 function AlertInboxRow(
-  { entry, t, onAction }: { entry: AlertInboxEntryView; t: WorkspaceBrowserProps['t']; onAction: PanelAction },
+  { entry, t, onAction, expanded, onToggle }: {
+    entry: AlertInboxEntryView
+    t: WorkspaceBrowserProps['t']
+    onAction: PanelAction
+    expanded: boolean
+    onToggle: () => void
+  },
 ) {
   const open = entry.unread && !entry.archived
+  const desc = causeDesc(t, entry.cause)
+  const detailId = `alert-inbox-detail-${entry.id}`
+  // 起止: first attempt → archive stamp when filed, else the last hit (改判 G).
+  const windowText = `${stampOf(entry.startedAt)} → ${stampOf(entry.endedAt ?? entry.lastAt)}`
+  const resolutionText = entry.resolution === null
+    ? t('alertInbox.detail.resolutionNone')
+    : `${entry.resolution.ref}${entry.resolution.note === undefined ? '' : ` · ${entry.resolution.note}`}`
   return (
-    <li className={css.row} data-alert-inbox-entry="" data-unread={open ? '' : undefined}>
-      <span className={css.cause}>{causeLabel(t, entry.cause)}</span>
-      <span className={css.meta}>
-        {t('alertInbox.occurrences').replace('{n}', String(entry.count))}
-        {' · '}
-        {stampOf(entry.lastAt)}
-      </span>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => { onAction(entry.id, open ? 'read' : 'restore') }}
-      >
-        {open ? t('alertInbox.action.read') : t('alertInbox.action.restore')}
-      </Button>
+    <li
+      className={css.row}
+      data-alert-inbox-entry=""
+      data-unread={open ? '' : undefined}
+      data-expanded={expanded ? '' : undefined}
+      onClick={onToggle}
+    >
+      <div className={css.rowHeader}>
+        <button
+          type="button"
+          className={css.rowToggle}
+          data-alert-inbox-toggle=""
+          aria-expanded={expanded}
+          aria-controls={expanded ? detailId : undefined}
+        >
+          <span className={css.cause}>{causeLabel(t, entry.cause)}</span>
+          <span className={css.meta}>
+            {t('alertInbox.occurrences').replace('{n}', String(entry.count))}
+            {' · '}
+            {stampOf(entry.lastAt)}
+          </span>
+          <span className={css.chevron} aria-hidden="true">▾</span>
+        </button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={(event) => {
+            // 改判 G 分区: the action must never toggle the row (防误触翻位).
+            event.stopPropagation()
+            onAction(entry.id, open ? 'read' : 'restore')
+          }}
+        >
+          {open ? t('alertInbox.action.read') : t('alertInbox.action.restore')}
+        </Button>
+      </div>
+      {expanded && (
+        <div
+          className={css.detail}
+          id={detailId}
+          data-alert-inbox-detail=""
+          onClick={(event) => { event.stopPropagation() }}
+        >
+          {desc !== null && <p className={css.detailDesc}>{desc}</p>}
+          <div className={css.detailGrid}>
+            <span className={css.detailLabel}>{t('alertInbox.detail.window')}</span>
+            <span className={css.detailValue}>{windowText}</span>
+            <span className={css.detailLabel}>{t('alertInbox.detail.attempts')}</span>
+            <span className={css.detailValue}>{entry.attempts.toLocaleString()}</span>
+            <span className={css.detailLabel}>{t('alertInbox.detail.tokens')}</span>
+            <span className={css.detailValue}>{entry.tokens.toLocaleString()}</span>
+            <span className={css.detailLabel}>{t('alertInbox.detail.sessions')}</span>
+            <span className={css.detailValue}>{entry.sessionCount.toLocaleString()}</span>
+            <span className={css.detailLabel}>{t('alertInbox.detail.heal')}</span>
+            <span className={css.detailValue}>{healLabel(t, entry.heal)}</span>
+            <span className={css.detailLabel}>{t('alertInbox.detail.resolution')}</span>
+            <span className={css.detailValue}>{resolutionText}</span>
+          </div>
+          {entry.escalated && (
+            <p className={css.detailEscalated}>{t('alertInbox.detail.escalated')}</p>
+          )}
+        </div>
+      )}
     </li>
   )
 }
@@ -115,6 +236,9 @@ function AlertInboxPanel(
   const recent = entries.filter(entry => entry.lastAt >= cutoff).sort(byRecency)
   // 改判 E: default tab judged AT OPEN (每次打开按当前 unread 状态); 打开后手动切换即时生效.
   const [tab, setTab] = useState<'unread' | 'recent'>(unread.length > 0 ? 'unread' : 'recent')
+  // 改判 G: single-open accordion state lives HERE (one id → at most one detail;
+  // clicking another row closes the old one as it opens the new one).
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   const shown = tab === 'unread' ? unread : recent
   const tabLabel = (key: 'alertInbox.column.unread' | 'alertInbox.column.recent', count: number) =>
     `${t(key)} (${count})`
@@ -154,7 +278,14 @@ function AlertInboxPanel(
         {shown.length === 0
           ? <p className={css.empty}>{tab === 'unread' ? t('alertInbox.empty.unread') : t('alertInbox.empty.recent')}</p>
           : <ul className={css.list}>{shown.map(entry => (
-            <AlertInboxRow key={entry.id} entry={entry} t={t} onAction={onAction} />
+            <AlertInboxRow
+              key={entry.id}
+              entry={entry}
+              t={t}
+              onAction={onAction}
+              expanded={expandedId === entry.id}
+              onToggle={() => { setExpandedId(current => (current === entry.id ? null : entry.id)) }}
+            />
           ))}</ul>}
       </section>
     </Modal>

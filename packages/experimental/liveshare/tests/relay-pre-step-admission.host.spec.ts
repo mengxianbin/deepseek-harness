@@ -49,7 +49,7 @@ it('rejects queued viewer input after Relay independently revoked it', async () 
   const agent = { id: brandString<SessionId>('source'), session: { id: brandString<SessionId>('source') } } as Agent
   const next = vi.fn(async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [message] }))
   expect(await ctx.waterfall('agent/pre-step', { modelSelection: { provider: 'mock', model: 'mock' }, agent, turn: 4, step: 1, messages: [message],
-    signal: new AbortController().signal }, next)).toEqual({ kind: 'reject' })
+    signal: new AbortController().signal }, next)).toEqual({ kind: 'reject', gate: 'liveshare' })
   expect(next).toHaveBeenCalledOnce()
 })
 
@@ -80,7 +80,7 @@ it('rejects a steer of a revoked reader when its step starts', async () => {
   const agent = { id: brandString<SessionId>('source'), session: { id: brandString<SessionId>('source') } } as Agent
   const next = vi.fn(async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [steered] }))
   expect(await ctx.waterfall('agent/pre-step', { modelSelection: { provider: 'mock', model: 'mock' }, agent, turn: 2, step: 2, messages: [steered],
-    signal: new AbortController().signal }, next)).toEqual({ kind: 'reject' })
+    signal: new AbortController().signal }, next)).toEqual({ kind: 'reject', gate: 'liveshare' })
 })
 
 it('keeps a normal admitted viewer step entering the model', async () => {

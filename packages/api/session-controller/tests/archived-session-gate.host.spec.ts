@@ -61,7 +61,7 @@ describe('Archived-session gate', () => {
     const hidden = await liveAgent(ctx, ctx.sessions.create(brandString<SessionId>('hidden')))
     const visible = await liveAgent(ctx, ctx.sessions.create(brandString<SessionId>('visible')))
     archived.push(hidden.id)
-    expect(await proposed(ctx, hidden)).toEqual({ kind: 'reject' })
+    expect(await proposed(ctx, hidden)).toEqual({ kind: 'reject', gate: 'archived-session' })
     expect(await proposed(ctx, visible)).toEqual({ kind: 'enter', messages: [] })
     archived.length = 0
     expect(await proposed(ctx, hidden)).toEqual({ kind: 'enter', messages: [] })
@@ -87,9 +87,9 @@ describe('Archived-session gate', () => {
     }))
     archived.push(root.id, brandString<SessionId>('gone-parent'))
 
-    expect(await proposed(ctx, child)).toEqual({ kind: 'reject' })
-    expect(await proposed(ctx, grandchild)).toEqual({ kind: 'reject' })
-    expect(await proposed(ctx, orphan)).toEqual({ kind: 'reject' })
+    expect(await proposed(ctx, child)).toEqual({ kind: 'reject', gate: 'archived-session' })
+    expect(await proposed(ctx, grandchild)).toEqual({ kind: 'reject', gate: 'archived-session' })
+    expect(await proposed(ctx, orphan)).toEqual({ kind: 'reject', gate: 'archived-session' })
     expect(await proposed(ctx, fork)).toEqual({ kind: 'enter', messages: [] })
     archived.length = 0
     expect(await proposed(ctx, grandchild)).toEqual({ kind: 'enter', messages: [] })
@@ -103,7 +103,7 @@ describe('Archived-session gate', () => {
     await liveAgent(ctx, second)
     expect(await proposed(ctx, agent)).toEqual({ kind: 'enter', messages: [] })
     archived.push(second.id)
-    expect(await proposed(ctx, agent)).toEqual({ kind: 'reject' })
+    expect(await proposed(ctx, agent)).toEqual({ kind: 'reject', gate: 'archived-session' })
   })
 })
 
@@ -118,7 +118,7 @@ describe('Archived-session gate: lifetime', () => {
     const agent = await liveAgent(ctx, ctx.sessions.create(brandString<SessionId>('watched')))
     archived.push(agent.id)
     const fiber = await ctx.plugin(ArchivedSessionGate)
-    expect(await proposed(ctx, agent)).toEqual({ kind: 'reject' })
+    expect(await proposed(ctx, agent)).toEqual({ kind: 'reject', gate: 'archived-session' })
     await fiber.dispose()
     expect(await proposed(ctx, agent)).toEqual({ kind: 'enter', messages: [] })
   })

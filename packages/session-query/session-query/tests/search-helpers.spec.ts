@@ -129,8 +129,11 @@ describe('session-query semantic extraction', () => {
     const reasons: Array<[SessionEvent<'turn/end'>['data']['reason'], string]> = [
       [{ kind: 'error', error: { message: 'boom', code: 'UNKNOWN' } }, 'error\nboom'],
       [{ kind: 'error', error: { message: 'provider boom', code: 'UNKNOWN' } }, 'error\nprovider boom'],
-      [{ kind: 'aborted', reason: { kind: 'user' } }, 'aborted'],
-      [{ kind: 'aborted', reason: { kind: 'disposed' } }, 'aborted'],
+      [{ kind: 'aborted', reason: { kind: 'user' } }, 'aborted\nuser'],
+      [{ kind: 'aborted', reason: { kind: 'disposed' } }, 'aborted\ndisposed'],
+      [{ kind: 'aborted', reason: { kind: 'hook', reason: 'signed-out' } }, 'aborted\nhook\nsigned-out'],
+      [{ kind: 'blocked' }, 'blocked'],
+      [{ kind: 'blocked', gate: 'user-question' }, 'blocked\nuser-question'],
       [{ kind: 'max-tokens' }, 'max-tokens'],
       [{ kind: 'interrupted' }, 'interrupted'],
       [{ kind: 'completed' }, ''],

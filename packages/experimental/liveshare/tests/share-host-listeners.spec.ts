@@ -443,7 +443,7 @@ describe('agent pre-step gate', () => {
   it('refuses queued input for a child without a live limit', async () => {
     const mounted = await mount({ state: stateFile({ shares: [stored()], forks: [forkRecord({ revokedAt: 'now' })] }) })
     await expect(mounted.handlers.get('agent/pre-step')?.({ agent: { session: { id: 'child-1' } }, turn: 1 }, next))
-      .resolves.toEqual({ kind: 'reject' })
+      .resolves.toEqual({ kind: 'reject', gate: 'liveshare' })
     await mounted.ctx.fiber.dispose()
   })
 
@@ -473,7 +473,7 @@ describe('agent pre-step gate', () => {
     await expect(mounted.handlers.get('agent/pre-step')?.(
       { agent: { session: { id: 'other-session' } }, turn: 1 },
       async () => decision,
-    )).resolves.toEqual({ kind: 'reject' })
+    )).resolves.toEqual({ kind: 'reject', gate: 'liveshare' })
     await mounted.ctx.fiber.dispose()
   })
 
@@ -486,7 +486,7 @@ describe('agent pre-step gate', () => {
     await expect(mounted.handlers.get('agent/pre-step')?.(
       { agent: { session: { id: 'child-1' } }, turn: 1 },
       async () => ({ kind: 'enter', messages: [] }),
-    )).resolves.toEqual({ kind: 'reject' })
+    )).resolves.toEqual({ kind: 'reject', gate: 'liveshare' })
     await mounted.ctx.fiber.dispose()
   })
 
@@ -504,7 +504,7 @@ describe('agent pre-step gate', () => {
           },
         }],
       }),
-    )).resolves.toEqual({ kind: 'reject' })
+    )).resolves.toEqual({ kind: 'reject', gate: 'liveshare' })
     await mounted.ctx.fiber.dispose()
   })
 })
