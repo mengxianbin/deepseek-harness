@@ -118,13 +118,93 @@
   gap: 6px;
 }
 
+/* 改判 G (2026-11-30): the row is now a column — a header line (类名 + 次数·时刻
+   + 展开箭头 + 动作按钮) over the optional single-open detail region. The whole
+   row toggles the accordion; the action button and the detail body partition
+   themselves out with stopPropagation (防误触翻位). */
 .row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 6px 8px;
   border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.25));
   border-radius: 6px;
+  cursor: pointer;
+}
+
+.rowHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The keyboard/aria face of the row (aria-expanded rides here): a button that
+   spans the name + heat so Enter/Space toggles like a click on the row. */
+.rowToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chevron {
+  flex: none;
+  font-size: 10px;
+  color: var(--dsw-alias-label-secondary);
+  transition: transform 120ms ease;
+}
+
+.row[data-expanded] .chevron {
+  transform: rotate(180deg);
+}
+
+/* 改判 G detail: read-side facts only, always visible once expanded (never a
+   hover surface — 长内容要能选中复制、触屏要能点开). */
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.25));
+  font-size: 12px;
+}
+
+.detailDesc {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1.5;
+}
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  align-items: baseline;
+}
+
+.detailLabel {
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.detailValue {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.detailEscalated {
+  margin: 0;
+  font-weight: 600;
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .cause {
