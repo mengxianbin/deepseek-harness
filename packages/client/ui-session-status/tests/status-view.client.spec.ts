@@ -3,7 +3,8 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionPendingInteraction, SessionStatus as HostSessionStatus } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { SessionReadSnapshot } from '../src/client/model.ts'
@@ -19,7 +20,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-function bench() {
+function bench(forkTable?: HostObservable<ReadonlyMap<SessionId, HostSessionStatus>>) {
   const ctx = new Context()
   roots.push(ctx)
   ctx.provide('remote', { $on: () => () => {} } as never)
@@ -40,7 +41,7 @@ function bench() {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   const service = new UiSessionStatus(ctx, { list, binding: (id: SessionId) => bindings.get(id) as never },
-    createSnapshotStore<ReadonlyMap<SessionId, SessionPendingInteraction>>(new Map()))
+    createSnapshotStore<ReadonlyMap<SessionId, SessionPendingInteraction>>(new Map()), forkTable)
   const reading: { set(value: SessionReadSnapshot): void } = service.reading.state
   reading.set({ ready: true, items: { [viewed]: record(viewed, {}), [other]: record(other, {}) } })
   const status = (id: SessionId) => service.getSnapshot().get(id)
@@ -106,4 +107,28 @@ it('does not rebuild the table when the viewed Session snapshot changes without 
   expect(rebuild).not.toHaveBeenCalled()
   expect(b.service.getSnapshot()).toBe(before)
   expect(changed).not.toHaveBeenCalled()
+})
+
+// 复现 greenlight-open-clear-1129：打开/切看一个 completedTurn>readTurn 的会话时，行头
+// completionUnread 绿灯不得被 viewing 压制熄掉、不得被 record 已读结论盖掉（点名不改态：
+// 打开只臂行尾已阅勾），且 readMarked 必须刷进快照。
+it('keeps the completion lamp of the Session being opened lit and carries only the row-end read mark', () => {
+  const forkRow = (readMarked?: true): HostSessionStatus => ({
+    running: false,
+    pendingInteraction: undefined,
+    completionUnread: true,
+    completionOutcome: 'completed',
+    ...(readMarked === undefined ? {} : { readMarked }),
+  })
+  const fork = createSnapshotStore<ReadonlyMap<SessionId, HostSessionStatus>>(new Map([[other, forkRow()]]))
+  const b = bench(fork)
+  // 打开前：record 未读（completedTurn 1 > readTurn 0）→ 灯亮
+  expect(b.status(other)?.completionUnread).toBe(true)
+  expect(b.status(other)?.readMarked).toBeUndefined()
+  // 打开（点名切看）：other 成为 retained 主视图 + open + focus，灯必须保持亮
+  b.view(other)
+  expect(b.status(other)?.completionUnread).toBe(true)
+  // fork 引擎臂上行尾已阅勾：只出现灰勾，灯不灭
+  fork.set(new Map([[other, forkRow(true)]]))
+  expect(b.status(other)).toMatchObject({ completionUnread: true, readMarked: true })
 })

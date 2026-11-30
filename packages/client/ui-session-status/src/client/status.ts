@@ -211,6 +211,18 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
     await this.reading.mark(sessionId, unread)
   }
 
+  /**
+   * Whether the fork status engine still holds this Session's unread completion
+   * (点名不改态, collab step3 §四): while one holds, opening the Session writes
+   * no reading state — the acknowledgement installer gates on this so the
+   * open path never advances `readTurn` under a lit lamp.
+   * @param sessionId - known Session identity.
+   * @returns true only while the fork table carries the unread fact.
+   */
+  holdsUnreadCompletion(sessionId: SessionId): boolean {
+    return this.forkTable?.getSnapshot().get(sessionId)?.completionUnread === true
+  }
+
   private observeRunning(sessionId: SessionId, running: boolean): void {
     this.running.set(sessionId, running)
     this.publishStatus()
@@ -273,13 +285,18 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
       const forkRow = fork?.get(id)
       const unread = record !== undefined
         && (record.manualUnread || (id !== viewing && record.completedTurn > record.readTurn))
+      // 点名不改态 (collab step3 §四): while the record still owes a read, the
+      // fork engine's unread fact outranks the viewing suppression — opening
+      // writes no reading state while that fact holds (the acknowledgement
+      // fork gate), so a viewed Session keeps its lamp. An affirmatively read
+      // record (an explicit mark, another Client) stays the authority and
+      // keeps clearing it; with no record the fork row is the whole truth
+      // (and the whole table when the fork engine is absent).
+      const recordRead = record !== undefined && !record.manualUnread && record.completedTurn <= record.readTurn
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction: pending.get(id),
-        // A Host reading record is the authority the moment one exists; the fork
-        // engine's event-based reminder is the fallback for Sessions no record
-        // covers yet (and the whole table when the fork engine is absent).
-        completionUnread: record !== undefined ? unread : forkRow?.completionUnread ?? false,
+        completionUnread: unread || (forkRow?.completionUnread === true && !recordRead),
         completionFailed: unread && record.failed,
         // Fork engine's rich facts fold in unchanged: outcome, jobs, heartbeat,
         // read mark, deliverable receipt, and the archive seal verdict.
@@ -331,7 +348,10 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
       || candidate.running !== status.running
       || candidate.pendingInteraction !== status.pendingInteraction
       || candidate.completionUnread !== status.completionUnread
-      || candidate.completionFailed !== status.completionFailed) return false
+      || candidate.completionFailed !== status.completionFailed
+      // 点名不改态 (collab step3 §四): the row-end read mark must flush on its
+      // own — the open path no longer flips completionUnread to carry it.
+      || candidate.readMarked !== status.readMarked) return false
   }
   return true
 }
