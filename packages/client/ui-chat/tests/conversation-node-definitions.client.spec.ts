@@ -3275,6 +3275,7 @@ it('states a cause for every cancellation and blocked ending', () => {
     { reason: { kind: 'aborted', reason: { kind: 'disposed' } }, code: 'AGENT_DISPOSED' },
     { reason: { kind: 'aborted', reason: { kind: 'legacy' } }, code: 'LEGACY_STOPPED' },
     { reason: { kind: 'blocked' }, code: 'BLOCKED', message: '' },
+    { reason: { kind: 'blocked', gate: 'user-question' }, code: 'BLOCKED', message: 'user-question' },
   ] as const
   for (const { reason, code, ...expected } of cases) {
     const value = assembler([at(7, 'turn/end', { turn: 1, reason })], true)

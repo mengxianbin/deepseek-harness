@@ -67,7 +67,9 @@ function failureMessage(
   if (code === 'LEGACY_STOPPED') return t('message.failure.legacyStopped')
   // The hook row keeps its raw machine reason after the localized lead-in.
   if (code === 'HOOK_STOPPED') return t('message.failure.hookStopped', { reason: message })
-  if (code === 'BLOCKED') return t('message.failure.blocked')
+  if (code === 'BLOCKED') {
+    return message === '' ? t('message.failure.blocked') : t('message.failure.blockedBy', { gate: message })
+  }
   if (code === 'INTERRUPTED') return t('message.failure.interrupted')
   if (code === 'ACCOUNT_SIGN_IN_REQUIRED') return t('message.failure.accountSignInRequired')
   if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA') return t('message.failure.quota')

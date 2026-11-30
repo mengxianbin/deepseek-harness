@@ -227,7 +227,13 @@ export interface TurnEndReasonMap {
   /** A cancellation request interrupted the live turn. */
   aborted: { kind: 'aborted'; reason: TurnEndCancelCause }
 
-  blocked: { kind: 'blocked' }
+  /**
+   * An admission gate closed the turn before any model call. `gate` names
+   * the gate that rejected or parked the proposal when one records its
+   * identity; records written before the field existed keep reading
+   * unchanged.
+   */
+  blocked: { kind: 'blocked'; gate?: string }
   /**
    * The turn failed. `error` is always a structured failure: the `LlmError`
    * facts verbatim, or `{ message: errorChain(error), code }` flattened from

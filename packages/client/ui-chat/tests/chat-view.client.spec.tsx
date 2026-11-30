@@ -2754,6 +2754,7 @@ describe('ChatView', () => {
       row(4, 'LEGACY_STOPPED', 'Stopped; the imported record carried no cause.'),
       row(5, 'HOOK_STOPPED', 'scripted hook abort'),
       row(6, 'BLOCKED', ''),
+      row(7, 'BLOCKED', 'user-question'),
     ] })
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
@@ -2763,6 +2764,7 @@ describe('ChatView', () => {
       '任务已停止本轮已停止——导入的旧记录未存原因。LEGACY_STOPPED',
       '任务已停止本轮已停止——被钩子（hook）中止：scripted hook abortHOOK_STOPPED',
       '任务已停止本轮在模型运行前结束——输入被闸门拦截。BLOCKED',
+      '任务已停止本轮在模型运行前结束——被「user-question」闸门拦截。BLOCKED',
     ])
   })
 

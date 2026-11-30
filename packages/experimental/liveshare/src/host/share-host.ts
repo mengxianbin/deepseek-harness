@@ -517,10 +517,10 @@ export async function apply(ctx: Context, config: Config): Promise<() => Promise
       for (const shareId of shareIds) await relay.refreshRelayAccess(shareId, signal)
     } catch (_error) {
       // Missing authoritative admission refuses queued input without entering a model step.
-      return { kind: 'reject' }
+      return { kind: 'reject', gate: 'liveshare' }
     }
-    if (child !== undefined && !sourceAccess.childToolAuthorized(child.childSessionId, 'read')) return { kind: 'reject' }
-    if (requests.some(origin => !externalTargetAllowed(agent.session.id, origin))) return { kind: 'reject' }
+    if (child !== undefined && !sourceAccess.childToolAuthorized(child.childSessionId, 'read')) return { kind: 'reject', gate: 'liveshare' }
+    if (requests.some(origin => !externalTargetAllowed(agent.session.id, origin))) return { kind: 'reject', gate: 'liveshare' }
     noteViewerTurn(String(agent.session.id), turn, requests.length > 0)
     return decision
   })

@@ -65,10 +65,10 @@ function endFailure(reason: TurnEndReason): { readonly message: string; readonly
       return undefined
     }
     case 'blocked':
-      // A gate closed the turn before any model call. `source` names the
-      // gate once a producer records it; without one the localized copy
-      // stands alone.
-      return { message: '', code: 'BLOCKED' }
+      // A gate closed the turn before any model call. `gate` names it when
+      // the producer recorded one; without it the localized copy stands
+      // alone.
+      return { message: reason.gate ?? '', code: 'BLOCKED' }
     case 'interrupted':
       return { message: 'The DSH process exited before this turn finished.', code: 'INTERRUPTED' }
     default:

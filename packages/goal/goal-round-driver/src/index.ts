@@ -405,7 +405,7 @@ export function apply(ctx: Context): void {
         }
         restoreOtherClaimed(agent, messages, submitted.id)
         requestDrive(state)
-        return { kind: 'reject' }
+        return { kind: 'reject', gate: 'goal-round' }
       }
       let decision: PreStepDecision
       try {
@@ -446,7 +446,7 @@ export function apply(ctx: Context): void {
         state.attempt = undefined
         restoreOtherClaimed(agent, decision.messages, submitted.id)
         requestDrive(state)
-        return { kind: 'reject' }
+        return { kind: 'reject', gate: 'goal-round' }
       }
       return { ...decision, startsRequestSeries: true }
     })

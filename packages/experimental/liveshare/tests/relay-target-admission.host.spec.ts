@@ -186,7 +186,7 @@ describe('share-bound receiving Session admission', () => {
         source: { kind: 'user', rpcId: 'queued' as SessionRequestId, principal: shareViewerPrincipal('share', actor) } })
       const next = async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [message] })
       expect(await fixture.ctx.waterfall('agent/pre-step', { modelSelection: { provider: 'mock', model: 'mock' }, agent: fixture.agent(id), turn: 1, step: 1,
-        messages: [message], signal: new AbortController().signal }, next)).toEqual({ kind: 'reject' })
+        messages: [message], signal: new AbortController().signal }, next)).toEqual({ kind: 'reject', gate: 'liveshare' })
     },
   )
 
@@ -229,7 +229,7 @@ describe('share-bound receiving Session admission', () => {
     const formed = vi.fn()
     fixture.ctx.on('agent/request', formed)
     agent.steer(createUserMessage({ content: [{ type: 'text', text: 'resume' }], source: { kind: 'user' } }))
-    expect(await reached.promise).toEqual({ kind: 'reject' })
+    expect(await reached.promise).toEqual({ kind: 'reject', gate: 'liveshare' })
     await agent.whenIdle()
     expect(formed).not.toHaveBeenCalled()
     expect(agent.session.snapshotEvents().some(event => event.type === 'step/start')).toBe(false)
