@@ -17,6 +17,16 @@
  * renders as the unreadable face — never as a guessed default. The calls
  * never reject, and the 5 s ceiling keeps a stalled service from holding a
  * hover-row click hostage.
+ *
+ * archive-managed-rowbtn-iconmenu-1130 (the l1-read-resilience ruling) adds
+ * the memory beside that contract: every settled answer is remembered per
+ * Session (`lastKnown`), so a later failure leaves the caller holding what
+ * it already showed — 未知不吞已知, the HealthShield doctrine — while `null`
+ * keeps meaning "the service failed". The combination is what the caller
+ * renders on: a failure over a remembered answer paints the known value
+ * (and the backoff table below keeps asking until the service answers
+ * again), and only a failure with nothing ever remembered earns the
+ * unreadable face. The 5 s per-attempt ceiling is untouched.
  */
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
@@ -74,6 +84,65 @@ const MANAGED_ROUTE = '/api/dsh-session-archive/managed'
 
 /** Request ceiling: a stalled mode store must not hold the row click hostage. */
 const MANAGED_TIMEOUT_MS = 5_000
+
+/**
+ * The backoff after the 1st…nth definite read failure (l1): 2 s, 4 s, 8 s,
+ * 15 s, then 30 s for as long as the row lives — a service that comes back
+ * heals the face without an F5, while a dead one costs at most one 5 s
+ * attempt per row per step instead of a hammering loop.
+ */
+const MANAGED_RETRY_BACKOFF_MS: readonly number[] = [2_000, 4_000, 8_000, 15_000, 30_000]
+
+/**
+ * A menu-open revalidation only fires when the face is at least this old
+ * (l1): opening a freshly answered row still reads nothing — the shipped
+ * contract — while a decision made minutes later asks the service again,
+ * because the档 may have moved in the settings card since.
+ */
+export const MANAGED_REFRESH_MIN_AGE_MS = 30_000
+
+/**
+ * @param attempt - how many attempts have already failed (1-based).
+ * @returns the delay before the next one (the last entry repeats).
+ */
+export function managedRetryDelay(attempt: number): number {
+  const index = Math.min(Math.max(attempt, 1), MANAGED_RETRY_BACKOFF_MS.length) - 1
+  // The index is clamped into range, so the table always answers; the `??`
+  // chain is the type system's bookkeeping for indexed access, not a value
+  // change — the table's own first entry (and then the 5 s ceiling) is what
+  // a future table edit would fall back to.
+  return MANAGED_RETRY_BACKOFF_MS[index] ?? MANAGED_RETRY_BACKOFF_MS[0] ?? MANAGED_TIMEOUT_MS
+}
+
+/**
+ * The last settled answer per Session — the row's memory that keeps a
+ * service outage from erasing what it already showed (未知不吞已知). Written
+ * on every settled read or write answer; a `null` failure is never cached
+ * (a failure is not a value).
+ */
+const lastKnown = new Map<SessionId, ManagedState>()
+
+/**
+ * The remembered answer for one Session, synchronously — the caller seeds
+ * its face from it before any request flies, so a remount paints the known
+ * value instead of a loading arc, and consults it when a read fails.
+ * @param sessionId - the Session to look up.
+ * @returns its last settled state, or `null` when this client never got one.
+ */
+export function peekManagedState(sessionId: SessionId): ManagedState | null {
+  return lastKnown.get(sessionId) ?? null
+}
+
+/**
+ * Drop remembered answers: one Session's, or every one of them. Cache
+ * hygiene (an archived Session's row unmounts; its memory need not outlive
+ * it) and the test seam that keeps one case's answer out of the next.
+ * @param sessionId - the Session to forget, or nothing for all of them.
+ */
+export function clearManagedCache(sessionId?: SessionId): void {
+  if (sessionId === undefined) lastKnown.clear()
+  else lastKnown.delete(sessionId)
+}
 
 /** The known mode vocabulary, for response parsing. */
 const MODES: ReadonlySet<string> = new Set(['managed', 'non-managed'])
@@ -153,23 +222,33 @@ async function postManaged(sessionId: SessionId, mode?: ManagedWriteMode): Promi
 }
 
 /**
- * Read one Session's effective managed档 (contract read leg).
+ * Read one Session's effective managed档 (contract read leg). A settled
+ * answer joins the memory (`lastKnown`); a `null` failure does not — the
+ * caller must still see it to keep its backoff retries running, and falls
+ * back to {@link peekManagedState} for what to paint.
  * @param sessionId - the Session to classify.
  * @returns its state, or `null` when the service failed (fail-closed). Never rejects.
  */
 export function requestManagedState(sessionId: SessionId): Promise<ManagedState | null> {
-  return postManaged(sessionId)
+  return postManaged(sessionId).then((answer) => {
+    if (answer !== null) lastKnown.set(sessionId, answer)
+    return answer
+  })
 }
 
 /**
  * Write one Session's managed档 override (contract write leg): `'managed'`
  * and `'non-managed'` set it, `'default'` removes the override so the
- * session-type default applies again; the server persists it and answers the
- * new effective row.
+ * session-type default applies again; the server persists it and answers
+ * the new effective row — which joins the memory the same way a read's
+ * answer does (l1), so the next failure paints the档 the write settled.
  * @param sessionId - the Session to rewrite.
  * @param mode - the override to set, or `'default'` to clear it.
  * @returns the updated state, or `null` when the service failed (fail-closed). Never rejects.
  */
 export function setManagedState(sessionId: SessionId, mode: ManagedWriteMode): Promise<ManagedState | null> {
-  return postManaged(sessionId, mode)
+  return postManaged(sessionId, mode).then((answer) => {
+    if (answer !== null) lastKnown.set(sessionId, answer)
+    return answer
+  })
 }

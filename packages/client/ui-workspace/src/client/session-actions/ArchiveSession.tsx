@@ -14,9 +14,14 @@
  * row-seated twin of the plugin's override leg — a 24px icon whose 归档托管
  * menu picks the档 (Plan B, preview-locked), registered order 90 (left of
  * the archive button's 100) because the card was an entry the ruling found
- * nobody could locate.
+ * nobody could locate. Since archive-managed-rowbtn-iconmenu-1130 (the
+ * l1-read-resilience ruling) the face is also resilient: it seeds from the
+ * per-Session memory, keeps that known value through a failed read, retries
+ * on a backoff until the service answers again, revalidates an aging face
+ * when the menu opens, and spends the unreadable face only on a service
+ * failure with nothing ever remembered.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SessionActivity, SessionActivityItem } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Type-only: the family keys each provider merges; a key this program did not compile takes the generic line.
 import type {} from '@deepseek-ai/dsh-agent/types'
@@ -34,6 +39,7 @@ import type {
   SessionRowActionProps,
 } from '../contract/slots.ts'
 import {
+  MANAGED_REFRESH_MIN_AGE_MS, managedRetryDelay, peekManagedState,
   requestManagedState, setManagedState, typeDefaultMode,
   type ManagedMode, type ManagedState, type ManagedWriteMode,
 } from './managed.ts'
@@ -69,8 +75,12 @@ export function ArchiveSessionRowButton({
 
 /**
  * The managed档 face a row button renders: the answer has not landed yet,
- * it landed (the effective mode plus where it came from), or the service
- * could not be read — the last one is fail-closed, never a guessed default.
+ * it landed (the effective mode plus where it came from — from memory on a
+ * remount, l1), or nothing was EVER read and the service failed — the last
+ * one is fail-closed, never a guessed default. A failure over a remembered
+ * answer does not reach this union: the known `ready` face simply stays
+ * (未知不吞已知), which is what keeps the unreadable face to the one case it
+ * is for.
  */
 type ManagedFace =
   | { status: 'pending' }
@@ -103,27 +113,66 @@ export function ArchiveManagedRowButton({
 }: SessionRowActionProps<ArchiveManagedInjected>) {
   const archived = useArchived(set => set.has(sessionId))
   const allowed = useSessionAccess(sessionId, 'workspace/archiveSession')
-  const [face, setFace] = useState<ManagedFace>({ status: 'pending' })
+  // Seed from memory (l1): a row that once got an answer paints it at once —
+  // a loading arc over a known value would be the failure erasing it.
+  const [face, setFace] = useState<ManagedFace>(() => {
+    const known = peekManagedState(sessionId)
+    return known === null ? { status: 'pending' } : { status: 'ready', state: known }
+  })
   const [writeFailed, setWriteFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
+  // When this row last asked the service: it gates the menu-open revalidation
+  // and starts at zero per Session, so a cache-seeded face still asks on the
+  // first open.
+  const lastAttemptAt = useRef(0)
   useEffect(() => {
     if (!allowed || archived) return
     let cancelled = false
-    setFace({ status: 'pending' })
+    let attempt = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // Re-seed on a session/permission change: memory first, a pending arc
+    // only where there is nothing to paint (未知不吞已知 — a known face is
+    // never replaced by a loading one, let alone a failure).
+    const known = peekManagedState(sessionId)
+    setFace(known === null ? { status: 'pending' } : { status: 'ready', state: known })
     // A re-read closes any open menu first: the list may not outlive the
     // answer that feeds its checkmark and its footer.
     setOpen(false)
-    requestManagedState(sessionId).then((answer) => {
+    lastAttemptAt.current = 0
+    const read = async (): Promise<void> => {
+      const answer = await requestManagedState(sessionId)
+      lastAttemptAt.current = Date.now()
       if (cancelled) return
-      setFace(answer === null ? { status: 'unreadable' } : { status: 'ready', state: answer })
-    }).catch(() => {
-      // Unreachable by contract (the read never rejects) but settled either
-      // way: a reject lands on the fail-closed face, never a guessed default.
-      if (!cancelled) setFace({ status: 'unreadable' })
-    })
-    return () => { cancelled = true }
+      if (answer !== null) {
+        setFace({ status: 'ready', state: answer })
+        return // The service answers: the row stops asking.
+      }
+      // A definite failure keeps what the row already knows and asks again
+      // on the backoff — only a failure with nothing ever remembered lands
+      // on the unreadable face (l1). The retry is what heals it without an
+      // F5 once the service comes back.
+      const still = peekManagedState(sessionId)
+      setFace(still === null ? { status: 'unreadable' } : { status: 'ready', state: still })
+      attempt += 1
+      timer = setTimeout(() => { void read() }, managedRetryDelay(attempt))
+    }
+    void read()
+    return () => { cancelled = true; if (timer !== undefined) clearTimeout(timer) }
   }, [sessionId, allowed, archived])
+  /**
+   * The menu-open revalidation (l1): a face inside the freshness window
+   * reads nothing — the shipped contract — an aging one asks once more, and
+   * a refusal keeps the known face exactly where it was (never a flip to
+   * unreadable, never a silent guess).
+   */
+  const revalidate = (): void => {
+    if (Date.now() - lastAttemptAt.current < MANAGED_REFRESH_MIN_AGE_MS) return
+    lastAttemptAt.current = Date.now()
+    void requestManagedState(sessionId).then((answer) => {
+      if (answer !== null) setFace({ status: 'ready', state: answer })
+    })
+  }
   if (archived || !allowed) return null
   // `state` is the settled answer only: the pending and unreadable faces both
   // read as null, which is what keeps a guess out of the menu.
@@ -233,7 +282,13 @@ export function ArchiveManagedRowButton({
             // away (Rows.module.css): pointer and focus both leave the row,
             // and a hidden anchor would collapse the menu's positioning.
             data-managed-menu-open={menuOpen || undefined}
-            onClick={() => { if (!unavailable) setOpen(v => !v) }}
+            onClick={() => {
+              if (unavailable) return
+              // Opening (not closing) an aging face revalidates once (l1);
+              // a fresh one reads nothing, as the shipped contract has it.
+              if (!open) revalidate()
+              setOpen(v => !v)
+            }}
           >
             {face.status === 'pending' && <IconLoadingOutlineRegular size={14} />}
             {face.status === 'unreadable' && <IconWarningTriangleOutlineRegular size={14} />}
