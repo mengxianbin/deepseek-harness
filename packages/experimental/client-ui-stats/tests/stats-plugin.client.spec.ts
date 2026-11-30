@@ -1236,6 +1236,32 @@ describe('conversation Definitions', () => {
     expect(end.match(event('step/start', { turn: 13, step: 1 }))).toBeNull()
   })
 
+  it('expands abort causes and blocking gates into the close key', async () => {
+    const definitions = await registeredDefinitions()
+    const end = definitions[2] as ConversationNodeDefinition<StatsStepState>
+    const cases: readonly [SessionEvent<'turn/end'>['data']['reason'], string][] = [
+      [{ kind: 'aborted', reason: { kind: 'user' } }, 'aborted:user'],
+      [{ kind: 'aborted', reason: { kind: 'parent' } }, 'aborted:parent'],
+      [{ kind: 'aborted', reason: { kind: 'hook', reason: 'signed-out' } }, 'aborted:hook'],
+      [{ kind: 'aborted', reason: { kind: 'legacy' } }, 'aborted:legacy'],
+      [{ kind: 'blocked', gate: 'user-question' }, 'blocked:user-question'],
+      [{ kind: 'blocked' }, 'blocked'],
+      // Outcomes without a sub-cause keep their exact kind.
+      [{ kind: 'interrupted' }, 'interrupted'],
+      [{ kind: 'completed' }, 'completed'],
+    ]
+    let turn = 20
+    for (const [reason, closeKind] of cases) {
+      const state = end.start(
+        contextOf(end, undefined),
+        startMatch(event('turn/end', { turn, reason }, 20_000 + turn)),
+        reader,
+      )
+      expect(state.closeKind).toBe(closeKind)
+      turn += 1
+    }
+  })
+
   it('keeps the end state and anchors it at zero without a recorded start', async () => {
     const definitions = await registeredDefinitions()
     const end = definitions[2] as ConversationNodeDefinition<StatsStepState>

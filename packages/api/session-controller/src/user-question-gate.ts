@@ -43,7 +43,7 @@ export const UserQuestionGate: Plugin.Object<void> = {
         : unsettledQuestion(ctx, payload.agent)
           // Sync decision: the gate never yields, so an admitted claim stays
           // in the turn's opening tick exactly as without a gate.
-          ? { kind: 'park' as const }
+          ? { kind: 'park' as const, gate: 'user-question' }
           : next())
   },
 }

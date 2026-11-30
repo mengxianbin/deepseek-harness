@@ -47,8 +47,16 @@ function turnEndText(reason: SessionEvent<'turn/end'>['data']['reason']): string
   switch (reason.kind) {
     case 'error':
       return joinText(['error', reason.error.message])
-    case 'aborted':
-      return 'aborted'
+    case 'aborted': {
+      const cause = reason.reason
+      // The durable cause kind stays searchable on its own; a hook's free-text
+      // reason (e.g. signed-out) joins it so environment stops are findable.
+      return cause.kind === 'hook'
+        ? joinText(['aborted', 'hook', cause.reason])
+        : joinText(['aborted', cause.kind])
+    }
+    case 'blocked':
+      return joinText(['blocked', reason.gate ?? ''])
     case 'max-tokens':
     case 'interrupted':
       return reason.kind
