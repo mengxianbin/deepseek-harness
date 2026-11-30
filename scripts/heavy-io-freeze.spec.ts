@@ -80,12 +80,14 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
   }
   const allowDir = join(root, 'allow')
   mkdirSync(allowDir, { recursive: true })
+  const history = join(root, 'history.log')
+  const lockDir = join(root, 'lock')
   const env: Record<string, string> = {
     NO_COLOR: '1',
     CI: 'false',
     DSH_HEAVY_IO_HELD: '',
-    DSH_HEAVY_IO_LOCK_DIR: join(root, 'lock'),
-    DSH_HEAVY_IO_HISTORY: join(root, 'history.log'),
+    DSH_HEAVY_IO_LOCK_DIR: lockDir,
+    DSH_HEAVY_IO_HISTORY: history,
     DSH_HEAVY_IO_DIELOG: join(root, 'die.log'),
     DSH_KILL_AUDIT_LOG: join(root, 'kill-audit.log'),
     DSH_HEAVY_IO_FLOOR_MB: '0',
@@ -99,7 +101,7 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
     DSH_HEAVY_IO_FREEZE_STATE: stateFile,
     DSH_HEAVY_IO_ALLOW_DIR: allowDir,
   }
-  return { root, stateFile, history: env.DSH_HEAVY_IO_HISTORY, lockDir: env.DSH_HEAVY_IO_LOCK_DIR, allowDir, repo, env }
+  return { root, stateFile, history, lockDir, allowDir, repo, env }
 }
 
 function cleanup(fixture: Fixture): void {
