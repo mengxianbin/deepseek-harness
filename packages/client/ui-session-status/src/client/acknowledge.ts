@@ -14,8 +14,17 @@ import type { SessionReadModel } from './model.ts'
  * @param ctx - owning Client plugin Context.
  * @param sessions - Session catalog and binding owner.
  * @param reading - shared Host-confirmed reading state.
+ * @param holdsUnread - 点名不改态 gate (collab step3 §四): while it returns true for the entered Session,
+ * opening that Session writes no reading state at all — no `readTurn` advance, no reminder clearing — because
+ * its completion is still owed a read by the fork status engine. Absent (reading-only table) keeps upstream
+ * behaviour verbatim.
  */
-export function installReadingAcknowledgements(ctx: Context, sessions: Pick<ISessions, 'list' | 'binding'>, reading: Pick<SessionReadModel, 'state' | 'acknowledge'>): void {
+export function installReadingAcknowledgements(
+  ctx: Context,
+  sessions: Pick<ISessions, 'list' | 'binding'>,
+  reading: Pick<SessionReadModel, 'state' | 'acknowledge'>,
+  holdsUnread?: (sessionId: SessionId) => boolean,
+): void {
   if (typeof document === 'undefined') return
   let selected: SessionId | undefined
   let binding: SessionBinding | undefined
@@ -39,6 +48,12 @@ export function installReadingAcknowledgements(ctx: Context, sessions: Pick<ISes
     const record = selected === undefined ? undefined : snapshot.items[selected]
     if (!visible() || !snapshot.ready || binding?.session.getSnapshot().openState !== 'open') return
     if (record === undefined || pending !== undefined || attemptedTurn === record.completedTurn) return
+    // 点名不改态 (collab step3 §四): while the fork engine holds this Session's
+    // unread completion, opening it writes nothing — the Host `readTurn` stays
+    // put, the manual reminder stays put; only the row-end read mark records
+    // "I saw it". Checked before `entered` is consumed so a gated entry keeps
+    // its clearing for the moment the fork fact drops.
+    if (holdsUnread?.(record.sessionId) === true) return
     const clearing = entered === record.sessionId
     if (!clearing && record.completedTurn <= record.readTurn) return
     const received = record.completedTurn === 0 || binding.eventSource.getSnapshot().entries.some(({ event }) =>

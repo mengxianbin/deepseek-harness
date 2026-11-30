@@ -23,7 +23,8 @@ const CARRIER_LOST: RemoteStreamCarrierFailure['code'] = 'gateway/carrier-lost'
  */
 export function installReading(ctx: Context, status: UiSessionStatus): void {
   const reading = status.reading
-  installReadingAcknowledgements(ctx, ctx.sessions, reading)
+  // 点名不改态: while the fork engine holds a Session's unread completion, opening it writes no reading state.
+  installReadingAcknowledgements(ctx, ctx.sessions, reading, sessionId => status.holdsUnreadCompletion(sessionId))
   // Each access grant runs one stream. Disposal stops failure reports and carrier retries at once, but a frame
   // already handed to the consumer can still arrive, so a revoked or superseded stream's frames are discarded.
   let active: object | undefined
