@@ -362,20 +362,29 @@
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
 
+  /* The managed档 menu (archive-managed-rowbtn-1129 Plan B) portals its list
+     to the body: while it is open the pointer and the keyboard focus both
+     leave the row, so the strip pins on the button's
+     [data-managed-menu-open] instead of on :hover — otherwise .rowActions
+     would drop out from under the menu's anchor (CSS anchor positioning)
+     the moment the caret enters the list. */
   .sessionRow:hover .rowActions,
   .sessionRow.menuOpen .rowActions,
+  .sessionRow:has([data-managed-menu-open]) .rowActions,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
     display: inline-flex;
   }
 
   .sessionRow:hover .rowResting,
   .sessionRow.menuOpen .rowResting,
+  .sessionRow:has([data-managed-menu-open]) .rowResting,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
     display: none;
   }
 
   .sessionRow:hover .title,
-  .sessionRow.menuOpen .title {
+  .sessionRow.menuOpen .title,
+  .sessionRow:has([data-managed-menu-open]) .title {
     text-overflow: clip;
   }
 }
@@ -402,9 +411,11 @@
 }
 
 /* An open row menu pins the hover affordances (figma: the row keeps its
-   hover fill while its dropdown is up). */
+   hover fill while its dropdown is up) — the managed档 menu pins the same
+   way through its [data-managed-menu-open] attribute. */
 .projectRow.menuOpen,
-.sessionRow.menuOpen {
+.sessionRow.menuOpen,
+.sessionRow:has([data-managed-menu-open]) {
   background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -563,45 +574,9 @@
   }
 }
 
-/* The managed档 toggle (archive-managed-rowbtn-1129) carries its mode as
-   text, so it sizes to the label instead of the icon footprint; the greyed
-   face and the focus/hover rules follow the gated-row-action ruling above
-   (stays focusable so Tooltip can say why it will not move). */
-.managedAction {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  margin: -4px 0;
-  border: none;
-  border-radius: var(--dsw-radius-xs);
-  padding: 0 4px;
-  background: transparent;
-  cursor: pointer;
-  font-size: 11px;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.managedAction:focus-visible {
-  outline-offset: -2px;
-}
-
-.managedAction[data-unavailable] {
-  cursor: default;
-  opacity: 0.4;
-}
-
-@media (hover: hover) {
-  .managedAction:hover {
-    color: var(--dsw-alias-label-primary);
-  }
-
-  .managedAction[data-unavailable]:hover {
-    color: var(--dsw-alias-label-tertiary);
-  }
-}
+/* The managed档 control rides .iconButton since archive-managed-rowbtn-1129
+   Plan B (24px icon + dropdown); its text-button block retired with the
+   label it used to carry. */
 
 /* Chevrons ride the caption grey (#ADB2B8); the folder glyph stays one step
    darker (tertiary, #81858C) per the cell spec. */
