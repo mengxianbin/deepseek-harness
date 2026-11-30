@@ -155,6 +155,9 @@ describe('gate-integrated death lines', () => {
         DSH_HEAVY_IO_HELD: '',
         DSH_HEAVY_IO_FLOOR_MB: '0',
         DSH_FULLCHECK_TICKET: join(tmpdir(), 'die-log-spec-no-ticket.json'),
+        // Freeze pinned OFF (heavy-freeze-1130): a real hibernate file on the
+        // machine must never hold these gate-spawned cases.
+        DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'die-log-spec-no-hibernate'),
         ...env,
       },
     })

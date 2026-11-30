@@ -70,6 +70,9 @@ function baseEnv(name: string, extra: Record<string, string> = {}): Record<strin
     DSH_HEAVY_IO_POLL_MS: '50',
     DSH_FULLCHECK_TICKET: scratchPath(`no-ticket-${name}.json`),
     DSH_HEAVY_IO_STAGES_FILE: scratchPath(`no-table-${name}.json`),
+    // Freeze pinned OFF (heavy-freeze-1130): a real ~/.dsh/heavy-io-hibernate
+    // must never hold these cases (same isolation class as the ticket pin).
+    DSH_HEAVY_IO_FREEZE_STATE: scratchPath(`no-hibernate-${name}`),
     ...extra,
   }
 }
