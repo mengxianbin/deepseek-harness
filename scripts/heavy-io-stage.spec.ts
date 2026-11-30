@@ -390,6 +390,9 @@ describe('heavy-io stage chain', () => {
       staged: true,
       ownerCommand: original,
     })
+    // 代修（ask-json-toggle-1130 收口授权，2026-11-30）：返回类型含 undefined，
+    // 本测试语义要求 lease 在场——缺失即响亮失败，不静默跳过。
+    if (!lease) throw new Error('heavy-io-gate lease unavailable in gate env')
     try {
       await lease.yieldStage('tsc -b tsconfig.host.json')
       const owner = JSON.parse(readFileSync(join(lockDir(name), 'owner.json'), 'utf8')) as Record<string, unknown>

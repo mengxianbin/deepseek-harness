@@ -6584,7 +6584,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AlertInboxEntryView',
-    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n}',
+    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n    readonly startedAt: number;\n    readonly endedAt: number | null;\n    readonly attempts: number;\n    readonly tokens: number;\n    readonly sessionCount: number;\n    readonly heal: string | null;\n    readonly escalated: boolean;\n    readonly resolution: {\n        readonly at: number;\n        readonly ref: string;\n        readonly note?: string;\n    } | null;\n}',
   },
   {
     name: 'AlertInboxReport',
