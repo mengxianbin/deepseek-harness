@@ -10,6 +10,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type {
   ConversationLocation, ConversationNodeContext, ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -174,7 +175,7 @@ const endDefinition: ConversationNodeDefinition<StatsStepState> = {
       ended: true,
       endTime: match.event.time,
       closed: true,
-      closeKind: match.event.data.reason.kind,
+      closeKind: turnEndCloseKind(match.event.data.reason),
     }
   },
   update: context => context.state,
@@ -188,6 +189,19 @@ const endDefinition: ConversationNodeDefinition<StatsStepState> = {
       endTime: state.endTime,
     })
   },
+}
+
+/**
+ * Bounded close key for one turn outcome: the kind alone, or `kind:sub` when a
+ * durable abort cause or a blocking gate names the sub-cause (e.g.
+ * `aborted:user`, `blocked:user-question`). Outcomes without a sub-cause —
+ * including `interrupted` — keep their exact kind, so existing kind equality
+ * and grouping stay stable. Unknown future kinds fall back to their kind.
+ */
+function turnEndCloseKind(reason: SessionEvent<'turn/end'>['data']['reason']): string {
+  if (reason.kind === 'aborted') return `aborted:${reason.reason.kind}`
+  if (reason.kind === 'blocked') return reason.gate === undefined ? 'blocked' : `blocked:${reason.gate}`
+  return reason.kind
 }
 
 /**
