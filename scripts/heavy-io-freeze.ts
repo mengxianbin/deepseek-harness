@@ -241,10 +241,10 @@ async function loadBuildTable(env: NodeJS.ProcessEnv): Promise<BuildTable> {
         }
       }
       if (Array.isArray(record.stages)) {
-        for (const stage of record.stages) {
-          if (typeof stage === 'object' && stage !== null && typeof (stage as Record<string, unknown>).cmd === 'string') {
-            stageCmds.push((stage as Record<string, string>).cmd.trim())
-          }
+        for (const stage of record.stages as unknown[]) {
+          if (typeof stage !== 'object' || stage === null) continue
+          const cmd = (stage as Record<string, unknown>).cmd
+          if (typeof cmd === 'string') stageCmds.push(cmd.trim())
         }
       }
     }

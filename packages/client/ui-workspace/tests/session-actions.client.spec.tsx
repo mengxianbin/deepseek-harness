@@ -30,6 +30,7 @@ import type {
 import {
   ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
+import { clearManagedCache } from '../src/client/session-actions/managed.ts'
 import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
@@ -208,7 +209,11 @@ describe('archive managed档 menu', () => {
   } as unknown as Response)
 
   const fetchMock = vi.fn<typeof fetch>()
-  beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
+  // The per-Session memory (l1) persists across renders inside a case — and
+  // across cases without this: every fixture answers the same Session 'one',
+  // so a remembered answer would seed the next case's face and hide the
+  // pending/unreadable paths it exists to prove.
+  beforeEach(() => { fetchMock.mockReset(); clearManagedCache(); vi.stubGlobal('fetch', fetchMock) })
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
   /** The body one POST carried, parsed. */
@@ -258,7 +263,8 @@ describe('archive managed档 menu', () => {
     // The footer names what a reset returns to and what each档 means.
     expect(within(menu).getByText('会话类型默认：非托管（human）')).toBeTruthy()
     expect(within(menu).getByText('托管 = 终态自动归档；非托管 = 等人工归档')).toBeTruthy()
-    // Opening the menu reads nothing.
+    // Opening a freshly answered menu reads nothing (an aging face would
+    // revalidate — the l1 freshness window is far outside a test's runtime).
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -302,6 +308,70 @@ describe('archive managed档 menu', () => {
     // An unreadable face writes nothing and opens nothing: one read, no menu.
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  // archive-managed-rowbtn-iconmenu-1130 (the l1-read-resilience ruling): the
+  // face remembers, retries, and only ever spends the unreadable face on a
+  // service failure with nothing ever remembered.
+  it('self-heals: a never-read failure retries on the backoff and flips to the answer', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('service down'))
+    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    // First attempt fails and nothing is remembered: the unreadable face —
+    // for exactly as long as the service stays down.
+    expect(await screen.findByRole('button', { name: '归档托管不可读' })).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // The 2 s backoff asks again on its own: the answer heals the face with
+    // no F5, and the loop stops with the service back (two reads total).
+    const healed = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' }, { timeout: 4_000 })
+    expect(healed.getAttribute('data-unavailable')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the known档 when an aging face revalidates into a refusal', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // The face is now older than the freshness window — Date is its age
+    // clock, so a spy ages it without touching the timers at all.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    try {
+      // …so opening asks the service again — and the service refuses.
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+      fireEvent.click(button)
+      await act(async () => { await Promise.resolve() })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // The menu still opens — on the known face the refusal left untouched:
+      // no flip to unreadable, no lost value, no guessed default.
+      expect(screen.getByRole('menu')).toBeTruthy()
+      expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' }))
+      expect(screen.queryByRole('menu')).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('seeds a fresh mount from the last known answer instead of a loading or unreadable face', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    const first = render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    first.unmount()
+
+    // The service is down on the way back: the row paints what it knows —
+    // synchronously, no loading arc — and still asks behind it.
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
+    // The revalidation attempt did fly — memory is a fallback, not a lock…
+    await waitFor(() => { expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2) })
+    // …and the failure never erased the known face.
+    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
   })
 
   it('keeps the last true name when a write is refused and raises the failure on the tooltip', async () => {
