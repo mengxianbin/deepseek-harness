@@ -137,7 +137,8 @@ export type AgentStatus = 'idle' | 'running'
 
 /** Whether and with which messages the loop enters a proposed step. */
 export type PreStepDecision =
-  | { kind: 'reject' }
+  /** End the turn `blocked`; `gate` names the admission gate that rejected it when one records its identity. */
+  | { kind: 'reject'; gate?: string }
   | {
     kind: 'enter'
     messages: UserMessage[]
@@ -149,8 +150,8 @@ export type PreStepDecision =
 export type PreClaimDecision =
   /** Claim the peeked batch and propose the step as usual. */
   | { kind: 'open' }
-  /** End the turn `blocked` before anything leaves the durable inbox. */
-  | { kind: 'park' }
+  /** End the turn `blocked` before anything leaves the durable inbox; `gate` names the gate that parked it. */
+  | { kind: 'park'; gate?: string }
 
 /** Action returned by a listener that owns model-request recovery. */
 export type RequestErrorAction = { kind: 'retry' } | undefined

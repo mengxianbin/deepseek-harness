@@ -28,7 +28,7 @@ export const ArchivedSessionGate: Plugin.Object<void> = {
   apply(ctx: Context): void {
     ctx.on('agent/pre-step', (payload, next) =>
       underArchivedSession(ctx, payload.agent)
-        ? Promise.resolve({ kind: 'reject' as const })
+        ? Promise.resolve({ kind: 'reject' as const, gate: 'archived-session' })
         : next())
   },
 }

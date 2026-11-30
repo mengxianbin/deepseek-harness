@@ -49,6 +49,12 @@ interface RetryCountdown {
   seconds: number
 }
 
+/** Codes whose row reads as a stop notice rather than a turn error. */
+const STOP_CODES: ReadonlySet<string> = new Set([
+  'ACCOUNT_SIGNED_OUT', 'AGENT_DISPOSED', 'BLOCKED', 'HOOK_STOPPED',
+  'INTERRUPTED', 'LEGACY_STOPPED', 'PARENT_STOPPED', 'USER_STOPPED',
+])
+
 function failureMessage(
   message: string,
   code: unknown,
@@ -56,6 +62,14 @@ function failureMessage(
 ): string {
   if (code === 'ACCOUNT_SIGNED_OUT') return t('message.failure.accountSignedOut')
   if (code === 'USER_STOPPED') return t('message.failure.userStopped')
+  if (code === 'PARENT_STOPPED') return t('message.failure.parentStopped')
+  if (code === 'AGENT_DISPOSED') return t('message.failure.agentDisposed')
+  if (code === 'LEGACY_STOPPED') return t('message.failure.legacyStopped')
+  // The hook row keeps its raw machine reason after the localized lead-in.
+  if (code === 'HOOK_STOPPED') return t('message.failure.hookStopped', { reason: message })
+  if (code === 'BLOCKED') {
+    return message === '' ? t('message.failure.blocked') : t('message.failure.blockedBy', { gate: message })
+  }
   if (code === 'INTERRUPTED') return t('message.failure.interrupted')
   if (code === 'ACCOUNT_SIGN_IN_REQUIRED') return t('message.failure.accountSignInRequired')
   if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA') return t('message.failure.quota')
@@ -139,7 +153,7 @@ function TurnErrorItem({ node, t }: {
     <div className={css.turnErrorRow} role="status">
       <StateDot state="error" className={css.turnErrorDot} />
       <div className={css.turnErrorCopy}>
-        <span className={css.turnErrorTitle}>{node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED' || node.code === 'USER_STOPPED' ? t('message.taskStopped') : t('message.turnError')}</span>
+        <span className={css.turnErrorTitle}>{node.code !== undefined && STOP_CODES.has(node.code) ? t('message.taskStopped') : t('message.turnError')}</span>
         <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>
       </div>
       {node.code !== undefined && node.code !== 'INTERRUPTED' && <code className={css.turnErrorCode}>{node.code}</code>}

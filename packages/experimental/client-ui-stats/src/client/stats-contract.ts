@@ -77,6 +77,10 @@ export interface StatsStepState {
   /** Durable image references the prompt attached, in message order. */
   readonly images: readonly ImageAttachmentRef[]
   readonly closed: boolean
+  /**
+   * Close key of the ended turn: the plain turn-end kind, or `aborted:<cause>`
+   * / `blocked:<gate>` when a durable sub-cause names it (null while open).
+   */
   readonly closeKind: string | null
   /** Producer source kind of the trigger prompt Context. */
   readonly trigger: string | null
