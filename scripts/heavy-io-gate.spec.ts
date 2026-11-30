@@ -75,6 +75,11 @@ function runGate(args: readonly string[], env: Record<string, string>) {
       // Default every spawned gate to a scratch history file so tests never
       // append to the machine-wide log; history cases override it per case.
       DSH_HEAVY_IO_HISTORY: join(tmpdir(), 'heavy-io-gate-spec-history.log'),
+      // Freeze pinned OFF (heavy-freeze-1130): a real ~/.dsh/heavy-io-hibernate
+      // on the machine must never hold these cases — same isolation class as
+      // the ticket/history pins above; freeze behavior lives in
+      // heavy-io-freeze.spec.ts with its own fixtures.
+      DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'heavy-io-gate-spec-no-hibernate'),
       // Same isolation for the death/exit audit (heavyio-silentdeath-1128):
       // spawned gates append exit/release/die lines, and cases that assert on
       // them override this per case. The kill-audit cross-reference points at
@@ -420,6 +425,7 @@ describe('heavy-io gate history log', () => {
           CI: 'false',
           DSH_HEAVY_IO_LOCK_DIR: directory,
           DSH_HEAVY_IO_HISTORY: history,
+          DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'heavy-io-gate-spec-no-hibernate'),
           DSH_HEAVY_IO_POLL_MS: '50',
           // Floor pinned green: these raw spawns bypass runGate's defaults —
           // and so must pin HELD off, or a gate-wrapped vitest run (which
@@ -471,6 +477,7 @@ describe('heavy-io gate history log', () => {
           CI: 'false',
           DSH_HEAVY_IO_LOCK_DIR: directory,
           DSH_HEAVY_IO_HISTORY: history,
+          DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'heavy-io-gate-spec-no-hibernate'),
           DSH_HEAVY_IO_POLL_MS: '50',
           // Floor pinned green: these raw spawns bypass runGate's defaults —
           // and so must pin HELD off (see runGate's default above).
@@ -930,6 +937,7 @@ describe('heavy-io gate memory floor (heavy-admit-floor-1124)', () => {
           CI: 'false',
           DSH_HEAVY_IO_LOCK_DIR: directory,
           DSH_HEAVY_IO_HISTORY: history,
+          DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'heavy-io-gate-spec-no-hibernate'),
           DSH_HEAVY_IO_POLL_MS: '50',
           DSH_HEAVY_IO_FLOOR_MB: '999999999',
           // Raw spawn bypasses runGate's defaults: pin HELD off so a

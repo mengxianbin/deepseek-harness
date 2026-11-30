@@ -13,7 +13,8 @@
  * the queue until a human kills it (watchdog alarms at 45 min of hold time).
  *
  * Usage: `tsx scripts/heavy-io-gate.ts "<shell command>"`.
- * CI (`CI=true`) passes straight through. Full-cold commands (full-repo lint /
+ * CI (`CI=true`) passes straight through — unless an active freeze holds the
+ * command first (below). Full-cold commands (full-repo lint /
  * test matrices, 三级准入) require a short-lived ticket —
  * `~/.dsh/fullcheck-ticket.json`, five fields, TTL 300s (fullcheck-token-short-1127 ·
  * design: m-note content/tech/ai/dsh/fullcheck-token-1114.md §七) — and are
@@ -24,6 +25,22 @@
  * `DSH_HEAVY_IO_HELD=1` passthroughs, because a leaked held-env in a persistent
  * shell once ran two full lints unserialized for 2 h (2026-11-14 17:12/17:18).
  * Hot commands keep the off/held passthrough semantics unchanged.
+ *
+ * Freeze layer (heavy-freeze-1130): while the global state file
+ * (`~/.dsh/heavy-io-hibernate`, `DSH_HEAVY_IO_FREEZE_STATE` overrides) exists,
+ * every command that is not exempt is **held before any other admission rule**
+ * — including CI / `DSH_HEAVY_IO=0` / `DSH_HEAVY_IO_HELD`, because a leaked
+ * bypass env must not open the machine during a freeze (same lesson as the
+ * 2026-11-14 held-env incident that pushed full-cold ahead of the
+ * passthroughs). Holding is honest waiting inside the gated process: it never
+ * takes the lock (builds keep flowing), never returns success, and times out
+ * non-zero via `DSH_HEAVY_IO_FREEZE_TIMEOUT_MS` (0 = wait indefinitely).
+ * Exemptions = build family (segment-wise allow ∪ deny over
+ * `scripts/heavy-io-stages.json`), an allow token (`DSH_HEAVY_IO_ALLOW` +
+ * `~/.dsh/heavy-io-allow/<token>`), or the state file's thaw password
+ * (`DSH_HEAVY_IO_THAW`); deleting the state file is the global manual thaw.
+ * Detail + failure semantics = `scripts/heavy-io-freeze.ts` (state read error
+ * = frozen, fail-safe, loud `freeze-state-error` line).
  *
  * Queue release additionally requires a green memory floor
  * (heavy-admit-floor-1124 · 口子②): a waiter polls `os.freemem()` against the
@@ -73,6 +90,7 @@ import { killAuditRef, memorySnapshot, recordDie } from './die-log.ts'
 import type { LockReleaseReason } from './die-log.ts'
 import { isBroadCommand, parseGateArgv, resolveStagePlan } from './heavy-io-stage-plan.ts'
 import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
+import { freezeExemption, freezeStatePath, readFreezeState } from './heavy-io-freeze.ts'
 import {
   listQueueEntries,
   markServed,
@@ -154,7 +172,8 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * Every failure path (full disk, missing permission, bad override path) is
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
- * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough / refused / stage / nudge).
+ * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough /
+ *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -556,6 +575,8 @@ type AdmissionVerdict =
  * Judge admission for one command — the single source used both by
  * `enterHeavyIoGate` and by main's staged-chain decision, so the order
  * (CI → full-cold ticket → off/held passthrough) exists exactly once.
+ * The freeze layer (`freezeAwareAdmission`) wraps this function and holds
+ * non-exempt commands first — this order itself stays frozen (heavy-freeze-1130).
  * No history writes and no throws: callers render the verdict.
  * @param command - The command string to judge.
  * @param env - Environment supplying CI / ticket / passthrough settings.
@@ -579,6 +600,96 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
   const reason = passthroughReason(env)
   if (reason !== undefined) return { kind: reason }
   return { kind: 'queue' }
+}
+
+/**
+ * Dedupe keys for freeze observations (process-scoped): one `freeze-pass`
+ * line per exempt command, one `freeze-state-error` alarm per state file —
+ * a hold loop polls every ~2s and must not flood the history log.
+ */
+const freezePassLogged = new Set<string>()
+const freezeStateErrorLogged = new Set<string>()
+
+/**
+ * Freeze-aware admission (heavy-freeze-1130): the freeze layer runs BEFORE
+ * `admissionVerdict`, so CI / off / held passthroughs cannot open the machine
+ * while the state file exists. Non-exempt commands HOLD here — honest waiting
+ * with rate-limited `freeze-hold` history + stderr lines, no lock taken, no
+ * success returned; `DSH_HEAVY_IO_FREEZE_TIMEOUT_MS` (0 = forever) turns the
+ * wait into a non-zero `freeze-timeout` exit instead of a green skip. The loop
+ * re-reads the state every poll, so a manual thaw (file deleted) releases the
+ * waiters in queue order via a `freeze-thaw` line; an exemption (build /
+ * allow token / thaw password) passes through to the unchanged admission
+ * order and is recorded once as `freeze-pass`.
+ * @param command - The command string about to be admitted.
+ * @param env - Environment supplying state / token / history / poll settings.
+ * @returns the ordinary admission verdict once frozen state no longer applies.
+ * @throws On hold timeout: `heavy-io-gate:`-prefixed message (exit 2 on the
+ *   CLI paths, propagates non-zero in-process) — never a silent success.
+ */
+async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
+  const history = historyFile(env)
+  const stateFile = freezeStatePath(env)
+  const startedAt = Date.now()
+  let holdLoggedAt = 0
+  let stderrLoggedAt = 0
+  for (;;) {
+    const freeze = await freezeExemption(command, env)
+    if (!freeze.state.frozen) return admissionVerdict(command, env)
+    if (freeze.state.stateError && !freezeStateErrorLogged.has(stateFile)) {
+      freezeStateErrorLogged.add(stateFile)
+      recordHistory(history, 'freeze-state-error', command, { detail: freeze.state.detail, stateFile })
+      try {
+        process.stderr.write(
+          `heavy-io-gate: FREEZE STATE UNREADABLE (${freeze.state.detail}) — fail-safe: holding non-build commands (${stateFile})\n`,
+        )
+      } catch {
+        // stderr unavailable: the audit line already carries the alarm.
+      }
+    }
+    if (freeze.exempt !== null) {
+      const key = `${freeze.exempt}:${command}`
+      if (!freezePassLogged.has(key)) {
+        freezePassLogged.add(key)
+        recordHistory(history, 'freeze-pass', command, { reason: freeze.exempt, detail: freeze.detail })
+      }
+      return admissionVerdict(command, env)
+    }
+    const heldMs = Date.now() - startedAt
+    const timeoutRaw = Number(env.DSH_HEAVY_IO_FREEZE_TIMEOUT_MS ?? 0)
+    const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 0
+    if (timeoutMs > 0 && heldMs >= timeoutMs) {
+      recordHistory(history, 'freeze-timeout', command, { heldMs, stateFile, detail: freeze.state.detail })
+      throw new Error(
+        `heavy-io-gate: frozen — hold timeout after ${String(Math.round(heldMs))}ms, exit is non-zero by design (never a green skip): ${command}\n`
+        + `  thaw = delete ${stateFile} · one-shot pass = DSH_HEAVY_IO_THAW=<thawPassword from that file> · `
+        + 'exempt = build family or DSH_HEAVY_IO_ALLOW=<token> (~/.dsh/heavy-io-allow/<token>).\n',
+      )
+    }
+    if (Date.now() - holdLoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
+      holdLoggedAt = Date.now()
+      recordHistory(history, 'freeze-hold', command, { waitedMs: heldMs, detail: freeze.state.detail })
+    }
+    if (Date.now() - stderrLoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
+      stderrLoggedAt = Date.now()
+      try {
+        process.stderr.write(
+          `heavy-io-gate: FROZEN — holding non-build command (waited ${String(Math.round(heldMs / 1000))}s): ${command}\n`
+          + `  thaw = delete ${stateFile} · password = DSH_HEAVY_IO_THAW=<thawPassword> · `
+          + 'build family + DSH_HEAVY_IO_ALLOW=<token> pass.\n',
+        )
+      } catch {
+        // stderr unavailable: the history line already carries the hold.
+      }
+    }
+    const pollRaw = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
+    const pollMs = Number.isFinite(pollRaw) && pollRaw >= 0 ? pollRaw : DEFAULT_POLL_INTERVAL_MS
+    await sleep(pollMs + Math.floor(Math.random() * 500))
+    if (!(await readFreezeState(env)).frozen) {
+      recordHistory(history, 'freeze-thaw', command, { heldMs: Date.now() - startedAt })
+      return admissionVerdict(command, env)
+    }
+  }
 }
 
 /** Lease handed out by `enterHeavyIoGate` (heavy-io-stage-split-1129). */
@@ -626,7 +737,7 @@ export async function enterHeavyIoGate(
   env: NodeJS.ProcessEnv = process.env,
   options: HeavyIoGateOptions = {},
 ): Promise<HeavyIoLease | undefined> {
-  const verdict = await admissionVerdict(command, env)
+  const verdict = await freezeAwareAdmission(command, env)
   if (verdict.kind === 'ci') {
     recordHistory(historyFile(env), 'passthrough', command, {
       reason: 'ci',
@@ -1021,8 +1132,15 @@ async function main(): Promise<void> {
   // Stage chain only on the queueing path: CI / off / held keep the historical
   // single-command passthrough, and the ORIGINAL command keeps its pre-queue
   // full-cold refusal (judged here, before any expansion — expansion can never
-  // weaken admission: no escape hatch).
-  const verdict = await admissionVerdict(command, process.env)
+  // weaken admission: no escape hatch). The freeze layer wraps this judgment:
+  // a hold timeout surfaces here as the same stackless exit 2 the refusal uses.
+  let verdict: AdmissionVerdict
+  try {
+    verdict = await freezeAwareAdmission(command, process.env)
+  } catch (error) {
+    process.stderr.write(`${(error as Error).message}\n`)
+    process.exit(2)
+  }
   if (plan.stages.length > 0 && verdict.kind === 'queue') {
     await runStagedMain(plan, command)
     return
