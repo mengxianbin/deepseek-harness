@@ -657,7 +657,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-skip source-unchanged'))).toBe(true)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
-    const seat = accountOf(root)[tree]
+    const seat = accountOf(root)[tree]!
     expect(seat.lastAttemptAt).toBe(lastAttemptAt)
     expect(seat.failures).toBe(5)
     expect(seat.outcome).toBe('failed')
@@ -682,7 +682,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     expect(runCaptured).toHaveBeenCalledTimes(1)
     expect(h.lines.some(line => line.includes(`linked-build repo=${tree} reason=linked-drift`))).toBe(true)
     expect(h.lines.some(line => line.includes(`linked-build-done repo=${tree}`))).toBe(true)
-    const seat = accountOf(root)[tree]
+    const seat = accountOf(root)[tree]!
     expect(seat.failures).toBe(0)
     expect(seat.lastFailedHead).toBeNull()
     expect(seat.align).toBeNull()
@@ -704,7 +704,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-align-unknown'))).toBe(true)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
-    const seat = accountOf(root)[tree]
+    const seat = accountOf(root)[tree]!
     expect(seat.align).toBe('unknown')
     expect(seat.lastAttemptAt).toBe(lastAttemptAt)
     expect(seat.failures).toBe(2)
@@ -723,7 +723,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-give-up'))).toBe(true)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
-    const seat = accountOf(root)[tree]
+    const seat = accountOf(root)[tree]!
     expect(seat.giveUp).toBe(true)
     expect(seat.failures).toBe(1)
   })
