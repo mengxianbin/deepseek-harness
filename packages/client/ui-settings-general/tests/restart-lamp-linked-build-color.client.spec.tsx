@@ -39,7 +39,7 @@ function lampColor(button: Element): string | undefined {
     if (color === null) continue
     const value = color[1]?.trim()
     if (value === undefined || value === '') continue
-    const weight = [...selector].filter(char => char === '.' || char === '[').length
+    const weight = (selector.match(/\./g) ?? []).length + (selector.match(/\[/g) ?? []).length
     if (winner === undefined || weight > winner.weight || (weight === winner.weight && order > winner.order)) {
       winner = { weight, order, color: value }
     }
