@@ -30,16 +30,18 @@ const moduleCss = readFileSync(new URL('../src/client/RestartServerButton.module
 function lampColor(button: Element): string | undefined {
   let winner: { weight: number; order: number; color: string } | undefined
   for (const [order, rule] of [...moduleCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].entries()) {
-    const selector = rule[1].trim()
+    const selector = rule[1]?.trim() ?? ''
     if (selector === '') continue
     let matched: boolean
     try { matched = button.matches(selector) } catch { continue }
     if (!matched) continue
-    const color = /(?:^|[\s;])color:\s*([^;]+)/.exec(rule[2])
+    const color = /(?:^|[\s;])color:\s*([^;]+)/.exec(rule[2] ?? '')
     if (color === null) continue
+    const value = color[1]?.trim()
+    if (value === undefined || value === '') continue
     const weight = [...selector].filter(char => char === '.' || char === '[').length
     if (winner === undefined || weight > winner.weight || (weight === winner.weight && order > winner.order)) {
-      winner = { weight, order, color: color[1].trim() }
+      winner = { weight, order, color: value }
     }
   }
   return winner?.color
