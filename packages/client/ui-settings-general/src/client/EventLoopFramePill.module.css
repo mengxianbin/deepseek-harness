@@ -42,6 +42,13 @@
   background: var(--dsw-alias-state-error-primary);
 }
 
+/* No-data face (eventloop-nodata-lamp-1129): the server read nothing this
+   window — a quiet neutral-gray dot beside the `--` value. Deliberately NOT
+   a green/yellow/red claim: 读不到数 ≠ 慢/坏 (the server owns those). */
+.dot_gray {
+  background: var(--dsw-alias-label-tertiary);
+}
+
 /* In-flight placeholder lamp (event-loop-pill-placeholder-1123): a quiet
    neutral dot while the first pull has not settled — deliberately NOT a
    green/yellow/red claim (the server owns those judgments), so it can never

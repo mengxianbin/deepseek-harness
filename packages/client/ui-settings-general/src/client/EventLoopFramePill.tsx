@@ -31,6 +31,7 @@ const LIGHT_KEYS = {
   green: 'eventLoop.light.green',
   yellow: 'eventLoop.light.yellow',
   red: 'eventLoop.light.red',
+  gray: 'eventLoop.light.gray',
 } as const
 
 /** Delay formatting identical to the System-health card's metric row. */
@@ -84,7 +85,9 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
   }
   // Fail-soft: refused probe or malformed payload → no face (占位不覆盖拒答态).
   if (loop === null) return null
-  const value = formatDelay(loop.p99)
+  // 无数据态（eventloop-nodata-lamp-1129）：dataMs=null → 灯面 `--`（读不到数
+  // ≠ 慢/坏，不折毫秒数)；旧格式 state（无 dataMs 键）仍按 p99 数值渲染。
+  const value = loop.dataMs === null ? '--' : formatDelay(loop.p99 ?? 0)
   const light = t(LIGHT_KEYS[loop.light])
   return (
     <Tooltip

@@ -58,7 +58,8 @@ function probeRequest(options: ProbeOptions): IncomingMessage {
   } as unknown as IncomingMessage
 }
 
-/** The payload shape the external sampler writes (design §五 字段生存表 — shape unchanged). */
+/** The payload shape the external sampler writes (design §五 字段生存表 + dataMs 灰态键
+ *  eventloop-nodata-lamp-1129 — the shell still passes bytes through verbatim). */
 function stateFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const at = Date.now()
   return {
@@ -70,10 +71,11 @@ function stateFixture(overrides: Record<string, unknown> = {}): Record<string, u
     mean: 7,
     elu: 0.31,
     light: 'green',
+    dataMs: 12,
     consecutiveOver: 0,
     consecutiveNormal: 12,
     overWindows: 0,
-    history: [{ at, p50: 4, p99: 12, max: 40, mean: 7, elu: 0.31, over: false, light: 'green' }],
+    history: [{ at, p50: 4, p99: 12, max: 40, mean: 7, elu: 0.31, over: false, light: 'green', dataMs: 12 }],
     attribution: [],
     unattributed: { count: 0, worstMs: 0, lastAt: 0, dumps: 0 },
     events: [],
@@ -139,9 +141,10 @@ async function setupProbe(config: eventLoopMonitor.Config) {
   return { ctx, routes, probe }
 }
 
-/** Every field of the `GET /api/event-loop/state` payload (shape contract, design §五). */
+/** Every field of the `GET /api/event-loop/state` payload (shape contract, design §五
+ *  + `dataMs` 无数据态键, eventloop-nodata-lamp-1129). */
 const STATE_SHAPE_KEYS = [
-  'at', 'windowSec', 'p50', 'p99', 'max', 'mean', 'elu', 'light',
+  'at', 'windowSec', 'p50', 'p99', 'max', 'mean', 'elu', 'light', 'dataMs',
   'consecutiveOver', 'consecutiveNormal', 'overWindows', 'history',
   'attribution', 'unattributed', 'events',
 ] as const

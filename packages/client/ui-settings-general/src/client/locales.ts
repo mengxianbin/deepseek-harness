@@ -104,6 +104,7 @@ export const zh = {
   'eventLoop.light.green': '正常',
   'eventLoop.light.yellow': '注意',
   'eventLoop.light.red': '异常',
+  'eventLoop.light.gray': '无数据',
   'eventLoop.pill.tooltip': '60s 窗滞后、非瞬时帧率',
   'eventLoop.pill.label': '服务器事件循环 p99 {value}（{light}）',
   'eventLoop.streak': '已连续 {n} 窗正常',
@@ -125,6 +126,7 @@ export const zh = {
   'eventLoop.event.spike': '尖峰 {max}ms',
   'eventLoop.event.red': '红态开始',
   'eventLoop.event.recover': '恢复 · 持续 {duration}',
+  'eventLoop.event.unavailable': '读不到数据',
 } satisfies Record<string, string>
 
 /** The settings namespace key union. */
@@ -234,6 +236,7 @@ export const en = {
   'eventLoop.light.green': 'Healthy',
   'eventLoop.light.yellow': 'Watch',
   'eventLoop.light.red': 'Stuck',
+  'eventLoop.light.gray': 'No data',
   'eventLoop.pill.tooltip': '60s-window lag - not an instantaneous frame rate',
   'eventLoop.pill.label': 'Server event loop p99 {value} ({light})',
   'eventLoop.streak': '{n} normal windows in a row',
@@ -255,6 +258,7 @@ export const en = {
   'eventLoop.event.spike': 'Spike {max}ms',
   'eventLoop.event.red': 'Red started',
   'eventLoop.event.recover': 'Recovered · lasted {duration}',
+  'eventLoop.event.unavailable': 'No data',
 } satisfies Record<SettingsKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -361,6 +365,7 @@ export const ja = {
   'eventLoop.light.green': '正常',
   'eventLoop.light.yellow': '注意',
   'eventLoop.light.red': '異常',
+  'eventLoop.light.gray': 'データなし',
   'eventLoop.pill.tooltip': '60秒窓の遅延 · 瞬間的なフレームレートではありません',
   'eventLoop.pill.label': 'サーバーイベントループ p99 {value}（{light}）',
   'eventLoop.streak': '連続 {n} 窓正常',
@@ -382,6 +387,7 @@ export const ja = {
   'eventLoop.event.spike': '尖峰 {max}ms',
   'eventLoop.event.red': '赤開始',
   'eventLoop.event.recover': '復帰 · 継続 {duration}',
+  'eventLoop.event.unavailable': 'データなし',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -488,6 +494,7 @@ export const es = {
   'eventLoop.light.green': 'Correcto',
   'eventLoop.light.yellow': 'Atención',
   'eventLoop.light.red': 'Atascado',
+  'eventLoop.light.gray': 'Sin datos',
   'eventLoop.pill.tooltip': 'Retraso de ventana de 60 s - no es una frecuencia de cuadros instantánea',
   'eventLoop.pill.label': 'Bucle de eventos del servidor p99 {value} ({light})',
   'eventLoop.streak': '{n} ventanas seguidas correctas',
@@ -509,6 +516,7 @@ export const es = {
   'eventLoop.event.spike': 'Pico {max}ms',
   'eventLoop.event.red': 'Rojo iniciado',
   'eventLoop.event.recover': 'Recuperado · duró {duration}',
+  'eventLoop.event.unavailable': 'Sin datos',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -615,6 +623,7 @@ export const fr = {
   'eventLoop.light.green': 'Sain',
   'eventLoop.light.yellow': 'Attention',
   'eventLoop.light.red': 'Bloqué',
+  'eventLoop.light.gray': 'Aucune donnée',
   'eventLoop.pill.tooltip': 'Décalage de fenêtre de 60 s - pas un nombre d’images instantané',
   'eventLoop.pill.label': 'Boucle d’événements du serveur p99 {value} ({light})',
   'eventLoop.streak': '{n} fenêtres normales d’affilée',
@@ -636,6 +645,7 @@ export const fr = {
   'eventLoop.event.spike': 'Pic {max} ms',
   'eventLoop.event.red': 'Rouge démarré',
   'eventLoop.event.recover': 'Récupéré · a duré {duration}',
+  'eventLoop.event.unavailable': 'Aucune donnée',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -742,6 +752,7 @@ export const de = {
   'eventLoop.light.green': 'Normal',
   'eventLoop.light.yellow': 'Beobachten',
   'eventLoop.light.red': 'Hängt',
+  'eventLoop.light.gray': 'Keine Daten',
   'eventLoop.pill.tooltip': '60-s-Fensterversatz - kein instantaner Bildratenwert',
   'eventLoop.pill.label': 'Server-Event-Loop p99 {value} ({light})',
   'eventLoop.streak': '{n} normale Fenster in Folge',
@@ -763,6 +774,7 @@ export const de = {
   'eventLoop.event.spike': 'Spike {max} ms',
   'eventLoop.event.red': 'Rot begonnen',
   'eventLoop.event.recover': 'Wiederhergestellt · dauerte {duration}',
+  'eventLoop.event.unavailable': 'Keine Daten',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -869,6 +881,7 @@ export const ru = {
   'eventLoop.light.green': 'Норма',
   'eventLoop.light.yellow': 'Внимание',
   'eventLoop.light.red': 'Зависание',
+  'eventLoop.light.gray': 'Нет данных',
   'eventLoop.pill.tooltip': 'Задержка окна 60 с - не мгновенная частота кадров',
   'eventLoop.pill.label': 'Цикл событий сервера p99 {value} ({light})',
   'eventLoop.streak': '{n} нормальных окон подряд',
@@ -890,6 +903,7 @@ export const ru = {
   'eventLoop.event.spike': 'Пик {max} мс',
   'eventLoop.event.red': 'Красное началось',
   'eventLoop.event.recover': 'Восстановлено · длилось {duration}',
+  'eventLoop.event.unavailable': 'Нет данных',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -996,6 +1010,7 @@ export const pt = {
   'eventLoop.light.green': 'Normal',
   'eventLoop.light.yellow': 'Atenção',
   'eventLoop.light.red': 'Travado',
+  'eventLoop.light.gray': 'Sem dados',
   'eventLoop.pill.tooltip': 'Atraso da janela de 60 s - não é uma taxa de quadros instantânea',
   'eventLoop.pill.label': 'Loop de eventos do servidor p99 {value} ({light})',
   'eventLoop.streak': '{n} janelas normais seguidas',
@@ -1017,4 +1032,5 @@ export const pt = {
   'eventLoop.event.spike': 'Pico {max} ms',
   'eventLoop.event.red': 'Vermelho iniciado',
   'eventLoop.event.recover': 'Recuperado · durou {duration}',
+  'eventLoop.event.unavailable': 'Sem dados',
 } satisfies Record<keyof typeof en, string>

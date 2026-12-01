@@ -21,13 +21,19 @@ export const HEALTH_POLL_MS = 10_000
 /** One sampled window as the probe history carries it. */
 export interface EventLoopWindowView {
   at: number
-  p50: number
-  p99: number
-  max: number
-  mean: number
+  p50: number | null
+  p99: number | null
+  max: number | null
+  mean: number | null
   elu: number
   over: boolean
-  light: 'green' | 'yellow' | 'red'
+  light: 'green' | 'yellow' | 'red' | 'gray'
+  /**
+   * The window's frame-delay reading for the lamp face; `null` = this window
+   * had no readable data (eventloop-nodata-lamp-1129). Optional because
+   * pre-gray sampler states predate the key — absence still means "has data".
+   */
+  dataMs?: number | null
 }
 
 /** Cumulative slice-overshoot attribution row. */
@@ -46,25 +52,29 @@ export interface UnattributedView {
   dumps: number
 }
 
-/** One timeline entry: spike / red / recovery. */
+/** One timeline entry: spike / red / recovery / no-data window. */
 export interface TimelineEventView {
   at: number
-  kind: 'spike' | 'red' | 'recover'
+  kind: 'spike' | 'red' | 'recover' | 'unavailable'
   max?: number
   slices?: readonly string[]
   redMs?: number
+  /** Probe count that read nothing in the unavailable window (edge-triggered entry). */
+  nodata?: number
 }
 
 /** The `GET /api/event-loop/state` payload the card renders (host EventLoopState, structural copy). */
 export interface EventLoopStateView {
   at: number
   windowSec: number
-  p50: number
-  p99: number
-  max: number
-  mean: number
+  p50: number | null
+  p99: number | null
+  max: number | null
+  mean: number | null
   elu: number
-  light: 'green' | 'yellow' | 'red'
+  light: 'green' | 'yellow' | 'red' | 'gray'
+  /** Current window's frame-delay reading; `null` = no data (gray face `--`). */
+  dataMs?: number | null
   consecutiveOver: number
   consecutiveNormal: number
   overWindows: number
@@ -97,9 +107,15 @@ function asView(payload: unknown, check: (value: Record<string, unknown>) => boo
 }
 
 function parseEventLoop(payload: unknown): EventLoopStateView | null {
-  return asView(payload, value =>
-    typeof value.p99 === 'number' && typeof value.max === 'number' && typeof value.elu === 'number'
-    && typeof value.light === 'string' && Array.isArray(value.history) && Array.isArray(value.attribution)) as EventLoopStateView | null
+  return asView(payload, (value) => {
+    if (typeof value.light !== 'string' || !Array.isArray(value.history) || !Array.isArray(value.attribution)) return false
+    if (value.light === 'gray') {
+      // 无数据态（eventloop-nodata-lamp-1129）：p99 与 dataMs 双 null 才认灰面；
+      // 缺 dataMs 键 = 旧格式 state，走下面的数值分支（向后兼容不误判）。
+      return value.dataMs === null && value.p99 === null && typeof value.elu === 'number'
+    }
+    return typeof value.p99 === 'number' && typeof value.max === 'number' && typeof value.elu === 'number'
+  }) as EventLoopStateView | null
 }
 
 function parseScheduler(payload: unknown): UnitSchedulerStateView | null {

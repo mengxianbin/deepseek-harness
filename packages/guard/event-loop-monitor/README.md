@@ -67,7 +67,7 @@ The handler reads the state file, parses it, takes the payload's own `windowSec`
 
 ### Response shape contract
 
-`EventLoopState` (exported types) documents the payload byte-for-byte what the external sampler writes: `at`, `windowSec`, `p50`, `p99`, `max`, `mean`, `elu`, `light`, `consecutiveOver`, `consecutiveNormal`, `overWindows`, `history`, `attribution`, `unattributed`, `events`. The client's `parseEventLoop` guards the load-bearing keys and drops anything malformed to `null`; an empty `attribution` array renders the health card's table with only its gray unattributed row, and `elu` carries the external CPU% proxy (labeled「进程外代理」in all eight locales, ruling 2026-11-24).
+`EventLoopState` (exported types) documents the payload byte-for-byte what the external sampler writes: `at`, `windowSec`, `p50`, `p99`, `max`, `mean`, `elu`, `light`, `dataMs`, `consecutiveOver`, `consecutiveNormal`, `overWindows`, `history`, `attribution`, `unattributed`, `events`. The no-data face (`eventloop-nodata-lamp-1129`) carries `dataMs: null` + `light: 'gray'` with null `p50`/`p99`/`max`/`mean` for that window — 读不到数 is its own state, never folded into a fake delay. The client's `parseEventLoop` guards the load-bearing keys and drops anything malformed to `null`; an empty `attribution` array renders the health card's table with only its gray unattributed row, and `elu` carries the external CPU% proxy (labeled「进程外代理」in all eight locales, ruling 2026-11-24).
 
 ### Source map
 
