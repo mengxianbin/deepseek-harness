@@ -23,8 +23,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** Dictionary stub: the seat's keys resolve, parameters stay literal (copy shape is asserted elsewhere). */
-const t: EventLoopFramePillProps['t'] = key => (en as Record<string, string>)[key] ?? key
+/** Dictionary stub: the seat's keys resolve, params interpolate (copy shape is asserted elsewhere). */
+const t: EventLoopFramePillProps['t'] = (key, params) => {
+  const template = (en as Record<string, string>)[key] ?? key
+  return Object.entries(params ?? {}).reduce(
+    (message, [name, value]) => message.replaceAll(`{${name}}`, String(value)),
+    template,
+  )
+}
 
 const VALID_LOOP = {
   at: 1_795_400_000_000,
@@ -92,6 +98,39 @@ describe('EventLoopFramePill fail-soft', () => {
     // The lamp dot carries the probe's green class (CSS-module hashed name).
     expect(pill.querySelector('[aria-hidden="true"]')?.className).toMatch(/dot_green|dot_/)
     // 真数据到达即替换：the in-flight placeholder is gone once the value lands.
+    expect(container.querySelector('[data-event-loop-pill-loading]')).toBeNull()
+  })
+
+  it('renders the gray no-data face (`--`) when the probe reports dataMs null', async () => {
+    // 无数据态（eventloop-nodata-lamp-1129）：dataMs=null + light=gray → 灯面
+    // `--` + 灰点，⛔ 不折毫秒数（读不到数 ≠ 0ms、 ≠ 慢/坏）。
+    vi.stubGlobal('fetch', vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse({
+          ...VALID_LOOP,
+          p50: null, p99: null, max: null, mean: null,
+          light: 'gray', dataMs: null,
+          history: [{ at: 1, p50: null, p99: null, max: null, mean: null, elu: 0.1, over: false, light: 'gray', dataMs: null }],
+          events: [{ at: 2, kind: 'unavailable', nodata: 300 }],
+        })
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    )))
+
+    const { container } = render(<EventLoopFramePill t={t} />)
+    const pill = await waitFor(() => {
+      const node = container.querySelector('[data-event-loop-pill]')
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    expect(pill.getAttribute('data-event-loop-pill')).toBe('--')
+    expect(pill.getAttribute('data-light')).toBe('gray')
+    expect(pill.textContent).toContain('--')
+    // 零假读数：灰面不出现任何毫秒数。
+    expect(pill.textContent).not.toMatch(/\d+ms|\d+\.\d+s/)
+    // aria label carries the gray wording (en dictionary).
+    expect(pill.getAttribute('aria-label')).toContain('No data')
+    // 灰点 class 在场（CSS-module 哈希名）。
+    expect(pill.querySelector('[aria-hidden="true"]')?.className).toMatch(/dot_gray|dot_/)
     expect(container.querySelector('[data-event-loop-pill-loading]')).toBeNull()
   })
 

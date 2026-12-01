@@ -103,8 +103,10 @@ export const Config: z<Config> = z.object({
   maxBadMs: z.number().default(DEFAULT_MAX_BAD_MS),
 })
 
-/** The three-state light the external sampler folds (design §二 table; carried verbatim in the state file). */
-export type EventLoopLight = 'green' | 'yellow' | 'red'
+/** The light the external sampler folds: green/yellow/red grade (design §二 table)
+ *  plus the `gray` no-data face (eventloop-nodata-lamp-1129 — 读不到数 ≠ 慢/坏;
+ *  carried verbatim in the state file). */
+export type EventLoopLight = 'green' | 'yellow' | 'red' | 'gray'
 
 /**
  * The design slice points (design §一第二层 table: list / migration /
@@ -117,24 +119,27 @@ export type SliceName = 'list' | 'migration' | 'zstd' | 'sweep'
 /** Slice points in order, for consumers reading the attribution contract. */
 export const SLICE_NAMES: readonly SliceName[] = ['list', 'migration', 'zstd', 'sweep']
 
-/** One completed window as the state file's history carries it (shape unchanged). */
+/** One completed window as the state file's history carries it (gray no-data
+ *  windows carry null delays + `dataMs: null`, eventloop-nodata-lamp-1129). */
 export interface EventLoopWindow {
   /** Wall clock of the window read (ms since epoch). */
   at: number
-  /** p50 delay (ms). */
-  p50: number
-  /** p99 delay (ms). */
-  p99: number
-  /** Max delay (ms). */
-  max: number
-  /** Mean delay (ms). */
-  mean: number
+  /** p50 delay (ms); null when the window read no data. */
+  p50: number | null
+  /** p99 delay (ms); null when the window read no data. */
+  p99: number | null
+  /** Max delay (ms); null when the window read no data. */
+  max: number | null
+  /** Mean delay (ms); null when the window read no data. */
+  mean: number | null
   /** ELU delta over the window (0..1); externally this is the CPU% proxy (ruling 2026-11-24). */
   elu: number
-  /** Whether this window crossed the p99 warn threshold. */
+  /** Whether this window crossed the p99 warn threshold (false without data). */
   over: boolean
-  /** The light after folding this window. */
+  /** The light after folding this window (`gray` = no data). */
   light: EventLoopLight
+  /** The window's frame-delay reading for the lamp face; null = no readable data. */
+  dataMs: number | null
 }
 
 /** Cumulative slice attribution row (shape unchanged; the external sampler may carry an empty list). */
@@ -161,18 +166,21 @@ export interface UnattributedSpike {
   dumps: number
 }
 
-/** One timeline entry (design §四 block 5: 尖峰 / 红态 / 恢复; shape unchanged). */
+/** One timeline entry (design §四 block 5: 尖峰 / 红态 / 恢复, plus the
+ *  `unavailable` no-data entry added by eventloop-nodata-lamp-1129). */
 export interface EventLoopTimelineEvent {
   /** Wall clock (ms since epoch). */
   at: number
   /** What happened. */
-  kind: 'spike' | 'red' | 'recover'
+  kind: 'spike' | 'red' | 'recover' | 'unavailable'
   /** Spike: the window max that tripped (ms). */
   max?: number
   /** Spike: slice points that overshot in the same window; empty = unattributed. */
   slices?: readonly SliceName[]
   /** Recovery: how long the red stretch lasted (ms). */
   redMs?: number
+  /** Unavailable: probes that read nothing in that window (edge-triggered entry). */
+  nodata?: number
 }
 
 /**
@@ -185,18 +193,20 @@ export interface EventLoopState {
   at: number
   /** Configured window (seconds). */
   windowSec: number
-  /** p50 of the last completed window (ms); 0 before the first window. */
-  p50: number
-  /** p99 of the last completed window (ms); 0 before the first window. */
-  p99: number
-  /** Max of the last completed window (ms); 0 before the first window. */
-  max: number
-  /** Mean of the last completed window (ms); 0 before the first window. */
-  mean: number
+  /** p50 of the last completed window (ms); null before the first window / when it read no data. */
+  p50: number | null
+  /** p99 of the last completed window (ms); null before the first window / when it read no data. */
+  p99: number | null
+  /** Max of the last completed window (ms); null before the first window / when it read no data. */
+  max: number | null
+  /** Mean of the last completed window (ms); null before the first window / when it read no data. */
+  mean: number | null
   /** ELU delta of the last completed window (0..1); externally the CPU% proxy. */
   elu: number
-  /** Current light. */
+  /** Current light (`gray` = the no-data face, eventloop-nodata-lamp-1129). */
   light: EventLoopLight
+  /** Last window's frame-delay reading for the lamp face; null = no readable data (shows `--`). */
+  dataMs: number | null
   /** Consecutive over-windows right now. */
   consecutiveOver: number
   /** Consecutive normal windows right now (the「已连续 N 窗正常」gauge). */

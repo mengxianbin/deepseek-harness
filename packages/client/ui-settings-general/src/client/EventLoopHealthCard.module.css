@@ -104,6 +104,12 @@
   background: var(--dsw-alias-state-error-primary);
 }
 
+/* No-data face (eventloop-nodata-lamp-1129): the probe read nothing this
+   window — neutral gray, not a green/yellow/red claim. */
+.dot_gray {
+  background: var(--dsw-alias-label-tertiary);
+}
+
 .gaugeLabel {
   font-weight: 600;
 }

@@ -173,3 +173,31 @@ it('treats a malformed body as absent instead of rendering broken numbers', asyn
   expect(screen.getByText('排队 2 · 占用 1/3 · 等位 p95 40ms')).toBeTruthy()
   expect(screen.queryByText('超阈窗')).toBeNull()
 })
+
+it('renders the gray no-data face when the loop half reports dataMs null', async () => {
+  // 无数据态（eventloop-nodata-lamp-1129）：灰 gauge、指标显 —（不折 0 假读数）、
+  // streak 停表不报「连续 N 窗」、timeline 走 unavailable 分支、全灰历史不画假线。
+  const GRAY_LOOP = {
+    ...LOOP,
+    p50: null, p99: null, max: null, mean: null,
+    light: 'gray', dataMs: null,
+    history: [
+      { at: 1, p50: null, p99: null, max: null, mean: null, elu: 0.1, over: false, light: 'gray', dataMs: null },
+      { at: 2, p50: null, p99: null, max: null, mean: null, elu: 0.1, over: false, light: 'gray', dataMs: null },
+    ],
+    events: [{ at: 1_700_000_050_000, kind: 'unavailable', nodata: 300 }],
+  }
+  stubFetch(path => path === '/api/event-loop/state' ? GRAY_LOOP : SCHEDULER)
+  renderCard()
+
+  expect(await screen.findByText('系统健康')).toBeTruthy()
+  // Gauge = 无数据灰面；streak 抑制（计数已停表，「连续 N 窗」是过期话）。
+  expect(await screen.findByText('无数据')).toBeTruthy()
+  expect(screen.queryByText(/已连续/)).toBeNull()
+  // 指标 null → —（p50/p99/max 三处起，另有 list 行 worst=0 的 —）。
+  expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
+  // Timeline unavailable 分支出词。
+  expect(screen.getByText('读不到数据')).toBeTruthy()
+  // 全灰历史：sparkline 无线可画 → 不渲染（⛔ 不画 0 假线）。
+  expect(screen.queryByRole('img', { name: 'event loop delay' })).toBeNull()
+})
