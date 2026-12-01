@@ -22,6 +22,7 @@
  * never fatal (the gate must keep queueing).
  */
 import { readFile } from 'node:fs/promises'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** One stage of a declared chain. */
@@ -185,10 +186,40 @@ export function defaultStageTablePath(): string {
 }
 
 /**
+ * Whether the default sidecar table may speak for the current working
+ * directory (stage-table-scope-1201).
+ *
+ * The table is knowledge of the tree that owns it: every stage `cmd` is a
+ * repo-relative harness command (`tsx scripts/build.ts …`) that only exists —
+ * and only resolves — inside that tree. The gate itself, however, is invoked
+ * cross-repo: the linked leg dispatches `pnpm build` **inside the linked
+ * tree** (dsh-web), where `tsx` is not on PATH and `scripts/build.ts` does not
+ * exist, so applying the harness table there replaced a runnable build with
+ * `'tsx' is not recognized` (34 consecutive linked-build failures,
+ * 2026-11-30 → 2026-12-01). Scope rule: the default table applies only when
+ * `cwd` is the owning root or below it; any other cwd runs the original
+ * command undeclared (fail-open — never a refusal, never a stage expansion).
+ * An explicit `DSH_HEAVY_IO_STAGES_FILE` override is operator intent and
+ * bypasses this scope check entirely.
+ * @param tablePath - Resolved table path (default location checked here).
+ * @param cwd - Directory the gated command will run in.
+ * @returns true when the table may declare stages for this cwd.
+ */
+function defaultTableOwnsCwd(tablePath: string, cwd: string): boolean {
+  const root = resolve(dirname(dirname(tablePath)))
+  const here = resolve(cwd)
+  if (here === root) return true
+  const rel = relative(root, here)
+  return rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)
+}
+
+/**
  * Resolve the stage declaration for one gated command (flag first, then table).
  * @param command - The command string the gate is about to queue.
  * @param env - Environment supplying the table override.
  * @param stagePlanFile - Explicit `--stage-plan` file, when given.
+ * @param cwd - Directory the gated command runs in; defaults to the gate's
+ *   own cwd (the linked leg passes the patient tree's cwd explicitly).
  * @returns the plan; `{stages: [], declared: false}` when nothing matches.
  * @throws If the explicit flag plan is malformed (loud: an explicit
  *   declaration that cannot be read must not silently run unstaged).
@@ -197,6 +228,7 @@ export async function resolveStagePlan(
   command: string,
   env: NodeJS.ProcessEnv,
   stagePlanFile?: string,
+  cwd: string = process.cwd(),
 ): Promise<StagePlan> {
   if (stagePlanFile !== undefined) {
     const raw: unknown = JSON.parse(await readFile(stagePlanFile, 'utf8'))
@@ -206,8 +238,27 @@ export async function resolveStagePlan(
     const stages = parseStages((raw as Record<string, unknown>).stages, `--stage-plan ${stagePlanFile}`)
     return { stages, declared: true, source: 'flag' }
   }
-  const tablePath = env.DSH_HEAVY_IO_STAGES_FILE ?? defaultStageTablePath()
-  for (const entry of await loadStageTable(tablePath)) {
+  const override = env.DSH_HEAVY_IO_STAGES_FILE
+  if (override === undefined) {
+    const tablePath = defaultStageTablePath()
+    if (!defaultTableOwnsCwd(tablePath, cwd)) {
+      // Foreign tree (linked build, dsh-web heavy:build): the harness stage
+      // table is not this tree's knowledge — run the command as given.
+      return { stages: [], declared: false, source: 'none' }
+    }
+    return matchTableEntries(command, await loadStageTable(tablePath))
+  }
+  return matchTableEntries(command, await loadStageTable(override))
+}
+
+/**
+ * First matching entry of an already-loaded table, or the undeclared plan.
+ * @param command - The gated command string.
+ * @param entries - Parsed (or fail-soft empty) table entries.
+ * @returns the matched declaration, or `{stages: [], declared: false, source: 'none'}`.
+ */
+function matchTableEntries(command: string, entries: readonly StageTableEntry[]): StagePlan {
+  for (const entry of entries) {
     if (!entry.pattern.test(command)) continue
     if (entry.exclude !== undefined && entry.exclude.test(command)) continue
     return {
