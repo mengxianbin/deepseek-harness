@@ -33,6 +33,14 @@ function readInclude(configName: string): string[] {
   return [...new Set(include as string[])]
 }
 
+/** 解析态文件清单：extends / exclude 全部生效后的真实 program 面（Windows 反斜杠归一）。 */
+function readResolvedFiles(configName: string): string[] {
+  const loaded = ts.readConfigFile(resolve(root, configName), ts.sys.readFile)
+  expect(loaded.error, `${configName} parse error`).toBeUndefined()
+  const parsed = ts.parseJsonConfigFileContent(loaded.config as object, ts.sys, root, undefined, resolve(root, configName))
+  return parsed.fileNames.map(file => file.replace(/\\/g, '/'))
+}
+
 /** 配置文件 → 族标识（文件名即分区声明）。 */
 const FAMILY_BY_CONFIG: Record<string, HostSliceFamily> = {
   'tsconfig.split.web-e2e.json': 'web-e2e',
@@ -80,6 +88,18 @@ describe('typecheck split partition (drift guard, 吸收语义)', () => {
     for (const config of HOST_SLICE_CONFIGS) {
       expect(readInclude(config), config).toContain(VEHICLE)
     }
+  })
+
+  it('extends-resolved program keeps vehicle in every slice and out of host (exclude 不得泄进片)', () => {
+    // 解析态断言（2026-12-01 红回归补洞）：只查原始 include 看不见 extends 继承的
+    // exclude——host 侧为解全量 TS6307 排除车引后，若片不显式重声明 exclude，车引会
+    // 被继承排除泄出片清单、增强面全丢（push#2 4/7 红实证）。本断言钉住两侧：
+    // 片解析面必须含车引、host 解析面必须不含。
+    const vehicle = resolve(root, VEHICLE).replace(/\\/g, '/')
+    for (const config of HOST_SLICE_CONFIGS) {
+      expect(readResolvedFiles(config), `${config} 解析态缺车引（extends 泄漏 host exclude？)`).toContain(vehicle)
+    }
+    expect(readResolvedFiles('tsconfig.host.json'), 'host 解析面应排除车引').not.toContain(vehicle)
   })
 
   // 跨片零重叠断言已按吸收语义移除：吸收循环会把跨族被 import 的文件并进多片、

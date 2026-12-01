@@ -304,6 +304,23 @@
     "packages/mcp/mcp-client/tests/http-fixture.ts",
     "scripts/snapshot-workspace-parent.ts"
   ],
+  // extends 继承 host 的 exclude——此处显式重声明（= host 单减车引行）：防车引被
+  // host 侧排除泄进片解析清单（2026-12-01 红回归实证），spec 解析态断言钉住。
+  "exclude": [
+    "apps/desktop/tests/keyboard.spec.ts",
+    "packages/client/*/src/**",
+    "benchmarks/**/*.client.ts",
+    "benchmarks/**/*.client.tsx",
+    "packages/*/*/tests/**/*.client.ts",
+    "packages/*/*/tests/**/*.client.tsx",
+    "packages/*/*/tests/**/*.client.spec.ts",
+    "packages/*/*/tests/**/*.client.spec.tsx",
+    "packages/client/tsdown.client.ts",
+    "scripts/*.client.spec.ts",
+    "scripts/client-bundle-css.spec.ts",
+    "packages/typert/generator/tests/fixtures/**",
+    "scripts/client-bundle-purity.spec.ts"
+  ],
   "references": [
     {
       "path": "./packages/interaction/action-cards"
