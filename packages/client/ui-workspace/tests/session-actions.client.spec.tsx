@@ -9,7 +9,7 @@ import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
  * chain lives in rename-assembly.client.spec.
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -30,6 +30,7 @@ import type {
 import {
   ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
+import { clearManagedCache } from '../src/client/session-actions/managed.ts'
 import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
@@ -180,24 +181,40 @@ describe('archive action', () => {
   })
 })
 
-// archive-managed-rowbtn-1129: the managed档 toggle seated order 90 (left of
-// the archive button's 100). Its faces mirror the settings archive card's
-// button word for word — effective档 label + （默认） suffix, one click flips
-// the override both ways, and an answer the service cannot produce stays
-// greyed on 托管档不可读 instead of presenting a default as a fact.
-describe('archive managed档 toggle', () => {
-  /** The toggle's only injected share: the archived membership that hides it. */
+// archive-managed-rowbtn-1129 (Plan B, icon + dropdown): the managed档 control
+// seated order 90 (left of the archive button's 100) is a 24px icon — no text
+// on the resting row — whose click opens the 归档托管 menu. The functional
+// prefix (complaint #2) lives in the menu title and the hover tooltip; the
+// write legs are both overrides and `mode:'default'` back to the session-type
+// default; the fail-closed faces open no menu at all.
+describe('archive managed档 menu', () => {
+  /** The control's only injected share: the archived membership that hides it. */
   const managedShare = (archived: readonly string[] = []) => ({ useArchived: hook(idSet(...archived)) })
 
-  /** One row's answer, echoing the addressed id the way the route does. */
-  const answer = (mode: 'managed' | 'non-managed', source: 'default' | 'override'): Response => ({
+  /**
+   * One row's answer, echoing the addressed id the way the route does. The
+   * default sessionType keeps the pair contract-coherent the way the host's
+   * `defaultManagedMode` would: a `default` source only ever reports the mode
+   * that type defaults to, so no fixture invents an impossible row.
+   */
+  const answer = (
+    mode: 'managed' | 'non-managed',
+    source: 'default' | 'override',
+    sessionType: 'human' | 'bot-boss' | 'bot-worker' = source === 'default'
+      ? (mode === 'managed' ? 'bot-worker' : 'human')
+      : 'bot-worker',
+  ): Response => ({
     ok: true,
-    json: async () => ({ ok: true, results: [{ id: ROW.sessionId, mode, source, sessionType: 'bot-worker' }] }),
+    json: async () => ({ ok: true, results: [{ id: ROW.sessionId, mode, source, sessionType }] }),
   } as unknown as Response)
 
   const fetchMock = vi.fn<typeof fetch>()
-  beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
-  afterEach(() => { vi.unstubAllGlobals() })
+  // The per-Session memory (l1) persists across renders inside a case — and
+  // across cases without this: every fixture answers the same Session 'one',
+  // so a remembered answer would seed the next case's face and hide the
+  // pending/unreadable paths it exists to prove.
+  beforeEach(() => { fetchMock.mockReset(); clearManagedCache(); vi.stubGlobal('fetch', fetchMock) })
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
   /** The body one POST carried, parsed. */
   const postedBody = (call: number): unknown => {
@@ -206,55 +223,176 @@ describe('archive managed档 toggle', () => {
     return JSON.parse(raw) as unknown
   }
 
-  it('shows the loading face until the answer lands and never flips from it', () => {
+  it('shows the loading face until the answer lands and opens no menu from it', () => {
     fetchMock.mockReturnValue(new Promise(() => {}) as unknown as ReturnType<typeof fetch>)
     render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = screen.getByRole('button', { name: '托管档…' })
+    const button = screen.getByRole('button', { name: '归档托管读取中…' })
     expect(button.getAttribute('data-unavailable')).toBe('true')
     fireEvent.click(button)
+    // Fail-closed: a pending face writes nothing and offers no menu — the
+    // read, and only the read, has been sent.
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('labels the effective档, keeps （默认） only while the type default is in force, and flips both ways', async () => {
+  it('opens the 归档托管 menu with the current档 first, its checkmark, and the type-default footer', async () => {
     fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
     render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
     expect(fetchMock).toHaveBeenCalledWith('/api/dsh-session-archive/managed', expect.objectContaining({ method: 'POST' }))
-    const button = await screen.findByRole('button', { name: '非托管（默认）' })
+    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
     expect(button.getAttribute('data-unavailable')).toBeNull()
+    expect(button.getAttribute('aria-haspopup')).toBe('menu')
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    // Acceptance: the resting row carries no text — the glyph is all there is.
+    expect(button.textContent).toBe('')
 
-    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
     fireEvent.click(button)
-    await screen.findByRole('button', { name: '托管' })
-    expect(postedBody(1)).toEqual({ ids: ['one'], mode: 'managed' })
-
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'override'))
-    fireEvent.click(screen.getByRole('button', { name: '托管' }))
-    await screen.findByRole('button', { name: '非托管' })
-    expect(postedBody(2)).toEqual({ ids: ['one'], mode: 'non-managed' })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-  })
-
-  it('fails closed on an unreadable档: grey 托管档不可读, never a guessed default', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '托管档不可读' })
-    expect(button.getAttribute('data-unavailable')).toBe('true')
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(button)
-    // An unreadable face writes nothing: one read, no flip attempt.
+    const menu = await screen.findByRole('menu')
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    // The functional prefix (complaint #2) sits in the menu title…
+    expect(within(menu).getByText('归档托管')).toBeTruthy()
+    // …and the current档 leads the list, the reset leg last.
+    expect(
+      Array.from(menu.querySelectorAll('[role="menuitem"]')).map(row => row.textContent),
+    ).toEqual(['非托管（默认）', '托管', '恢复会话类型默认'])
+    // The checkmark is the trailing glyph beside the effective档's icon:
+    // the selected row carries mode icon + check (2 svgs), the other its
+    // icon alone (1).
+    expect(within(menu).getByRole('menuitem', { name: '非托管（默认）' }).querySelectorAll('svg').length).toBe(2)
+    expect(within(menu).getByRole('menuitem', { name: '托管' }).querySelectorAll('svg').length).toBe(1)
+    // The footer names what a reset returns to and what each档 means.
+    expect(within(menu).getByText('会话类型默认：非托管（human）')).toBeTruthy()
+    expect(within(menu).getByText('托管 = 终态自动归档；非托管 = 等人工归档')).toBeTruthy()
+    // Opening a freshly answered menu reads nothing (an aging face would
+    // revalidate — the l1 freshness window is far outside a test's runtime).
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the last true label when a flip is refused and raises the failure on the hint', async () => {
+  it('carries the 归档托管 prefix on the hover tooltip', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    vi.useFakeTimers()
+    fireEvent.pointerEnter(button)
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(screen.getByRole('tooltip').textContent).toBe('归档托管：非托管（默认） · 点击开菜单')
+  })
+
+  it('writes the picked override, and the reset leg writes mode:default', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    fireEvent.click(button)
+    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '托管' }))
+    await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
+    expect(postedBody(1)).toEqual({ ids: ['one'], mode: 'managed' })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    // The reset leg: the only sender of mode:'default' in the app.
+    fireEvent.click(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }))
+    fetchMock.mockResolvedValueOnce(answer('managed', 'default'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '恢复会话类型默认' }))
+    await screen.findByRole('button', { name: '归档托管：托管（默认） · 点击开菜单' })
+    expect(postedBody(2)).toEqual({ ids: ['one'], mode: 'default' })
+    expect(fetchMock).toHaveBeenCalledTimes(3) // the read, then the two writes
+  })
+
+  it('fails closed on an unreadable档: grey 归档托管不可读, no menu, never a guessed default', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管不可读' })
+    expect(button.getAttribute('data-unavailable')).toBe('true')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button)
+    // An unreadable face writes nothing and opens nothing: one read, no menu.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  // archive-managed-rowbtn-iconmenu-1130 (the l1-read-resilience ruling): the
+  // face remembers, retries, and only ever spends the unreadable face on a
+  // service failure with nothing ever remembered.
+  it('self-heals: a never-read failure retries on the backoff and flips to the answer', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('service down'))
     fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
     render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '托管' })
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) } as unknown as Response)
+    // First attempt fails and nothing is remembered: the unreadable face —
+    // for exactly as long as the service stays down.
+    expect(await screen.findByRole('button', { name: '归档托管不可读' })).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // The 2 s backoff asks again on its own: the answer heals the face with
+    // no F5, and the loop stops with the service back (two reads total).
+    const healed = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' }, { timeout: 4_000 })
+    expect(healed.getAttribute('data-unavailable')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the known档 when an aging face revalidates into a refusal', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // The face is now older than the freshness window — Date is its age
+    // clock, so a spy ages it without touching the timers at all.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    try {
+      // …so opening asks the service again — and the service refuses.
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+      fireEvent.click(button)
+      await act(async () => { await Promise.resolve() })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // The menu still opens — on the known face the refusal left untouched:
+      // no flip to unreadable, no lost value, no guessed default.
+      expect(screen.getByRole('menu')).toBeTruthy()
+      expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' }))
+      expect(screen.queryByRole('menu')).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('seeds a fresh mount from the last known answer instead of a loading or unreadable face', async () => {
+    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
+    const first = render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
+    first.unmount()
+
+    // The service is down on the way back: the row paints what it knows —
+    // synchronously, no loading arc — and still asks behind it.
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
+    // The revalidation attempt did fly — memory is a fallback, not a lock…
+    await waitFor(() => { expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2) })
+    // …and the failure never erased the known face.
+    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
+  })
+
+  it('keeps the last true name when a write is refused and raises the failure on the tooltip', async () => {
+    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
+    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
+    const button = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
     fireEvent.click(button)
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) } as unknown as Response)
+    fireEvent.click(await screen.findByRole('menuitem', { name: '非托管' }))
     await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(2) })
-    // The label stays the truth (the override did not move) and the button
-    // remains clickable, so the operator can retry.
-    await waitFor(() => { expect(screen.getByRole('button', { name: '托管' }).getAttribute('data-unavailable')).toBeNull() })
+    // The name keeps the truth (the override did not move) and the button
+    // stays available, so the operator can retry.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }).getAttribute('data-unavailable')).toBeNull()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    // The refusal itself rides the hover tooltip — never the name.
+    vi.useFakeTimers()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }))
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(screen.getByRole('tooltip').textContent).toBe('归档托管切换失败，请重试')
   })
 
   it('offers nothing on an archived row, and reads nothing without archive access', () => {
@@ -271,8 +409,8 @@ describe('archive managed档 toggle', () => {
 
   // The placement pair: apply.client.spec pins the registration order
   // (archive-managed 90 before archive 100), and the strip renders its list
-  // in that order — so the toggle is the archive button's left neighbour.
-  it('seats the toggle left of the archive button', async () => {
+  // in that order — so the control is the archive button's left neighbour.
+  it('seats the control left of the archive button', async () => {
     fetchMock.mockResolvedValue(answer('managed', 'override'))
     const view = render(
       <>
@@ -285,9 +423,9 @@ describe('archive managed档 toggle', () => {
         />
       </>,
     )
-    const toggle = await screen.findByRole('button', { name: '托管' })
+    const control = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
     const archive = screen.getByRole('button', { name: '归档会话' })
-    expect(Boolean(toggle.compareDocumentPosition(archive) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(control.compareDocumentPosition(archive) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
     view.unmount()
   })
 })

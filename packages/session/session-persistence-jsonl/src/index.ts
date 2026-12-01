@@ -14,7 +14,7 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readdir, realpath, link, rename, rm, stat, truncate } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -204,6 +204,16 @@ interface ResolvedJsonlGeneration {
   readonly sourcePath: string
   readonly sourceVersion: number
   readonly currentPath: string
+}
+
+/** One Session directory's contribution to the root encoding scan. */
+interface RootEncodingScan {
+  /** Whether the directory holds at least one configured-encoding generation. */
+  readonly owned: boolean
+  /** Every opposite-encoding generation found in the directory, in listing order. */
+  readonly strays: readonly string[]
+  /** The highest-version opposite-encoding generation of the directory, if any. */
+  readonly highestOpposite: string | undefined
 }
 
 /** One listed generation header and the file revision it was read from. */
@@ -1907,17 +1917,118 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name))
   }
 
-  /** Reject a root that already belongs to the other physical encoding. */
+  /**
+   * Run the process-cached root encoding scan before the first operation that
+   * touches the root.
+   * @returns the shared scan promise, including a cached refusal.
+   */
   private ensureRootEncoding(): Promise<void> {
     this.rootEncodingCheck ??= this.checkRootEncoding()
     return this.rootEncodingCheck
   }
 
+  /**
+   * Startup discovery fails open for residue while targeted lookup stays
+   * fail-closed. When the root already holds a generation of the configured
+   * encoding, every opposite-encoding generation is a stray: it moves into
+   * the Session directory's `quarantine/` subdirectory and is reported with
+   * its path, timestamp, and restore hint, so one stray artifact can no
+   * longer refuse the whole root (2026-11-29: one 196-byte plaintext file hid
+   * every session). A root with no configured-encoding generation anywhere is
+   * still refused as a configuration mismatch rather than residue, and a
+   * stray that cannot be quarantined (permissions, locks) falls back to that
+   * same whole-root refusal with a loud error — never a silent skip.
+   * @returns resolves when no opposite-encoding generation remains outside quarantine.
+   * @throws the encoding-mismatch refusal for an unowned root or a failed quarantine.
+   */
   private async checkRootEncoding(): Promise<void> {
-    await this.mapSessionDirectories(async (dir) => {
-      const incompatible = await this.findOppositeGenerationInDirectory(dir)
-      if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
-    })
+    const scans = await this.mapSessionDirectories(dir => this.scanEncodingInDirectory(dir))
+    const strays = scans.flatMap(scan => scan.strays)
+    if (strays.length === 0) return
+    if (!scans.some(scan => scan.owned)) {
+      // No configured-encoding generation anywhere: a configuration mismatch,
+      // not residue. Name the highest stray of the first directory holding
+      // one, exactly as the pre-quarantine refusal did.
+      let refusal: string | undefined
+      for (const scan of scans) {
+        if (scan.highestOpposite !== undefined && refusal === undefined) refusal = scan.highestOpposite
+      }
+      throw this.encodingMismatch(refusal as string)
+    }
+    const failures: string[] = []
+    for (const path of strays) {
+      try {
+        const target = await this.quarantineStray(path)
+        this.ctx.logger.warn(
+          `session-persistence: quarantined stray ${logSuffix(this.oppositeCompression())} generation `
+          + `"${path}" to "${target}" at ${new Date().toISOString()}; this root belongs to compression `
+          + `${JSON.stringify(this.compression)}, so the root activated normally — restore the file by `
+          + 'hand if it was not a stray',
+        )
+      } catch (error: unknown) {
+        failures.push(path)
+        this.ctx.logger.error(
+          `session-persistence: failed to quarantine stray generation "${path}" at ${new Date().toISOString()}: `
+          + `${String(error)}; refusing the root until the stray is fixed`,
+        )
+      }
+    }
+    if (failures.length > 0) throw this.encodingMismatch(failures[0] as string)
+  }
+
+  /**
+   * Classify one Session directory for the root encoding scan.
+   * @param dir - one Session directory under the configured root.
+   * @returns its configured-encoding presence, its strays in listing order, and its highest stray.
+   */
+  private async scanEncodingInDirectory(dir: string): Promise<RootEncodingScan> {
+    const entries = await this.listDirectoryEntries(dir)
+    if (entries === undefined) return { owned: false, strays: [], highestOpposite: undefined }
+    const strays: Array<{ readonly path: string; readonly version: number }> = []
+    let owned = false
+    for (const entry of entries) {
+      if (parseGenerationLogFilename(entry.name, this.compression) !== undefined) {
+        owned = true
+        continue
+      }
+      const version = parseGenerationLogFilename(entry.name, this.oppositeCompression())
+      if (version !== undefined) strays.push({ path: join(dir, entry.name), version })
+    }
+    const highest = [...strays].sort((left, right) => right.version - left.version)[0]
+    return {
+      owned,
+      strays: strays.map(stray => stray.path),
+      highestOpposite: highest?.path,
+    }
+  }
+
+  /**
+   * Move one stray opposite-encoding generation into the Session directory's
+   * `quarantine/` subdirectory; nothing is ever deleted.
+   * @param path - the stray generation's absolute path.
+   * @returns the destination path inside `quarantine/`, uniquely suffixed when taken.
+   * @throws whatever the directory creation or the rename reports.
+   */
+  private async quarantineStray(path: string): Promise<string> {
+    const quarantineDir = join(dirname(path), 'quarantine')
+    await mkdir(quarantineDir, { recursive: true })
+    const name = basename(path)
+    let target = join(quarantineDir, name)
+    for (let attempt = 1; await this.pathExists(target); attempt += 1) {
+      target = join(quarantineDir, `${name}.${attempt}`)
+    }
+    await rename(path, target)
+    return target
+  }
+
+  /** Whether a path already occupies its quarantine target; the rename is the authoritative gate. */
+  private async pathExists(path: string): Promise<boolean> {
+    try {
+      await stat(path)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private async rejectLegacyFlatArtifact(
@@ -1942,20 +2053,24 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   /** Return the highest canonical generation encoded with the other configured suffix. */
   private async findOppositeGenerationInDirectory(dir: string): Promise<string | undefined> {
-    let entries: Dirent[]
+    // Same single-pass classification as the startup scan: the targeted
+    // lookup keeps its fail-closed refusal, only the listing is shared.
+    return (await this.scanEncodingInDirectory(dir)).highestOpposite
+  }
+
+  /**
+   * Read one directory's entries, treating an absent directory as empty.
+   * @param dir - the directory to list.
+   * @returns its entries, or `undefined` when the directory does not exist.
+   * @throws every non-ENOENT listing failure, unchanged.
+   */
+  private async listDirectoryEntries(dir: string): Promise<Dirent[] | undefined> {
     try {
-      entries = await readdir(dir, { withFileTypes: true })
+      return await readdir(dir, { withFileTypes: true })
     } catch (error: unknown) {
       if (isENOENT(error)) return undefined
       throw error
     }
-    const generations: Array<{ readonly name: string; readonly version: number }> = []
-    for (const entry of entries) {
-      const version = parseGenerationLogFilename(entry.name, this.oppositeCompression())
-      if (version !== undefined) generations.push({ name: entry.name, version })
-    }
-    const latest = generations.sort((left, right) => right.version - left.version)[0]
-    return latest === undefined ? undefined : join(dir, latest.name)
   }
 
   private oppositeCompression(): JsonlCompression {

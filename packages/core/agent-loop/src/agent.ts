@@ -71,7 +71,7 @@ type Phase =
 type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
 
 type PreparedStep =
-  | { kind: 'reject' }
+  | { kind: 'reject'; gate?: string }
   | {
     kind: 'enter'
     messages: UserMessage[]
@@ -403,7 +403,10 @@ export class ReactLoopAgent implements Agent {
       (): PreClaimDecision => ({ kind: 'open' }),
     )
     const decision = admission instanceof Promise ? await admission : admission
-    if (decision.kind === 'park') return { kind: 'reject' }
+    if (decision.kind === 'park') {
+      const gate = decision.gate === undefined ? {} : { gate: decision.gate }
+      return { kind: 'reject', ...gate }
+    }
     const claimed = this.inbox.claim(target, position.turn)
     // The claim already dropped these from the durable projection; track them
     // until `step()` records them so an abort can still flush them to the log.
@@ -480,7 +483,7 @@ export class ReactLoopAgent implements Agent {
         const step = phase.step + 1
         const decision = await this.preStep(target, { turn, step })
         if (decision.kind === 'reject') {
-          turnEnds = { kind: 'blocked' }
+          turnEnds = decision.gate === undefined ? { kind: 'blocked' } : { kind: 'blocked', gate: decision.gate }
           return false
         }
         try {

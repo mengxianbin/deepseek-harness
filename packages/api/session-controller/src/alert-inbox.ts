@@ -602,6 +602,16 @@ function reportOf(doc: AlertInboxDocument, now: number): AlertInboxReport {
       count: entry.attempts,
       unread: entry.unread,
       archived: entry.archived,
+      // 改判 G (2026-11-30): the row accordion's detail payload — publish the
+      // facts the document already holds; the writer shape stays untouched.
+      startedAt: entry.startedAt,
+      endedAt: entry.endedAt,
+      attempts: entry.attempts,
+      tokens: entry.tokens,
+      sessionCount: entry.sessionIds.length,
+      heal: entry.heal,
+      escalated: entry.escalated,
+      resolution: entry.resolution,
     }))
   return {
     at: doc.at,

@@ -18,7 +18,9 @@
  * 反例判据 keeps asserting that absence while allowing the panel button.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionHealthState } from '@deepseek-ai/dsh-client-ui-session/client'
@@ -27,7 +29,7 @@ import { ALERT_INBOX_PATH } from '../src/client/rows/alert-inbox-path.ts'
 import type { WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
 import { AlertInboxBadge } from '../src/client/rows/AlertInboxBadge.tsx'
 import panelCss from '../src/client/rows/AlertInboxBadge.module.css'
-import { zh } from '../src/client/locales.ts'
+import { zh, type WorkspaceKey } from '../src/client/locales.ts'
 
 const t = makeTranslate(zh) as WorkspaceBrowserProps['t']
 
@@ -42,9 +44,21 @@ const NOW = Date.now()
 
 /** Tab fodder: one unread source class inside 24h, one read class sliding out. */
 const panelEntries: AlertInboxEntryView[] = [
-  { id: 'fam-storm', cause: 'restart-storm', lastAt: NOW - 60_000, count: 6, unread: true, archived: false },
-  { id: 'fam-death', cause: 'host-death-unknown', lastAt: NOW - 30 * 60 * 60 * 1000, count: 1, unread: true, archived: false },
-  { id: 'fam-read', cause: 'zero-token', lastAt: NOW - 120_000, count: 3, unread: false, archived: true },
+  {
+    id: 'fam-storm', cause: 'restart-storm', lastAt: NOW - 60_000, count: 6, unread: true, archived: false,
+    startedAt: NOW - 3 * 60 * 60 * 1000, endedAt: null, attempts: 6, tokens: 1_200, sessionCount: 3,
+    heal: null, escalated: false, resolution: null,
+  },
+  {
+    id: 'fam-death', cause: 'host-death-unknown', lastAt: NOW - 30 * 60 * 60 * 1000, count: 1, unread: true, archived: false,
+    startedAt: NOW - 31 * 60 * 60 * 1000, endedAt: null, attempts: 1, tokens: 0, sessionCount: 1,
+    heal: null, escalated: false, resolution: null,
+  },
+  {
+    id: 'fam-read', cause: 'zero-token', lastAt: NOW - 120_000, count: 3, unread: false, archived: true,
+    startedAt: NOW - 2 * 60 * 60 * 1000, endedAt: NOW - 100_000, attempts: 3, tokens: 0, sessionCount: 1,
+    heal: 'manual', escalated: false, resolution: { at: NOW - 90_000, ref: 'content/tech/ai/dsh/tasks.md#example' },
+  },
 ]
 
 /** Balanced books + three unread entries — the badge must show exactly 3 (机检1). */
@@ -181,7 +195,9 @@ describe('AlertInboxBadge', () => {
     const recentRows = panelbox?.querySelectorAll('[data-alert-inbox-entry]') ?? []
     expect(recentRows.length).toBe(2)
     expect(panelbox?.textContent).toContain('重启风暴')
-    expect(panelbox?.textContent).toContain('zero-token') // 未本地化的类回落类键
+    // 改判 G: 全类名本地化后 zero-token 渲染人话名（不再回落英文键）.
+    expect(panelbox?.textContent).toContain('复活失败·零消耗')
+    expect(panelbox?.textContent).not.toContain('zero-token')
     expect(panelbox?.textContent).not.toContain('宿主死因不明') // 已滑出 24h 视图窗
   })
 
@@ -280,4 +296,206 @@ describe('AlertInboxBadge', () => {
     // 关闭前不渲染面板（面板由 open 态控制，徽标自身不带条目）.
     expect(document.querySelector('[data-alert-inbox-tabpanel]')).toBeNull()
   })
+})
+
+/**
+ * 改判 G (2026-11-30): the single-open row accordion — 点行展开 / 再点关闭 /
+ * 换行关旧开新, 展开 ≠ 标已读 (zero state change, zero fetch), and the action
+ * button partitions itself from the row click (防误触翻位).
+ */
+describe('AlertInboxBadge 改判 G 行内详情展开', () => {
+  function openPanel(state: SessionHealthState = panel): void {
+    render(<AlertInboxBadge useSessionHealth={selector => selector(state)} t={t} />)
+    fireEvent.click(document.querySelector('[data-alert-inbox-open]') as HTMLElement)
+  }
+
+  const rowsOf = () => document.querySelectorAll<HTMLElement>('[data-alert-inbox-entry]')
+  const detailCount = () => document.querySelectorAll('[data-alert-inbox-detail]').length
+
+  it('断言1 点行展开: 点击行 → 行下方出现详情区，aria-expanded 翻真', () => {
+    openPanel()
+    const rows = rowsOf()
+    expect(rows.length).toBe(2)
+    expect(detailCount()).toBe(0)
+    fireEvent.click(rows[0]!)
+    expect(detailCount()).toBe(1)
+    expect(rows[0]!.querySelector('[data-alert-inbox-detail]')).not.toBeNull()
+    expect(rows[0]!.querySelector('[data-alert-inbox-toggle]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(rows[0]!.hasAttribute('data-expanded')).toBe(true)
+  })
+
+  it('断言2 再点关闭: 再点同一条 → 详情消失，aria-expanded 翻假', () => {
+    openPanel()
+    const rows = rowsOf()
+    fireEvent.click(rows[0]!)
+    expect(detailCount()).toBe(1)
+    fireEvent.click(rows[0]!)
+    expect(detailCount()).toBe(0)
+    expect(rows[0]!.querySelector('[data-alert-inbox-toggle]')?.getAttribute('aria-expanded')).toBe('false')
+    expect(rows[0]!.hasAttribute('data-expanded')).toBe(false)
+  })
+
+  it('断言3 换行关旧开新: 点另一条 → 旧详情关闭新详情打开（同时至多一条）', () => {
+    openPanel()
+    const rows = rowsOf()
+    fireEvent.click(rows[0]!)
+    expect(rows[0]!.querySelector('[data-alert-inbox-detail]')).not.toBeNull()
+    fireEvent.click(rows[1]!)
+    // 单开: 全文档只剩一条详情，且属于新点的行 (Panel 层单 expandedId).
+    expect(detailCount()).toBe(1)
+    expect(rows[1]!.querySelector('[data-alert-inbox-detail]')).not.toBeNull()
+    expect(rows[0]!.querySelector('[data-alert-inbox-detail]')).toBeNull()
+    expect(rows[0]!.hasAttribute('data-expanded')).toBe(false)
+    expect(rows[1]!.hasAttribute('data-expanded')).toBe(true)
+  })
+
+  it('断言4 展开不翻 unread: 看详情零状态变化——不发请求、徽标数不变、行仍 data-unread', () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    openPanel()
+    const rows = rowsOf()
+    fireEvent.click(rows[0]!)
+    expect(detailCount()).toBe(1)
+    // 展开不是动作: 零 POST (已读/恢复才是唯二动作), 徽标仍 2, 行仍是未读.
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-alert-inbox-count]')?.textContent).toBe('2')
+    expect(rows[0]!.hasAttribute('data-unread')).toBe(true)
+    expect(rows[0]!.querySelector('[data-alert-inbox-toggle]')?.textContent).toContain('重启风暴')
+  })
+
+  it('断言5 动作分区: 点行内【已读】→ POST 照发且行不展开（stopPropagation 防误触翻位）', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      report: {
+        at: NOW,
+        unread: 1,
+        escalated: 0,
+        total: 3,
+        entries: panelEntries.map(entry => (entry.id === 'fam-storm'
+          ? { ...entry, unread: false, archived: true }
+          : entry)),
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    openPanel()
+    fireEvent.click(screen.getAllByRole('button', { name: '已读' })[0]!)
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(1) })
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ id: 'fam-storm', action: 'read' })
+    // 动作点击绝不展开详情（分区成功）.
+    expect(detailCount()).toBe(0)
+  })
+
+  it('详情内容: 本地化类名 + 一句话 desc + 起止/次数/tokens/会话数/heal/resolution 全在场', () => {
+    openPanel()
+    const rows = rowsOf()
+    fireEvent.click(rows[0]!)
+    const detail = rows[0]!.querySelector('[data-alert-inbox-detail]')
+    expect(detail).not.toBeNull()
+    // 本地化类名在行头 (展开后的行整体可见: header 类名 + 详情区解释).
+    expect(rows[0]!.textContent).toContain('重启风暴')
+    const text = detail!.textContent ?? ''
+    // 人话解释 (desc 新键) 在详情区.
+    expect(text).toContain(zh['alertInbox.cause.restart-storm.desc'])
+    // 起止: startedAt → (endedAt ?? lastAt), 字段标签在场.
+    expect(text).toContain(zh['alertInbox.detail.window'])
+    expect(text).toContain(stampOfText(panelEntries[0]!.startedAt))
+    expect(text).toContain(zh['alertInbox.detail.attempts'])
+    expect(text).toContain(zh['alertInbox.detail.tokens'])
+    expect(text).toContain(zh['alertInbox.detail.sessions'])
+    expect(text).toContain(zh['alertInbox.detail.heal'])
+    expect(text).toContain(zh['alertInbox.detail.healNone']) // heal = null → 未自愈
+    expect(text).toContain(zh['alertInbox.detail.resolution'])
+    expect(text).toContain(zh['alertInbox.detail.resolutionNone']) // resolution = null → 未回填
+    // 数值来自读侧扩字段（fixture: attempts 6 / tokens 1200 / sessionCount 3）;
+    // tokens 走 toLocaleString — 期望值用同一调用算，不硬编码分组符.
+    expect(text).toContain('6')
+    expect(text).toContain((panelEntries[0]!.tokens).toLocaleString())
+    expect(text).toContain('3')
+    expect(detail!.querySelector('[data-alert-inbox-detail]')).toBeNull() // 详情里不再嵌套
+  })
+
+  it('详情内容·已回填态: 已读条目渲染 endedAt 止点 + heal=人工介入 + resolution 指针', () => {
+    openPanel()
+    fireEvent.click(document.querySelector('[data-alert-inbox-tab="recent"]') as HTMLElement)
+    const rows = rowsOf()
+    // 最近24h: fam-storm (未读) + fam-read (已读, endedAt 在场).
+    const readRow = [...rows].find(row => row.textContent?.includes('复活失败·零消耗'))!
+    fireEvent.click(readRow)
+    const text = readRow.querySelector('[data-alert-inbox-detail]')!.textContent ?? ''
+    expect(text).toContain(stampOfText(panelEntries[2]!.endedAt!)) // 止 = endedAt (归档时刻)
+    expect(text).toContain(zh['alertInbox.heal.manual']) // heal = manual → 人工介入
+    expect(text).toContain('content/tech/ai/dsh/tasks.md#example') // resolution 指针
+    expect(text).not.toContain(zh['alertInbox.detail.resolutionNone'])
+  })
+
+  it('全类名零回落机检: alert-inbox.json 实存 cause 逐个渲染出人话名（无英文键裸奔）', () => {
+    // 实存 cause 从本机清单读 (存在才断言; 无文件 = 跑静态清单).
+    const livePath = join(homedir(), '.dsh', 'alert-inbox.json')
+    const liveCauses = existsSync(livePath)
+      ? [...new Set(((JSON.parse(readFileSync(livePath, 'utf8')) as { entries?: { cause?: unknown }[] }).entries ?? [])
+        .map(entry => String(entry.cause)))]
+      : []
+    // 静态清单 = 写侧全集 (V2FailureForm ∪ stopped ∪ 信源 ∪ 探针 ∪ unknown).
+    const allCauses = [...new Set([
+      'zero-token', 'spend-no-progress', 'spend-progress',
+      'zero-cost-3strike', 'relay-recidive', 'progress-retry-failed',
+      'restart-storm', 'restart-no-reason', 'host-death-unknown',
+      'probe-red-alarm', 'unknown',
+      ...liveCauses,
+    ])]
+    const entries: AlertInboxEntryView[] = allCauses.map((cause, index) => ({
+      id: `fam-${cause}`,
+      cause,
+      lastAt: NOW - index * 1_000,
+      count: 1,
+      unread: true,
+      archived: false,
+      startedAt: NOW - 3_600_000,
+      endedAt: null,
+      attempts: 1,
+      tokens: 0,
+      sessionCount: 1,
+      heal: null,
+      escalated: false,
+      resolution: null,
+    }))
+    const state: SessionHealthState = {
+      report: { ...base, alertInbox: { at: NOW, unread: entries.length, escalated: 0, total: entries.length, entries } },
+    }
+    openPanel(state)
+    const panelText = document.querySelector('[data-alert-inbox-tabpanel="unread"]')?.textContent ?? ''
+    for (const cause of allCauses) {
+      const nameKey = `alertInbox.cause.${cause}` as WorkspaceKey
+      const descKey = `alertInbox.cause.${cause}.desc` as WorkspaceKey
+      const label = zh[nameKey]
+      // 每个 cause 必须有 zh 人话名 (locale 缺键 = typecheck 也红, 双保险).
+      expect(label, `zh 缺 ${nameKey}`).toBeTruthy()
+      expect(label).not.toBe(nameKey)
+      expect(panelText, `${cause} 回落英文键`).toContain(label)
+      expect(panelText, `${cause} 英文键裸奔`).not.toContain(nameKey)
+      // desc 一句话解释也在.
+      expect(zh[descKey], `zh 缺 ${cause} desc`).toBeTruthy()
+    }
+  })
+
+  it('字典未收录的 cause 仍回落类键（不猜翻译）', () => {
+    const entries: AlertInboxEntryView[] = [{
+      ...panelEntries[0]!,
+      id: 'fam-future',
+      cause: 'future-cause-not-in-dict',
+    }]
+    const state: SessionHealthState = {
+      report: { ...base, alertInbox: { at: NOW, unread: 1, escalated: 0, total: 1, entries } },
+    }
+    openPanel(state)
+    const panelText = document.querySelector('[data-alert-inbox-tabpanel="unread"]')?.textContent ?? ''
+    expect(panelText).toContain('future-cause-not-in-dict')
+  })
+
+  /** stampOf mirror for assertions (same toLocaleString rendering as the component). */
+  function stampOfText(at: number): string {
+    return new Date(at).toLocaleString()
+  }
 })
