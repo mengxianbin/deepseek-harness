@@ -1,12 +1,28 @@
 /**
- * 主线分片 typecheck 驱动（mainline-split-1130）。
+ * 主线分片 typecheck 驱动（mainline-split-1130 · 再拆版）。
  *
  * 大颗粒 typecheck 只在主线统一跑：worktree 推送跳过（见 `prepush-typecheck.ts`
  * 的 cwd 分流），主线推送跑本驱动。本驱动把 `pnpm run typecheck` 的门图拆成
- * 串行量子——contract 三步（Typert → Host 包编译 → Client 包编译）之后，把 Host
- * 根程序（3134 文件，4GB 堆 OOM 实证）按 include 切成三族各自独立 `tsc -b` 进程，
- * Client 根程序单列一片不切（1201 文件，非 OOM 主因；三族名 apps/web e2e·包测试·
- * scripts+杂 对应的是 Host 根程序的 include 分区）。
+ * **32 个串行量子**：
+ *   1. contract 展开 13 步（失败即停）——Host Typert 单量子（原子，1102.9MB = 天花板）
+ *      → Host 引用编译 6 组 → Client 引用编译 6 组（`tsc -b <组内 refs>`，
+ *      builder 自动先建依赖闭包；组间共享依赖第二组起走 buildinfo 暖）；
+ *   2. Host 根程序 14 分片（web-e2e×2 / pkg-tests×10 / scripts-misc×2，各自独立
+ *      `tsc -b tsconfig.split.<family>.<n>.json`）；
+ *   3. Client 根程序 5 分片（`tsconfig.split.client.<n>.json`；Client 聚合是
+ *      include 型配置可切，原单片 1201 文件冷峰模型 2.35GB 是隐藏大头）。
+ *
+ * 冷峰模型（include 驱动形态）：**peak ≈ 623MB + 1.44MB × 解析文件数**，
+ * 故每片目标 ≤280 解析文件 ≈ 1.03GB；references 组形态另算（暖峰实测很小）。
+ *
+ * 杀窗依据（floor-tier 实证）：地板红下单量子持续持闸 ~540–630s 必被杀
+ * （+129s degrade → +300s 杀），量子间 `yieldStage` 重置计时——故**单量子估冷
+ * 必须 < ~500s（25% 裕量）**。引用分组的估冷用两点拟合
+ * `冷时长 ≈ 2.50s × 新增项目 + 0.444s × 新增文件`（host-src 1963s/377 项目/2294
+ * 文件、client-src 1783s/254 项目/2582 文件 联立），分组 = 增量均衡贪心
+ * （单 ref 闭包升序装箱 + 新增文件/项目双封顶 500/90、500/60）→ host 最大
+ * ≈405s、client ≈363s；纯文件模型 428/344s、纯项目模型上界 469/421s，三模型
+ * 均 <500s。
  *
  * 每片独立进程、堆帽对齐生产 6144、闸内串行；每片记录峰值内存实测（PowerShell
  * 事中轮询 `Get-Process … PeakWorkingSet64`，方法漂移见下方 PEAK_RUNNER 注释）。
@@ -20,23 +36,70 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { aggregateBuildArgs, contractSteps } from './compile-referenced-projects.ts'
-import type { LibraryStep } from './compile-referenced-projects.ts'
+import ts from 'typescript'
+import { contractSteps } from './compile-referenced-projects.ts'
 import { memorySnapshot, recordDie } from './die-log.ts'
 import { enterHeavyIoGate } from './heavy-io-gate.ts'
 import type { HeavyIoLease } from './heavy-io-gate.ts'
 
-/** 三族分片配置（仓根）；顺序即串行执行顺序。 */
+/**
+ * Host 分片配置全集（仓根）；**数组顺序 = 串行执行顺序**，是分片量子的单一事实源。
+ *
+ * 命名 scheme：`tsconfig.split.<family>.<n>.json`，family ∈ web-e2e|pkg-tests|
+ * scripts-misc，n = 族内执行序（1-based）——文件名即可还原族与序号（spec 按族
+ * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、每片 ≤280 解析文件」
+ * 产出：web-e2e×2 / pkg-tests×10 / scripts-misc×2 = 14。超 280 文件的单条目
+ * 先经细化器切成保形 glob 划分（见 spec 文件级断言与处置指引）。
+ */
 export const HOST_SLICE_CONFIGS = [
-  'tsconfig.split.web-e2e.json',
-  'tsconfig.split.pkg-tests.json',
-  'tsconfig.split.scripts-misc.json',
+  'tsconfig.split.web-e2e.1.json',
+  'tsconfig.split.web-e2e.2.json',
+  'tsconfig.split.pkg-tests.1.json',
+  'tsconfig.split.pkg-tests.2.json',
+  'tsconfig.split.pkg-tests.3.json',
+  'tsconfig.split.pkg-tests.4.json',
+  'tsconfig.split.pkg-tests.5.json',
+  'tsconfig.split.pkg-tests.6.json',
+  'tsconfig.split.pkg-tests.7.json',
+  'tsconfig.split.pkg-tests.8.json',
+  'tsconfig.split.pkg-tests.9.json',
+  'tsconfig.split.pkg-tests.10.json',
+  'tsconfig.split.scripts-misc.1.json',
+  'tsconfig.split.scripts-misc.2.json',
 ] as const
 
-/** 分片族标识。 */
+/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×5。 */
+export const CLIENT_SLICE_CONFIGS = [
+  'tsconfig.split.client.1.json',
+  'tsconfig.split.client.2.json',
+  'tsconfig.split.client.3.json',
+  'tsconfig.split.client.4.json',
+  'tsconfig.split.client.5.json',
+] as const
+
+/** 盘面 `tsconfig.split.*.json` 应有的全集（spec 孤儿断言 = 盘面 == 本列表）。 */
+export const SLICE_CONFIGS: readonly string[] = [...HOST_SLICE_CONFIGS, ...CLIENT_SLICE_CONFIGS]
+
+/** Host 分片族标识。 */
 export type HostSliceFamily = 'web-e2e' | 'pkg-tests' | 'scripts-misc'
+
+/** 分片族标识（含 client 分片族）。 */
+export type SliceFamily = HostSliceFamily | 'client'
+
+/**
+ * 从分片配置文件名还原族（文件名即分区声明）。
+ * @param config - `tsconfig.split.<family>.<n>.json` 形的配置名。
+ * @returns 族标识。
+ * @throws If 配置名不符合命名 scheme。
+ */
+export function sliceFamily(config: string): SliceFamily {
+  const matched = /^tsconfig\.split\.(.+)\.\d+\.json$/.exec(config)
+  const family = matched?.[1]
+  if (family === 'web-e2e' || family === 'pkg-tests' || family === 'scripts-misc' || family === 'client') return family
+  throw new Error(`typecheck-split: 分片配置名不符合 scheme（tsconfig.split.<family>.<n>.json）: ${config}`)
+}
 
 /**
  * `tsconfig.host.json` 的一条 include 归入哪一族。
@@ -142,7 +205,9 @@ async function runPeakQuantum(quantum: SplitQuantum): Promise<PeakReading> {
       env: { ...process.env, DSH_SPLIT_SPEC: specFile, DSH_SPLIT_RESULT: resultFile },
     })
     child.once('error', fail)
-    child.once('close', code => finish(code ?? 1))
+    child.once('close', (code) => {
+      finish(code ?? 1)
+    })
   })
   if (!existsSync(resultFile)) {
     throw new Error(`typecheck-split: ${quantum.id} left no peak result (pwsh exit ${String(exit)}); the runner must write ${resultFile}`)
@@ -155,38 +220,202 @@ async function runPeakQuantum(quantum: SplitQuantum): Promise<PeakReading> {
   }
 }
 
+/** contract 引用分组的双封顶（增量均衡贪心；实算依据见文件头注释）。 */
+const REF_GROUP_TARGETS: Record<'host' | 'client', { readonly files: number; readonly projects: number }> = {
+  host: { files: 500, projects: 90 },
+  client: { files: 500, projects: 60 },
+}
+
+/** 项目引用图的一个节点。 */
+interface RefProject {
+  readonly config: string
+  readonly deps: Set<string>
+  /** 该配置自身程序的根文件数（惰性解析，进程内缓存）。 */
+  files: number
+}
+
+/** 引用图缓存（一次 typecheck:split 运行内共享）。 */
+const refProjects = new Map<string, RefProject>()
+
+/** 引用字符串（聚合配置里 `path`，相对仓根）→ 配置绝对路径。 */
+function refConfigPath(repositoryRoot: string, ref: string): string {
+  return ref.endsWith('.json') ? resolve(repositoryRoot, ref) : resolve(repositoryRoot, ref, 'tsconfig.json')
+}
+
 /**
- * 组装串行量子序列：contract 三步（失败即停）→ Host 三族分片 + Client 根程序（彼此独立，跑完汇总）。
+ * 加载一个项目引用节点（递归展开其 references）。
+ * 引用路径恒相对**所在配置文件**的目录（相对仓根解析会串到别的检出，2026-12-01
+ * 实测多算 46 个幻影项目）；先入缓存再递归，环引用不无限递归。
+ * @param configPath - 配置绝对路径。
+ * @returns 节点；配置读不出（不存在/非法）时为 null。
+ */
+function loadRefProject(configPath: string): RefProject | null {
+  const cached = refProjects.get(configPath)
+  if (cached !== undefined) return cached
+  const loaded = ts.readConfigFile(configPath, file => ts.sys.readFile(file))
+  if (loaded.error !== undefined) return null
+  const references = (loaded.config as { references?: ReadonlyArray<{ path: string }> }).references
+  const project: RefProject = { config: configPath, deps: new Set(), files: 0 }
+  refProjects.set(configPath, project)
+  const base = dirname(configPath)
+  for (const reference of references ?? []) {
+    const childPath = reference.path.endsWith('.json')
+      ? resolve(base, reference.path)
+      : resolve(base, reference.path, 'tsconfig.json')
+    const child = loadRefProject(childPath)
+    if (child !== null) project.deps.add(child.config)
+  }
+  return project
+}
+
+/** 一个配置的自身根文件数（惰性解析一次）。 */
+function projectFiles(configPath: string): number {
+  const project = refProjects.get(configPath)
+  if (project === undefined) return 0
+  if (project.files <= 0) {
+    const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: () => {},
+    })
+    project.files = Math.max(parsed?.fileNames.length ?? 0, 0)
+  }
+  return project.files
+}
+
+/** 从若干配置出发的依赖闭包（含自身）。 */
+function refClosure(start: Iterable<string>): Set<string> {
+  const closure = new Set<string>()
+  const stack = [...start]
+  while (stack.length > 0) {
+    const config = stack.pop() as string
+    if (closure.has(config)) continue
+    closure.add(config)
+    const project = refProjects.get(config)
+    if (project !== undefined) for (const dep of project.deps) stack.push(dep)
+  }
+  return closure
+}
+
+/**
+ * 把一个聚合的项目引用列表分成若干组（**增量均衡贪心**）。
+ *
+ * 口径（与 `.tmp/probe-refgroup2.ts` 实算同源）：冷态下第 k 组的增量 = 该组闭包
+ * − 前面各组闭包并集；首组承担全额冷闭包，所以按「单 ref 闭包**升序**装箱」让小
+ * 闭包先冷跑，并对**新增文件数**与**新增项目数**双封顶（纯文件模型与纯项目模型
+ * 的上界都得压进 500s 杀窗）。返回组序 = 执行序。
+ * @param repositoryRoot - 仓库根。
+ * @param face - `host` 或 `client`，决定双封顶取值。
+ * @param refs - 聚合配置 step args 里 `-b` 之后的引用路径列表（原样回填）。
+ * @returns 分组后的引用路径列表（保持输入字符串原样，可直接拼回 tsc args）。
+ */
+export function groupReferences(repositoryRoot: string, face: 'host' | 'client', refs: readonly string[]): string[][] {
+  const target = REF_GROUP_TARGETS[face]
+  const entries = refs.map((ref, index) => {
+    const config = refConfigPath(repositoryRoot, ref)
+    return { ref, index, config: loadRefProject(config) === null ? null : config }
+  })
+  const order = entries.map(entry => ({ entry, single: entry.config === null ? 0 : projectFilesOfClosure(entry.config) }))
+  // 升序：小闭包先冷跑；平手按输入原序（稳定排序 → 分组可复现）
+  order.sort((a, b) => a.single - b.single || a.entry.index - b.entry.index)
+
+  const groups: string[][] = []
+  const built = new Set<string>()
+  let remaining = order
+  while (remaining.length > 0) {
+    const group: string[] = []
+    const groupClosure = new Set<string>()
+    let incFiles = 0
+    let incProjects = 0
+    const kept: typeof remaining = []
+    for (const { entry } of remaining) {
+      const closure = entry.config === null ? new Set<string>() : refClosure([entry.config])
+      let addFiles = 0
+      let addProjects = 0
+      for (const config of closure) {
+        if (built.has(config) || groupClosure.has(config)) continue
+        addFiles += projectFiles(config)
+        addProjects += 1
+      }
+      if (group.length > 0 && (incFiles + addFiles > target.files || incProjects + addProjects > target.projects)) {
+        kept.push({ entry, single: 0 })
+        continue
+      }
+      group.push(entry.ref)
+      incFiles += addFiles
+      incProjects += addProjects
+      for (const config of closure) groupClosure.add(config)
+    }
+    groups.push(group)
+    for (const config of groupClosure) built.add(config)
+    remaining = kept
+  }
+  return groups
+}
+
+/** 单 ref 的闭包文件数（贪心排序键）。 */
+function projectFilesOfClosure(config: string): number {
+  let files = 0
+  for (const configPath of refClosure([config])) files += projectFiles(configPath)
+  return files
+}
+
+/**
+ * 组装串行量子序列：contract 展开（Typert → Host 引用 N 组 → Client 引用 N 组，
+ * 失败即停）→ Host 14 分片 + Client 5 分片（彼此独立，跑完汇总）。
  * @param repositoryRoot - 仓库根。
  * @returns 按执行顺序排列的量子。
  */
 function buildQuanta(repositoryRoot: string): SplitQuantum[] {
   const tscPath = fileURLToPath(import.meta.resolve('typescript/bin/tsc'))
-  const contract: SplitQuantum[] = contractSteps(repositoryRoot, 'all').map((step: LibraryStep) => ({
-    id: step.id,
-    label: step.label,
-    display: step.displayCommand,
-    command: step.command,
-    args: step.args,
-    independent: false,
-  }))
+  const contract: SplitQuantum[] = []
+  for (const step of contractSteps(repositoryRoot, 'all')) {
+    if (step.id !== 'host-src' && step.id !== 'client-src') {
+      contract.push({
+        id: step.id,
+        label: step.label,
+        display: step.displayCommand,
+        command: step.command,
+        args: step.args,
+        independent: false,
+      })
+      continue
+    }
+    // 引用编译分组量子：step args 形如 [...heap, tsc, '-b', ...refs]，按 '-b' 拆出
+    // 参考路径列表再分组（每组仍是 `tsc -b <组内 refs>`，builder 自建依赖闭包）。
+    const bIndex = step.args.indexOf('-b')
+    if (bIndex < 0) throw new Error(`typecheck-split: ${step.id} 的 args 缺 -b 段，无法拆引用列表`)
+    const prefix = step.args.slice(0, bIndex + 1)
+    const refs = step.args.slice(bIndex + 1)
+    const face = step.id === 'host-src' ? 'host' : 'client'
+    const groups = groupReferences(repositoryRoot, face, refs)
+    groups.forEach((group, index) => {
+      contract.push({
+        id: `${step.id}-g${String(index + 1)}`,
+        label: `${step.label} refs group ${String(index + 1)}/${String(groups.length)}`,
+        display: `tsc -b <${face} refs group ${String(index + 1)}/${String(groups.length)}>`,
+        command: step.command,
+        args: [...prefix, ...group],
+        independent: false,
+      })
+    })
+  }
   const hostSlices: SplitQuantum[] = HOST_SLICE_CONFIGS.map(config => ({
-    id: `host-${config.replace(/^tsconfig\.split\./, '').replace(/\.json$/, '')}`,
+    id: `host-${config.replace(/^tsconfig\.split\./, '').replace(/\.json$/, '').replace(/\./g, '-')}`,
     label: `host slice ${config}`,
     display: `tsc -b ${config}`,
     command: process.execPath,
     args: ['--max-old-space-size=6144', tscPath, '-b', config],
     independent: true,
   }))
-  const client: SplitQuantum = {
-    id: 'client-check',
-    label: 'client aggregate check',
-    display: 'tsc -b tsconfig.client.json',
+  const clientSlices: SplitQuantum[] = CLIENT_SLICE_CONFIGS.map(config => ({
+    id: `client-${config.replace(/^tsconfig\.split\.client\./, '').replace(/\.json$/, '')}`,
+    label: `client slice ${config}`,
+    display: `tsc -b ${config}`,
     command: process.execPath,
-    args: aggregateBuildArgs('client'),
+    args: ['--max-old-space-size=6144', tscPath, '-b', config],
     independent: true,
-  }
-  return [...contract, ...hostSlices, client]
+  }))
+  return [...contract, ...hostSlices, ...clientSlices]
 }
 
 /** 一片的表行。 */
@@ -271,8 +500,16 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
 }
 
+/** 预算红灯线：任一量子 peakPoll 超 1.2GB 即告警（2026-12-02 用户裁定「靠红灯抓超预期、告警更具体」）。 */
+const OVER_BUDGET_BYTES = 1288490188
+
 /**
  * 打印峰值表（验收 ③：每片峰值内存实测入仓的原始读数来源）。
+ *
+ * 预算红灯（2026-12-02）：peakPoll > 1.2GB 的行末尾追加 ` ⚠ over-budget`，
+ * 表尾多打一行 `[typecheck:split] over-budget: <id>=<peak> …`，并同步
+ * `recordDie` 落一条可 grep 告警行（复用 die-log 既有落点，不新造文件）。
+ * 纯打印/记账层，不动执行语义。
  * @param rows - 各片读数。
  * @param startedAt - 起始 epoch ms（算总时长）。
  */
@@ -281,27 +518,53 @@ function printPeakTable(rows: readonly PeakRow[], startedAt: number): void {
   console.log(`[typecheck:split] peak table (measured ${new Date().toISOString()}, wall ${String(seconds)}s)`)
   console.log('[typecheck:split] | slice | display | exit | peakPoll | peakPost |')
   for (const row of rows) {
+    const overBudget = row.peakPoll > OVER_BUDGET_BYTES ? ' ⚠ over-budget' : ''
     console.log(
       `[typecheck:split] | ${row.id} | ${row.display} | ${String(row.exitCode)}`
-      + ` | ${formatMb(row.peakPoll)} | ${row.peakPost === 0 ? '-' : formatMb(row.peakPost)} |`,
+      + ` | ${formatMb(row.peakPoll)} | ${row.peakPost === 0 ? '-' : formatMb(row.peakPost)} |${overBudget}`,
     )
+  }
+  const over = rows.filter(row => row.peakPoll > OVER_BUDGET_BYTES)
+  if (over.length > 0) {
+    console.log(
+      `[typecheck:split] over-budget: ${over.map(row => `${row.id}=${formatMb(row.peakPoll)}`).join(' ')}`
+      + ` (limit ${formatMb(OVER_BUDGET_BYTES)})`,
+    )
+    const { freeMb, floorMb } = memorySnapshot(process.env)
+    recordDie(process.env, 'exit', 'pnpm run typecheck:split', {
+      path: 'over-budget',
+      limitBytes: String(OVER_BUDGET_BYTES),
+      over: over.map(row => `${row.id}=${String(row.peakPoll)}`).join(';'),
+      freeMb,
+      floorMb,
+    })
   }
   const worst = rows.reduce((peak, row) => Math.max(peak, row.peakPoll), 0)
   console.log(`[typecheck:split] peakPoll max = ${formatMb(worst)}; peakPost '-' = 事后读空（方法漂移，见 scripts/typecheck-split.ts PEAK_RUNNER）`)
 }
 
 if (import.meta.main) {
-  try {
-    process.exitCode = await main()
-  } catch (error) {
-    const { freeMb, floorMb } = memorySnapshot(process.env)
-    recordDie(process.env, 'exit', 'pnpm run typecheck:split', {
-      path: 'normal',
-      exitCode: 1,
-      error: (error as Error).message,
-      freeMb,
-      floorMb,
-    })
-    throw error
+  // 只读自检口：列出量子序列（id | display | args 数 | independent），不进闸不执行。
+  if (process.argv.includes('--list-quanta')) {
+    for (const quantum of buildQuanta(root)) {
+      console.log(
+        `${quantum.id} | ${quantum.display} | args=${String(quantum.args.length)}`
+        + ` | independent=${String(quantum.independent)}`,
+      )
+    }
+  } else {
+    try {
+      process.exitCode = await main()
+    } catch (error) {
+      const { freeMb, floorMb } = memorySnapshot(process.env)
+      recordDie(process.env, 'exit', 'pnpm run typecheck:split', {
+        path: 'normal',
+        exitCode: 1,
+        error: (error as Error).message,
+        freeMb,
+        floorMb,
+      })
+      throw error
+    }
   }
 }
