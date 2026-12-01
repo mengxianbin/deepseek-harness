@@ -9,6 +9,12 @@
  *   maps a command-family pattern to its stages, checked into git so the split
  *   travels with the family instead of relying on the invoking session's good
  *   faith. `DSH_HEAVY_IO_STAGES_FILE` overrides the path (spec isolation).
+ *   Which table speaks is a cwd-scope question (stage-table-scope-1201 +
+ *   dshweb-stage-split-1202): the default table beside this module declares
+ *   only inside its own tree; any other cwd discovers **its own tree's**
+ *   nearest `scripts/heavy-io-stages.json` by walking up from cwd (本树表本树带
+ *   — a linked repo's split travels with that repo, never a harness path); no
+ *   table anywhere = undeclared fail-open, unchanged.
  * - **`--stage-plan <file>`** (explicit override): the argv flag wins over the
  *   table; the file holds `{ "stages": [...] }`.
  *
@@ -21,8 +27,9 @@
  * a malformed file or entry is reported on stderr and skipped — never silent,
  * never fatal (the gate must keep queueing).
  */
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** One stage of a declared chain. */
@@ -214,6 +221,30 @@ function defaultTableOwnsCwd(tablePath: string, cwd: string): boolean {
 }
 
 /**
+ * Nearest sidecar table at or above `cwd` (dshweb-stage-split-1202, 本树表本树带).
+ *
+ * The default table speaks only for its own tree (`defaultTableOwnsCwd`); a
+ * foreign tree — the linked leg's dsh-web cwd, a harness worktree checked out
+ * anywhere else — may carry its own `scripts/heavy-io-stages.json`, and that
+ * table is the tree's own knowledge of its command families. Walking up from
+ * cwd keeps discovery generic (no repository path is registered anywhere) and
+ * lets the nearest declaring tree win; a tree whose whole ancestor chain has
+ * no table keeps the stage-table-scope-1201 fail-open undeclared behavior.
+ * @param cwd - Directory the gated command will run in.
+ * @returns the nearest table path, or undefined when no ancestor carries one.
+ */
+function findCwdStageTable(cwd: string): string | undefined {
+  let dir = resolve(cwd)
+  for (;;) {
+    const candidate = join(dir, 'scripts', 'heavy-io-stages.json')
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+/**
  * Resolve the stage declaration for one gated command (flag first, then table).
  * @param command - The command string the gate is about to queue.
  * @param env - Environment supplying the table override.
@@ -243,7 +274,14 @@ export async function resolveStagePlan(
     const tablePath = defaultStageTablePath()
     if (!defaultTableOwnsCwd(tablePath, cwd)) {
       // Foreign tree (linked build, dsh-web heavy:build): the harness stage
-      // table is not this tree's knowledge — run the command as given.
+      // table is not this tree's knowledge — but the tree may carry its OWN
+      // sidecar table (本树表本树带, dshweb-stage-split-1202): the nearest
+      // scripts/heavy-io-stages.json at or above cwd declares here, so a
+      // linked repo's split travels with that repo (never a harness path).
+      const local = findCwdStageTable(cwd)
+      if (local !== undefined) return matchTableEntries(command, await loadStageTable(local))
+      // No table on the whole ancestor chain: run the command as given
+      // (stage-table-scope-1201 fail-open — undeclared, unchanged).
       return { stages: [], declared: false, source: 'none' }
     }
     return matchTableEntries(command, await loadStageTable(tablePath))

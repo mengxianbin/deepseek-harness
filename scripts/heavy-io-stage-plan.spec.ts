@@ -34,12 +34,33 @@ function writeTable(dir: string, entries: unknown[]): string {
   return path
 }
 
+/** Write a tree-local sidecar table at `<tree>/scripts/heavy-io-stages.json` (本树表本树带). */
+function writeLocalTable(tree: string, entries: unknown[]): void {
+  mkdirSync(join(tree, 'scripts'), { recursive: true })
+  writeFileSync(join(tree, 'scripts', 'heavy-io-stages.json'), JSON.stringify({ version: 1, entries }))
+}
+
 const BUILD_ENTRY = {
   id: 'build-complete-scopes',
   pattern: '^(?:tsx scripts/build\\.ts|(?:pnpm|npm|yarn) (?:run )?build)$',
   stages: [
     { name: 'artifacts', cmd: 'tsx scripts/build.ts --scope artifacts' },
     { name: 'check', cmd: 'tsx scripts/build.ts --scope check' },
+  ],
+}
+
+/**
+ * The real dsh-web entry shape (dshweb-stage-split-1202): the linked leg feeds
+ * the literal `pnpm build` with cwd inside the dsh-web tree, and the tree's
+ * own table splits it into the dependency waves. Stage cmds are package.json
+ * `build:stage-*` keys so the freeze build-family whitelist admits them.
+ */
+const DSH_WEB_ENTRY = {
+  id: 'dsh-web-build-split',
+  pattern: '^(?:pnpm|npm|yarn) (?:run )?build$',
+  stages: [
+    { name: 'packages', cmd: 'pnpm run build:stage-packages' },
+    { name: 'aggregate', cmd: 'pnpm run build:stage-aggregate' },
   ],
 }
 
@@ -111,5 +132,76 @@ describe('stage table cwd scope', () => {
   it('default table path resolves beside the module (scope root derivation depends on it)', () => {
     const path = defaultStageTablePath()
     expect(path.replace(/\\/g, '/')).toMatch(/\/scripts\/heavy-io-stages\.json$/)
+  })
+})
+
+describe('cwd-local sidecar table (dshweb-stage-split-1202, 本树表本树带)', () => {
+  it('⑤ a foreign tree carrying its own table declares for its linked-leg cwd (stages 非空)', async () => {
+    const tree = scratchDir('local-table')
+    try {
+      writeLocalTable(tree, [DSH_WEB_ENTRY])
+      // The exact linked-leg shape: harness gate, dsh-web-shaped cwd, `pnpm build`.
+      const plan = await resolveStagePlan('pnpm build', {}, undefined, tree)
+      expect(plan.declared).toBe(true)
+      expect(plan.source).toBe('table')
+      expect(plan.entryId).toBe('dsh-web-build-split')
+      expect(plan.stages.map(stage => stage.name)).toEqual(['packages', 'aggregate'])
+      expect(plan.stages.every(stage => stage.cmd !== '')).toBe(true)
+    } finally {
+      rmSync(tree, { recursive: true, force: true })
+    }
+  })
+
+  it('⑤b a subdirectory of that tree still declares (the walk climbs to the table)', async () => {
+    const tree = scratchDir('local-table-sub')
+    try {
+      writeLocalTable(tree, [DSH_WEB_ENTRY])
+      const subdir = join(tree, 'packages', 'dsh-usage')
+      mkdirSync(subdir, { recursive: true })
+      const plan = await resolveStagePlan('pnpm build', {}, undefined, subdir)
+      expect(plan.declared).toBe(true)
+      expect(plan.entryId).toBe('dsh-web-build-split')
+      expect(plan.stages).toHaveLength(2)
+    } finally {
+      rmSync(tree, { recursive: true, force: true })
+    }
+  })
+
+  it('⑤c the nearest table wins — an inner tree shadows its outer tree\'s table', async () => {
+    const outer = scratchDir('nested-outer')
+    try {
+      writeLocalTable(outer, [{ id: 'outer-table', pattern: '^pnpm build$', stages: [{ name: 'outer', cmd: 'echo outer' }] }])
+      const inner = join(outer, 'repo-inner')
+      writeLocalTable(inner, [{ id: 'inner-table', pattern: '^pnpm build$', stages: [{ name: 'inner', cmd: 'echo inner' }] }])
+      const fromInner = await resolveStagePlan('pnpm build', {}, undefined, inner)
+      expect(fromInner.entryId).toBe('inner-table')
+      const fromOuter = await resolveStagePlan('pnpm build', {}, undefined, outer)
+      expect(fromOuter.entryId).toBe('outer-table')
+    } finally {
+      rmSync(outer, { recursive: true, force: true })
+    }
+  })
+
+  it('⑤d a non-matching command in a declaring tree stays fail-soft undeclared', async () => {
+    const tree = scratchDir('local-table-nomatch')
+    try {
+      writeLocalTable(tree, [DSH_WEB_ENTRY])
+      const plan = await resolveStagePlan('pnpm test', {}, undefined, tree)
+      expect(plan).toEqual({ stages: [], declared: false, source: 'none' })
+    } finally {
+      rmSync(tree, { recursive: true, force: true })
+    }
+  })
+
+  it('⑤e an env override still outranks the cwd-local table (operator intent)', async () => {
+    const dir = scratchDir('local-table-override')
+    try {
+      writeLocalTable(join(dir, 'tree'), [DSH_WEB_ENTRY])
+      const table = writeTable(dir, [BUILD_ENTRY])
+      const plan = await resolveStagePlan('pnpm build', { DSH_HEAVY_IO_STAGES_FILE: table }, undefined, join(dir, 'tree'))
+      expect(plan.entryId).toBe('build-complete-scopes')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
