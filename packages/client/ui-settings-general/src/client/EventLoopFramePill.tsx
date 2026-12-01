@@ -3,7 +3,9 @@
  * (event-loop-frame-pill-1123): the gear-adjacent glance chip carrying the
  * recent window's value plus the monitor's lamp color — the p99 wording rides
  * the hover label and aria only (2026-11-23 口径: 只去 p99 文字、数值保留) —
- * the 250ms/2000ms
+ * and the hover carries one extra line with the routine p50 reading
+ * (freshness-pill-1201: display-only, hover face; the pill body keeps its
+ * single value and the 250ms/2000ms
  * judgments stay server-side in event-loop-monitor, this seat only renders
  * them (⛔ no threshold copy of its own). Rides the System-health card's
  * pull chain verbatim (`pullEventLoopHealth` + `HEALTH_POLL_MS`, same
@@ -88,10 +90,20 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
   // 无数据态（eventloop-nodata-lamp-1129）：dataMs=null → 灯面 `--`（读不到数
   // ≠ 慢/坏，不折毫秒数)；旧格式 state（无 dataMs 键）仍按 p99 数值渲染。
   const value = loop.dataMs === null ? '--' : formatDelay(loop.p99 ?? 0)
+  // p50 rides the hover only (freshness-pill-1201): the routine median is
+  // context for the p99 verdict, not a second face — pill body, the single
+  // lamp and the 250/2000 p99 criteria are all untouched. `== null` also
+  // covers a pre-p50 state key; the no-data face shows `--`, never a
+  // fabricated reading.
+  const p50 = loop.dataMs === null || loop.p50 == null ? '--' : formatDelay(loop.p50)
   const light = t(LIGHT_KEYS[loop.light])
   return (
     <Tooltip
-      label={() => `${t('eventLoop.pill.label', { value, light })} · ${t('eventLoop.pill.tooltip')}`}
+      label={() => [
+        t('eventLoop.pill.label', { value, light }),
+        t('eventLoop.pill.p50', { p50 }),
+        t('eventLoop.pill.tooltip'),
+      ].join('\n')}
       delayMs={500}
       side="top"
     >
