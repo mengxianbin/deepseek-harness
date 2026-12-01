@@ -9,10 +9,12 @@
  * and the first pull in flight paints the in-flight placeholder immediately,
  * replaced by the real reading once it settles. The pull rides the shared
  * chain (pullEventLoopHealth), so the fetch seam here is the page-global one
- * the chain resolves at call time.
+ * the chain resolves at call time. The hover label additionally carries the
+ * routine p50 line (freshness-pill-1201) while the body keeps its single
+ * value and its single lamp (禁双灯断言钉在这里).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { EventLoopFramePill } from '../src/client/EventLoopFramePill.tsx'
 import { en } from '../src/client/locales.ts'
 import type { EventLoopFramePillProps } from '../src/client/EventLoopFramePill.tsx'
@@ -167,5 +169,48 @@ describe('EventLoopFramePill fail-soft', () => {
     })
     expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
     expect(container.querySelector('[data-event-loop-pill-loading]')).toBeNull()
+  })
+})
+
+describe('EventLoopFramePill hover p50 (freshness-pill-1201)', () => {
+  it('carries the routine p50 line in the hover text with exactly one lamp on the body', async () => {
+    // jsdom has no ResizeObserver; the tooltip measures its bubble through it.
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    vi.stubGlobal('fetch', vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse(VALID_LOOP)
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    )))
+
+    const { container } = render(<EventLoopFramePill t={t} />)
+    const pill = await waitFor(() => {
+      const node = container.querySelector('[data-event-loop-pill]')
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    // Keyboard focus opens the tooltip immediately (focusDelayMs defaults to
+    // 0); the keydown first clears any pointer modality left by other tests.
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.focus(pill)
+    const bubble = container.querySelector('[role="tooltip"]')
+    expect(bubble).not.toBeNull()
+    const hover = bubble?.textContent ?? ''
+    // p50 rides the hover as its own line (VALID_LOOP.p50 = 4 → formatDelay →
+    // '4ms'), beside the untouched p99 verdict wording — both readings in the
+    // tooltip, the join is a line break (加一行).
+    expect(hover).toContain('p50')
+    expect(hover).toContain('4ms')
+    expect(hover).toContain('p99')
+    expect(hover).toContain('\n')
+    // 反例判据（禁双灯）: exactly ONE lamp element on the pill body.
+    expect(pill.querySelectorAll('[class*="dot"]')).toHaveLength(1)
+    // Body face unchanged: single value, no percentile wording outside hover.
+    expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
+    expect(pill.textContent).not.toContain('p50')
+    expect(pill.textContent).not.toContain('p99')
   })
 })
