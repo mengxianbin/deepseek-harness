@@ -4,6 +4,7 @@
  *  (restart-lamp-buildfail-red-1201). Three-way fixture — failed → red,
  *  no failure seat → amber with the attribute absent, BUILD_FAILED → still red. */
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { RestartServerButton, type RestartServerButtonProps } from '../src/client/RestartServerButton.tsx'
@@ -19,22 +20,42 @@ const ERROR = 'var(--dsw-alias-state-error-primary)'
 const WARN = 'var(--dsw-alias-state-warn-primary)'
 const SECONDARY = 'var(--dsw-alias-label-secondary)'
 
-// The stylesheet is a CSS module: tests never inject it, and jsdom does not
-// substitute `var()`, so getComputedStyle cannot read the tier. Walk the
-// module's own source instead — same selectors jsdom matches against the
-// RENDERED button, the same specificity + source-order cascade the browser
-// runs for this file — and report the winning `color` declaration.
-const moduleCss = readFileSync(new URL('../src/client/RestartServerButton.module.css', import.meta.url), 'utf8')
+// The stylesheet is a CSS module: tests never inject it, jsdom does not
+// substitute `var()`, and vitest stubs the module import — the rendered
+// button carries NO class names, so `element.matches('.restart')` can never
+// fire. Walk the module's own source instead and run the same specificity +
+// source-order cascade the browser runs for this file, anchoring the match on
+// the element's data attributes (the seat that survives the stub) plus the
+// component's own button class ids.
+const moduleCss = readFileSync(resolve(import.meta.dirname, '../src/client/RestartServerButton.module.css'), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '')
+
+/** Class ids RestartServerButton.tsx composes onto this one `<button>`. */
+const BUTTON_CLASS_IDS = new Set(['restart', 'restartWide', 'restartRail', 'restartLit'])
+
+/** Whether one raw-source selector applies to the rendered button. */
+function selectorFires(selector: string, button: Element): boolean {
+  // A pseudo state (`:hover`) never decides the lamp's hue.
+  if (selector.includes(':')) return false
+  // Only rules hanging off the button itself qualify — `.notice` and
+  // `.signalDot` are other elements living in the same module.
+  const classes = [...selector.matchAll(/\.([\w-]+)/g)].map(match => match[1] ?? '')
+  if (classes.length === 0 || !classes.every(id => BUTTON_CLASS_IDS.has(id))) return false
+  for (const [, name, value] of selector.matchAll(/\[([\w-]+)(?:='([^']*)')?\]/g)) {
+    if (value === undefined) {
+      if (!button.hasAttribute(name)) return false
+      continue
+    }
+    if (button.getAttribute(name) !== value) return false
+  }
+  return true
+}
 
 function lampColor(button: Element): string | undefined {
   let winner: { weight: number; order: number; color: string } | undefined
   for (const [order, rule] of [...moduleCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].entries()) {
     const selector = rule[1]?.trim() ?? ''
-    if (selector === '') continue
-    let matched: boolean
-    try { matched = button.matches(selector) } catch { continue }
-    if (!matched) continue
+    if (selector === '' || !selectorFires(selector, button)) continue
     const color = /(?:^|[\s;])color:\s*([^;]+)/.exec(rule[2] ?? '')
     if (color === null) continue
     const value = color[1]?.trim()
