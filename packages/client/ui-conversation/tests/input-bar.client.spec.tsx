@@ -923,6 +923,10 @@ describe('Enter semantics', () => {
   it('advertises the empty-draft whole-queue steering gesture when it is available', () => {
     const { placeholder } = bench({ running: true, queue: [row('q-1')], steerQueue: vi.fn() })
     expect(placeholder).toBe('Cmd/Ctrl+Enter 插话发送全部排队消息')
+    // Idle no longer gates the gesture (steer-superset-1130): the hint shows
+    // for a parked queue too.
+    expect(bench({ queue: [row('q-1')], steerQueue: vi.fn() }).placeholder)
+      .toBe('Cmd/Ctrl+Enter 插话发送全部排队消息')
     expect(bench({
       running: true,
       queue: [row('q-1')],
@@ -934,7 +938,6 @@ describe('Enter semantics', () => {
 
   it('keeps the owning placeholder or ordinary guidance when whole-queue steering is unavailable', () => {
     expect(bench({ running: true }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
-    expect(bench({ queue: [row('q-1')] }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
     expect(bench({ running: true, queue: [row('q-1')], draft: '消息' }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
     expect(bench({
       running: true,
@@ -1027,11 +1030,11 @@ describe('Enter semantics', () => {
     expect(ctrl.sink).not.toHaveBeenCalled()
   })
 
-  it('queue steering stays gated by activity, gesture, capability, and queued rows', () => {
-    // Idle: the gesture falls through to the machine's empty-draft no-op.
+  it('queue steering stays gated by gesture, capability, and queued rows', () => {
+    // Idle flushes the queue too: steer-all is a superset (steer-superset-1130).
     const idle = bench({ queue: [row('q-1')], steerQueue: vi.fn() })
     fireEvent.keyDown(idle.textarea, { key: 'Enter', metaKey: true })
-    expect(idle.steerQueue).not.toHaveBeenCalled()
+    expect(idle.steerQueue).toHaveBeenCalledTimes(1)
     expect(idle.sink).not.toHaveBeenCalled()
 
     // The plain send gesture never steers the queue, even under the busy Steer preference.

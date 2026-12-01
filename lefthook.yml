@@ -50,8 +50,11 @@ pre-merge-commit:
 
 pre-push:
   jobs:
-    - name: typecheck
-      run: pnpm exec tsx scripts/heavy-io-gate.ts 'pnpm run typecheck'
+    # mainline-split-1130 件①：大颗粒 typecheck 只在主线统一跑。本 job 按 cwd
+    # 分流（scripts/prepush-typecheck.ts）——linked worktree 响亮 SKIP 不跑重
+    # 检查，主检出才跑 typecheck:split（分片串行 + 每片峰值实测）。
+    - name: typecheck (mainline only)
+      run: pnpm exec tsx scripts/prepush-typecheck.ts
 
 commit-msg:
   jobs:
