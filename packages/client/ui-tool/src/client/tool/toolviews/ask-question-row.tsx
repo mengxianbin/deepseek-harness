@@ -4,6 +4,9 @@ import type {} from '@deepseek-ai/dsh-agent/types'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 // Also merges the userQuestions key into SessionProjectionMap for useProjection.
 import type { AskUserQuestionAnswerItem, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
+// The recorded-argument reader, in its own leaf so this browser view can re-read
+// a settled call's questions without inheriting the host fold's imports.
+import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/questions-parse.ts'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -108,6 +111,11 @@ type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & Inj
  * question row instead of an answer button — the composer input panel is the
  * answering entry, so the injected `revealPanel` face stays registered (the
  * toolview declaration, 登记层) while this row no longer calls it.
+ * ask-plain-panel-1130 (方案二): that readable ground now covers every ask
+ * verdict, settled ones included, so the conversation body carries no IN/OUT
+ * JSON before or after the answer — the raw record survives only as the
+ * fallback for a call whose arguments nothing can read, and as what Inspect
+ * opens.
  */
 export function AskQuestionRow({
   callId, toolName, block, inspect, useDisclosure, useProjection, t,
@@ -115,18 +123,26 @@ export function AskQuestionRow({
   const model = toolRowModel(toolName, block)
   // The `userQuestions` projection lists exactly the timed calls that can still
   // take an answer — the running ones and the ones the agent continued past —
-  // so it, not the recorded result, decides whether this row renders its
-  // readable question area.
-  // A recorded pending result stays recorded after the reply, the skip, or the
-  // timeout lands, and a legacy blocking call is never listed: its row reads
-  // exactly as it did before timed questions existed.
+  // so it, not the recorded result, decides whether an answer is still on
+  // offer. A recorded pending result stays recorded after the reply, the skip,
+  // or the timeout lands, and a legacy blocking call is never listed; whether
+  // the row can show a readable question ground at all is settled below, from
+  // the projection first and the recorded arguments otherwise.
   const answerable = useProjection('userQuestions', view =>
     view?.active.some(row => row.callId === callId) ?? false)
   // The readable stem and options come from that same projection: its active
   // entry already carries the parsed question items, so the row never
   // re-reads the argument JSON for its human text (ask-pending-stem-1129).
-  const questions = useProjection('userQuestions', view =>
+  const projected = useProjection('userQuestions', view =>
     view?.active.find(row => row.callId === callId)?.questions)
+  // A settled entry carries the answers but not the questions it settled with,
+  // and a legacy call never enters the projection at all. Fall back to the
+  // recorded arguments through the very reader the fold itself uses, so an
+  // answered row shows the byte-identical stems it showed while it waited —
+  // the panel is one unchanged object either way (ask-plain-panel-1130 方案二).
+  const questions = projected ?? (model.bodyRaw === null
+    ? NO_QUESTIONS
+    : questionsOf(model.bodyRaw) ?? NO_QUESTIONS)
   // The same projection settles every answered timed call with its batch: the
   // one its own result carried, or the one a late reply carried after the
   // result recorded the timeout. A legacy call is never settled there, so its
@@ -152,26 +168,37 @@ export function AskQuestionRow({
   const code = 'kind' in block ? block.error?.code : undefined
   let summary = model.summary
   let state = model.state
-  // An answerable, unqueued call renders the readable question row; everything
-  // else reads as a plain row (ask-pending-stem-1129: no answer button — the
-  // composer input panel is the answering entry).
+  // Which verdict this call reached, and the one line under the options that
+  // says so. ask-plain-panel-1130 (方案二): pending, settled, cancelled and
+  // interrupted all keep the readable question ground — the question half is
+  // one unchanged object either side of the answer, and no verdict puts IN/OUT
+  // JSON back into the conversation body. Only a hard failure carrying no ask
+  // verdict falls through to the plain row, where the record itself is the
+  // content the reader came for.
   let questionRow = false
+  let hint = t('ask.closedDetail')
   if (code === 'ASK_CANCELLED') {
     summary = t('ask.cancelled')
     state = 'ok'
+    questionRow = true
+    hint = t('ask.cancelledDetail')
   } else if (code === 'ASK_ABORTED') {
     summary = t('ask.interrupted')
     state = 'stopped'
+    questionRow = true
+    hint = t('ask.interruptedDetail')
   } else if (model.state === 'running') {
     summary = t('ask.waiting')
-    if (answerable) questionRow = true
+    questionRow = true
+    hint = t('ask.waitingDetail')
   } else if (code === 'TOOL_OUTCOME_UNKNOWN' && (answerable || settled !== undefined)) {
     // Crash repair has no pending result text; the durable question projection
     // still knows whether the interrupted call can take a late answer.
     state = 'ok'
+    questionRow = true
     if (answerable) {
       summary = t('ask.pending')
-      questionRow = true
+      hint = t('ask.pendingDetail')
     } else if (settled?.answers.length === 0) {
       summary = t('ask.closed')
     } else if (settled !== undefined) {
@@ -180,10 +207,11 @@ export function AskQuestionRow({
   } else if ('kind' in block && model.state === 'ok') {
     const text = singleResultText(block)
     if (text !== undefined) {
+      questionRow = true
       const pending = isPendingResult(text)
       if (pending && answerable) {
         summary = t('ask.pending')
-        questionRow = true
+        hint = t('ask.pendingDetail')
       } else if (pending && (settled === undefined || settled.answers.length === 0)) {
         summary = t('ask.closed')
       } else {
@@ -197,17 +225,19 @@ export function AskQuestionRow({
     }
   }
   if (answerable && queuedReply !== undefined && questionRow) {
-    // A queued reply already owns this call's answer: keep the summary accurate
-    // but drop the question row — a second submission would reject with
-    // REPLY_QUEUED, and the admitted reply lands as its own conversation bubble.
+    // A queued reply already owns this call's answer: keep the summary accurate.
+    // The ground stays put (ask-plain-panel-1130) — it carries no answer button
+    // any more, so this row never offers a second submission to reject with
+    // REPLY_QUEUED, and the admitted reply lands as its own bubble below.
     const batch = queuedAnswerBatch(queuedReply, callId)
     if (batch !== null) summary = answeredCountSummary(batch.answers, t)
-    questionRow = false
+    hint = t('ask.closedDetail')
   }
-  if (questionRow) return (
-    <QuestionToolRow t={t} summary={summary}
-      bodyRaw={model.bodyRaw} output={model.output} state={state} inspect={inspect}
-      questions={questions ?? NO_QUESTIONS} />
+  // A row with nothing readable to show has no ground to render: an unreadable
+  // or absent argument record leaves only the raw record itself to fall back on.
+  if (questionRow && questions.length > 0) return (
+    <QuestionToolRow t={t} summary={summary} state={state} inspect={inspect}
+      questions={questions} hint={hint} />
   )
   return (
     <ToolRow

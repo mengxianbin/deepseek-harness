@@ -498,6 +498,15 @@ describe('client bundle purity gate', () => {
     expect(() => resolveId('@deepseek-ai/dsh-spill-policy/notice/internal')).toThrow(/purity/)
   })
 
+  it('inlines only the questions parse leaf, not the user-questions host package', () => {
+    // ask-plain-panel-1130: the recorded-argument reader is a pure fold with
+    // no runtime identity, so the answered transcript row may inline it; the
+    // host package behind it stays a purity error.
+    expect(resolveId('@deepseek-ai/dsh-user-questions/src/questions-parse.ts')).toBeNull()
+    expect(() => resolveId('@deepseek-ai/dsh-user-questions')).toThrow(/purity/)
+    expect(() => resolveId('@deepseek-ai/dsh-user-questions/src/projection.ts')).toThrow(/purity/)
+  })
+
   it('inlines only the plugin market index source address entry', () => {
     expect(resolveId('@deepseek-ai/dsh-plugin-market-index/source')).toBeNull()
     expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index')).toThrow(/purity/)
