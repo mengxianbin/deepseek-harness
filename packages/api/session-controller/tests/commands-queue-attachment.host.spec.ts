@@ -196,23 +196,35 @@ describe('Session queue commands', () => {
     await expectFailure(Promise.resolve().then(() => controller.updateQueue({
       sessionId: agent.id, itemId: brandString<MessageId>('missing'), action: { kind: 'remove' },
     })), 'session/queue-item-not-found')
+    // A next-step row already sits in the live turn's injection position:
+    // steer stays rejected there (steer-superset-1130 kept this edge).
     await expectFailure(Promise.resolve().then(() => controller.updateQueue({
       sessionId: agent.id, itemId: nextStep.id, action: { kind: 'steer' },
     })), 'session/steer-unavailable')
 
+    // Superset (steer-superset-1130): an idle Agent accepts a next-turn row
+    // steer — the row leaves the queue, lands in next-step, and the wake fires.
     Object.assign(agent, { status: 'idle' })
-    await expectFailure(Promise.resolve().then(() => controller.updateQueue({
+    expect(await controller.updateQueue({
       sessionId: agent.id, itemId: queued.id, action: { kind: 'steer' },
-    })), 'session/steer-unavailable')
+    })).toEqual({ accepted: true })
+    expect(steer).toHaveBeenCalledWith(queued)
+    expect(inbox.nextTurn).toHaveLength(0)
+    expect(inbox.nextStep.map(message => message.id)).toContain(queued.id)
+
+    // The idle steer consumed the first queue row, so the edit target below
+    // is a fresh next-turn occurrence.
+    const editable = createUserMessage({ content: [{ type: 'text', text: 'queued' }], source: { kind: 'user' } })
+    inbox.append('next-turn', editable)
     expect(await controller.updateQueue({
       sessionId: agent.id,
-      itemId: queued.id,
+      itemId: editable.id,
       action: { kind: 'edit', content: [{ type: 'text', text: 'edited' }] },
     })).toEqual({ accepted: true })
     expect(inbox.nextTurn[0]?.content).toEqual([{ type: 'text', text: 'edited' }])
     // An edit rewrites content in place, so the occurrence a client addressed
     // by id stays addressable.
-    expect(inbox.nextTurn[0]?.id).toBe(queued.id)
+    expect(inbox.nextTurn[0]?.id).toBe(editable.id)
     expect(await controller.updateQueue({
       sessionId: agent.id, itemId: nextStep.id, action: { kind: 'remove' },
     })).toEqual({ accepted: true })
