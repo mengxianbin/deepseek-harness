@@ -8,8 +8,13 @@
  *
  * 主线侧按新鲜度戳分档（权威文档 = m-note `content/tech/ai/dsh/typecheck-tier-switch-1130.md`）：
  * 戳（上次【不拆】全量绿日期）新鲜（≤7 天）→ 跑 `typecheck:split`【拆】；
- * 戳缺失 / 超期 >7 天 / 非绿 → 该次改跑全量 `pnpm run typecheck`【不拆】（照抄旧
- * lefthook 行 `heavy-io-gate 'pnpm run typecheck'`，闸语义与 watchdog 档不变），
+ * 戳缺失 / 超期 >7 天 / 非绿 → 该次改跑全量 `pnpm run typecheck`【不拆】——**不套
+ * 外层闸**：`typecheck` key = `tsx scripts/build.ts --scope typecheck` 自带进闸 +
+ * 阶段链 yield（门间释放→回队列→再取；每次 re-acquire 重写 owner.json → watchdog
+ * floor-tier 计时复位，单门 < ~10 分钟即可存活）。套外层 `heavy-io-gate` 则
+ * DSH_HEAVY_IO_HELD 嵌套直通让 yield 失效 → 单段持续持闸 → 本机地板红下
+ * ~10 分钟必被 floor-tier 杀（2026-12-01 journal 实证 `tier-kill … why=floor-tier`），
+ * 全量永远跑不完。冻结层照过：token 随推送环境继承。
  * 全量绿才盖新戳。方向只多不少：盖章失败只会导致下次再多跑一次全量，绝不欠账。
  *
  * 分流必须**响亮**：跳过时打一行可见的 skip（验收①要贴"无 typecheck 执行痕迹"
@@ -137,8 +142,11 @@ function main(): number {
   if (!(age <= STAMP_MAX_AGE_DAYS)) {
     const why = stamp === null ? 'freshness stamp MISSING' : `freshness stamp STALE ${String(age)}d > ${String(STAMP_MAX_AGE_DAYS)}d (last full-green ${stamp.date})`
     console.log(`[prepush] RUN FULL typecheck — ${why} — 强制全量【不拆】（mainline-split-1130 分档）`)
-    // 照抄旧 lefthook 行：外层闸 + build.ts 内层闸 = DSH_HEAVY_IO_HELD 嵌套直通（已证形态）。
-    const result = spawnSync(pnpm, [...prefix, 'exec', 'tsx', 'scripts/heavy-io-gate.ts', 'pnpm run typecheck'], { cwd, stdio: 'inherit' })
+    // 直跑不套外层闸：build.ts 自己进闸（ownerCommand 钉聚合命令 = full-typecheck 档
+    // tHard=12952s，不受 258s 热档杀），且 typecheck 声明为阶段链（门间 yieldStage =
+    // 释放→回队列→再取，re-acquire 重写 owner.json → floor-tier 计时复位）。
+    // 套外层闸 = 嵌套直通 → yield 失效 → 单段持续持闸 → 地板红 ~10 分钟必被杀。
+    const result = spawnSync(pnpm, [...prefix, 'run', 'typecheck'], { cwd, stdio: 'inherit' })
     if (result.error !== undefined) throw result.error
     const status = result.status ?? 1
     if (status === 0) {
