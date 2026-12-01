@@ -262,6 +262,34 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     rmSync(join(home, 'session-revive-v2-state.json'))
     expect(syncAlertInbox(start + 60_000)?.unread).toBe(1)
   })
+
+  it('改判 G 读侧: report.entries 发布详情字段 (起止/次数/tokens/会话数/heal/escalated/resolution)', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-'))
+    vi.stubEnv('DSH_HOME', home)
+    const start = 1_700_000_000_000
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(start)), 'utf8')
+    const report = syncAlertInbox(start)
+    const view = report?.entries[0]
+    expect(view).toBeDefined()
+    // 起止: first attempt stamp; the open family's止 is null (freezes at archive).
+    expect(view?.startedAt).toBe(start)
+    expect(view?.endedAt).toBeNull()
+    // 处置与消耗: the same facts the document holds — read side only, writer untouched.
+    expect(view?.attempts).toBe(1)
+    expect(view?.tokens).toBe(100)
+    expect(view?.sessionCount).toBe(1)
+    // 自愈 / 升级 / 结论回填: null-or-default while unresolved.
+    expect(view?.heal).toBeNull()
+    expect(view?.escalated).toBe(false)
+    expect(view?.resolution).toBeNull()
+    // The six-field baseline stays intact (改判 A/B shapes ride along).
+    expect(view?.id).toBeDefined()
+    expect(view?.cause).toBe('zero-token')
+    expect(view?.count).toBe(1)
+    expect(view?.unread).toBe(true)
+    expect(view?.archived).toBe(false)
+    expect(typeof view?.lastAt).toBe('number')
+  })
 })
 
 describe('三通道写侧 API (人工确认 + 结论回填, §七 行动面回路)', () => {

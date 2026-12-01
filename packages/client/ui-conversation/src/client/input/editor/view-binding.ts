@@ -145,7 +145,8 @@ export function installDraftKeymap(
       const g = gate.current
       // Empty-draft accelerated Enter acts on the queue instead of the
       // (empty) draft: the machine rejects empty drafts, so the gesture
-      // steers every still-pending queued message into the running turn.
+      // steers every still-pending queued message into the Agent — waking
+      // it when idle (steer-superset-1130).
       if (accelerated && g.canSteerQueue) {
         keyboard.steerQueue()
         return

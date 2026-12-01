@@ -274,6 +274,24 @@ describe('agent/pre-step', () => {
     expect(reasons).toEqual([{ kind: 'blocked' }])
   })
 
+  it('carries a rejecting gate name into the blocked turn end', async () => {
+    const adapter = new MockAdapter([textResponse('should not run')])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-gated'), { provider: 'mock', model: 'mock' })
+
+    ctx.on('agent/pre-step', async (): Promise<PreStepDecision> => ({ kind: 'reject', gate: 'test-gate' }))
+
+    const reasons: TurnEndReason[] = []
+    ctx.on('session/event', (_s, event: SessionEvent) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'do something' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+
+    // The gate identity lands in the durable reason so a blocked stop stays attributable.
+    expect(adapter.requests).toHaveLength(0)
+    expect(reasons).toEqual([{ kind: 'blocked', gate: 'test-gate' }])
+  })
+
   it('stages inject and steer during pre-step for the entered turn', async () => {
     const adapter = new MockAdapter([textResponse('ok')])
     const ctx = await harness(adapter)

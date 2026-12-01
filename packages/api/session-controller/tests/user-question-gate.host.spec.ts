@@ -157,8 +157,8 @@ describe('A+ gate: unsettled cards hold every new round (判据①)', () => {
 
     const parkedEvents = session!.snapshotEvents()
     expect(parkedEvents.filter(event => event.type === 'step/start')).toHaveLength(0)
-    expect(parkedEvents.filter(event => event.type === 'turn/end').map(event => event.data.reason.kind))
-      .toContain('blocked')
+    expect(parkedEvents.filter(event => event.type === 'turn/end').map(event => event.data.reason))
+      .toContainEqual({ kind: 'blocked', gate: 'user-question' })
     expect(adapter.requests).toHaveLength(0)
     const agent = ctx.agents.get(sessionId)
     expect(agent?.status).toBe('idle')
@@ -268,7 +268,7 @@ describe('A+ gate: pre-claim decision matrix', () => {
     openCard(agent.session)
     expect(unsettledQuestion(ctx, agent)).toBe(true)
     expect(await proposed(ctx, agent, [])).toEqual({ kind: 'open' })
-    expect(await proposed(ctx, agent, [user])).toEqual({ kind: 'park' })
+    expect(await proposed(ctx, agent, [user])).toEqual({ kind: 'park', gate: 'user-question' })
     expect(await proposed(ctx, agent, [reply])).toEqual({ kind: 'open' })
     expect(await proposed(ctx, agent, [reply, user])).toEqual({ kind: 'open' })
 

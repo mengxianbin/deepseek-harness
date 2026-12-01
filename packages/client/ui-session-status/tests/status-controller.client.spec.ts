@@ -97,12 +97,19 @@ it('preserves unlisted child status through metadata updates and main view ackno
   using reference = sessions.retain(childId, { source: 'mainView', facets: { conversation: true } })
   await reference.ready
   expect(sessions.list.getSnapshot().ids).not.toContain(childId)
+  // 点名不改态全链（greenlight-open-clear-1129 判据①后半）：retain 臂勾 → fork
+  // 引擎发布 readMarked → status 折叠并刷出快照——行尾灰勾的唯一数据源。
+  await vi.waitFor(() => {
+    expect(status.getSnapshot().get(childId)?.readMarked).toBe(true)
+  })
   mock.streams.push('sessionStatus/follow', { type: 'changed', state: {
     sessionId: childId, completedTurn: 1, failed: false, readTurn: 1, manualUnread: false,
   } })
   await mock.streams.drained('sessionStatus/follow')
   await vi.waitFor(() => {
-    expect(status.getSnapshot().get(childId)).toMatchObject({ running: false, completionUnread: false })
+    expect(status.getSnapshot().get(childId)).toMatchObject({
+      running: false, completionUnread: false, readMarked: true,
+    })
   })
   reference.release()
   await client.flush()

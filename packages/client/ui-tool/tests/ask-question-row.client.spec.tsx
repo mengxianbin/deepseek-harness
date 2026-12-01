@@ -7,10 +7,18 @@
  * interrupted/failed calls, and generic fallbacks on malformed results.
  *
  * ask-pending-stem-1129 (A案 + 五条修正): an answerable call renders the
- * readable question row — the tool row (raw record) first, the question area
- * (Markdown stems and options on yellow ground) second, default expanded,
- * with no answer button because the composer input panel is the answering
- * entry. The reveal-panel face stays registered but this row never calls it.
+ * readable question row — the question area (Markdown stems and options on
+ * yellow ground) first, default expanded, with no answer button because the
+ * composer input panel is the answering entry. The reveal-panel face stays
+ * registered but this row never calls it.
+ *
+ * ask-plain-panel-1130 (方案二): that readable ground is the row for every
+ * ask verdict — pending, settled, cancelled, interrupted — so the question
+ * half renders byte-identically before and after the answer and the
+ * conversation body never shows IN/OUT JSON. The `ask-json-toggle-1130`
+ * sub-toggle and its ioCard are gone; Inspect is the only route to the raw
+ * record, and only a call whose arguments nothing can read falls back to the
+ * plain row.
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useDisclosure } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/use-disclosure.ts'
@@ -180,19 +188,12 @@ describe('AskQuestionRow', () => {
 
     // The panel row owns no row-wide disclosure target: only its leading
     // glyph toggles the body. 修正⑤: it starts open, so the readable stem is
-    // on screen before any click; ask-json-toggle-1130: the raw record waits
-    // behind its own sub-toggle, collapsed by default.
+    // on screen before any click; ask-plain-panel-1130: there is no raw
+    // record in the body to wait behind any sub-toggle.
     expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('role')).toBeNull()
     expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
-    const rawToggle = view.container.querySelector('[data-question-raw-toggle]')
-    expect(rawToggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-    expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
-
-    // The sub-toggle owns the raw record alone: opening it never disturbs
-    // the readable questions.
-    fireEvent.click(rawToggle as Element)
-    expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: TOGGLE }))
@@ -203,7 +204,8 @@ describe('AskQuestionRow', () => {
     fireEvent.click(screen.getByRole('button', { name: TOGGLE }))
     expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
-    // Reopening the row restores the default: the raw record waits again.
+    // Reopening the row restores the default: the readable questions are up,
+    // still with no JSON anywhere in the body.
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
 
     // 修正①: no answer verb anywhere; the panel face is never called.
@@ -235,7 +237,7 @@ describe('AskQuestionRow', () => {
     expect(revealPanel).not.toHaveBeenCalled()
   })
 
-  it('returns to the readable question row if the pending steer is removed', () => {
+  it('keeps the readable question row while a pending steer is queued and after it lands', () => {
     const block = resultNode(READABLE_ARGS, PENDING_RESULT)
     const batch = [
       { id: 'goal', selected: ['Develop a feature'] },
@@ -247,7 +249,12 @@ describe('AskQuestionRow', () => {
     })} />)
     expect(screen.getByText('1/3 已回答')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
-    expect(view.container.querySelector('[data-question-area]')).toBeNull()
+    // ask-plain-panel-1130: a queued reply owns the answer, but it never
+    // takes the question ground down with it — the row stays readable with
+    // the closed verdict under the options.
+    const queuedArea = view.container.querySelector('[data-question-area]')
+    expect(queuedArea).not.toBeNull()
+    expect(screen.getByText('该问题已结束，结果见下方对话')).toBeTruthy()
 
     view.rerender(<AskQuestionRow {...rowProps(block, {
       answerable: ['c1'], inbox: { 'next-step': [], 'next-turn': [] },
@@ -257,6 +264,7 @@ describe('AskQuestionRow', () => {
     const area = view.container.querySelector('[data-question-area]')
     expect(area).not.toBeNull()
     expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('等待中的问题仍可在输入框中回答')).toBeTruthy()
   })
 
   it('an unrelated queued reply leaves this row answerable', () => {
@@ -285,7 +293,7 @@ describe('AskQuestionRow', () => {
     expect(revealPanel).not.toHaveBeenCalled()
   })
 
-  it('the pending row shows its readable stem and raw record with no panel verb', () => {
+  it('the pending row shows its readable stem with no panel verb and no JSON', () => {
     // The projection lists the call, but this row carries no answer verb:
     // the composer input panel is the answering entry (修正①), so a provider
     // that would refuse a reveal is never asked for one.
@@ -299,33 +307,32 @@ describe('AskQuestionRow', () => {
     const area = view.container.querySelector('[data-question-area]')
     expect(area).not.toBeNull()
     expect(area?.textContent).toContain('What do you want to accomplish?')
-    // ask-json-toggle-1130: the raw record sits behind its sub-toggle.
-    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('"pending":true')
+    // ask-plain-panel-1130: no sub-toggle, no ioCard, no recorded result
+    // text anywhere in the body.
+    expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('"pending"')
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(revealPanel).not.toHaveBeenCalled()
   })
 
-  it('a pending result the projection dropped reads as closed, with no action on its row', () => {
+  it('a pending result the projection dropped reads as closed on its own question ground', () => {
     // The recorded result stays `pending` after the reply, the skip, or the
-    // timeout lands; the projection is what says the question is over.
+    // timeout lands; the projection is what says the question is over. The
+    // ground stays up with the closed verdict (ask-plain-panel-1130) — the
+    // recorded JSON never comes back into the body.
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, PENDING_RESULT))} />)
 
     expect(screen.getByText('已结束')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
     expect(view.container.querySelector('[data-state="ok"]')).not.toBeNull()
-    // Collapsed: the raw sections wait behind the disclosure.
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('该问题已结束，结果见下方对话')).toBeTruthy()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
     expect(screen.queryByText(/"pending"/)).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('What do you want to accomplish?')
-    expect(io?.textContent).toContain('"pending":true')
   })
 
   it('a crash-repaired question keeps its readable stem visible', () => {
@@ -388,12 +395,15 @@ describe('AskQuestionRow', () => {
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(screen.queryByText(/"pending"/)).toBeNull()
 
-    // The readable record is the row's own input/output sections now.
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('What do you want to accomplish?')
-    expect(io?.textContent).toContain('"pending":true')
+    // ask-plain-panel-1130: the readable record is the question ground the
+    // row already showed while it waited — same stems, closed verdict
+    // underneath, and the recorded JSON nowhere in the body.
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('该问题已结束，结果见下方对话')).toBeTruthy()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
   })
 
   it('a reply that settled the call without answers leaves the row closed', () => {
@@ -426,7 +436,7 @@ describe('AskQuestionRow', () => {
     expect(screen.getByText('3/3 已回答')).toBeTruthy()
   })
 
-  it('an answerable row shows the readable question area with the raw record outside it', () => {
+  it('an answerable row shows the readable question area and no raw record anywhere', () => {
     const view = render(<AskQuestionRow {...rowProps(
       resultNode(READABLE_ARGS, PENDING_RESULT),
       { answerable: ['c1'] },
@@ -435,22 +445,24 @@ describe('AskQuestionRow', () => {
     expect(screen.getByText('已继续工作，仍可回答')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
-    // ask-json-toggle-1130: one sub-toggle away, collapsed by default.
-    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    // IN carries the formatted argument JSON verbatim, OUT the result text.
-    expect(io?.textContent).toContain('"question": "What do you want to accomplish?"')
-    expect(io?.textContent).toContain('"question": "Which project should this apply to?"')
-    expect(io?.textContent).toContain(PENDING_RESULT)
-    // The readable stem sits outside the raw record's card:
-    expect(io?.contains(view.container.querySelector('[data-question-area]') as Node)).toBe(false)
+    // ask-plain-panel-1130: the raw record has no seat in the body at all —
+    // no sub-toggle, no ioCard, not one line of the recorded JSON.
+    expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('"question":')
+    expect(view.container.textContent).not.toContain('"pending"')
+    // The readable stem is the whole body, JSON-free top to bottom:
+    expect(view.container.querySelector('[data-question-area]')?.textContent)
+      .toContain('What do you want to accomplish?')
     // No record card: the transcript's paired question list is gone.
     expect(view.container.querySelector('[class*="transcript"]')).toBeNull()
     expect(screen.queryByText('未回答')).toBeNull()
   })
 
-  it('only an answerable row shows the question area', () => {
+  it('a pending row shows the question area whether or not the projection still lists it', () => {
+    // ask-plain-panel-1130: the readable ground no longer keys off the
+    // projection — a pending result the projection dropped still parses its
+    // recorded arguments into the same stems, reading as closed.
     const pending = resultNode(READABLE_ARGS, PENDING_RESULT)
     const answerable = render(<AskQuestionRow {...rowProps(pending, { answerable: ['c1'] })} />)
     expect(answerable.container.querySelector('[data-question-area]')).not.toBeNull()
@@ -459,7 +471,9 @@ describe('AskQuestionRow', () => {
     cleanup()
 
     const plain = render(<AskQuestionRow {...rowProps(pending)} />)
-    expect(plain.container.querySelector('[data-question-area]')).toBeNull()
+    expect(plain.container.querySelector('[data-question-area]')).not.toBeNull()
+    expect(plain.container.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('已结束')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(screen.queryByText(/"pending"/)).toBeNull()
   })
@@ -478,7 +492,7 @@ describe('AskQuestionRow', () => {
     expect(plain.container.querySelector('[data-state="ok"]')).not.toBeNull()
     expect(plain.container.querySelector('[class*="panelButton"]')).toBeNull()
   })
-  it('a running row expands to its raw arguments while the composer waits', () => {
+  it('a running row shows its readable question area while the composer waits', () => {
     const args = JSON.stringify({ questions: [{
       id: 'color',
       question: 'Which color do you prefer?',
@@ -486,38 +500,45 @@ describe('AskQuestionRow', () => {
     }] })
     const view = render(<AskQuestionRow {...rowProps(runningCall(args))} />)
 
+    // ask-plain-panel-1130: the stem is up with no interaction, the waiting
+    // verdict under it, and the recorded arguments never render as JSON.
     expect(screen.getByText('等待回答')).toBeTruthy()
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('Which color do you prefer?')
+    expect(area?.textContent).toContain('Blue')
+    expect(area?.textContent).toContain('Green')
+    expect(screen.getByText('问题已提交，等待你的回答')).toBeTruthy()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('"question": "Which color do you prefer?"')
-    expect(io?.textContent).toContain('Blue')
-    expect(io?.textContent).toContain('Green')
+    expect(view.container.textContent).not.toContain('"question":')
   })
 
-  it('a reader who collapses the raw body keeps it collapsed', () => {
+  it('a reader who collapses the question body keeps it collapsed', () => {
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, answers([
       { id: 'goal', selected: ['Develop a feature'] },
       { id: 'scope', selected: [] },
       { id: 'notes', selected: [] },
     ])))} />)
     expect(screen.getByText('1/3 已回答')).toBeTruthy()
+    expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { expanded: true }))
+    expect(screen.getByRole('button', { expanded: false })).toBeTruthy()
+    expect(screen.queryByText('What do you want to accomplish?')).toBeNull()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: true }))
+    expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
+    expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-    expect(screen.queryByText('What do you want to accomplish?')).toBeNull()
   })
 
-  it('an answered legacy call reads as its answered count with raw sections, no pill', () => {
+  it('an answered legacy call reads as its answered count on the question ground, no pill', () => {
     // The projection never lists a call the blocking legacy tool made, so the
-    // row has nothing to reopen; the answers read back through the row's own
-    // input/output sections.
+    // row has nothing to reopen; its recorded arguments still parse into the
+    // readable ground (ask-plain-panel-1130), with the answers left to the
+    // conversation below rather than repeated here.
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, answers([
       { id: 'goal', selected: ['Develop a feature'] },
       { id: 'scope', selected: [], custom: 'the web app' },
@@ -527,12 +548,12 @@ describe('AskQuestionRow', () => {
     expect(screen.getByText('2/3 已回答')).toBeTruthy()
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('What do you want to accomplish?')
-    expect(io?.textContent).toContain('"answers"')
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('该问题已结束，结果见下方对话')).toBeTruthy()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(screen.queryByText(/"answers"/)).toBeNull()
     expect(screen.queryByText('未回答')).toBeNull()
   })
 
@@ -554,8 +575,11 @@ describe('AskQuestionRow', () => {
     // how many questions carry an answer, so the summary never goes blank.
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, answers([value])))} />)
     expect(screen.getByText(count)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
+    // The count rides the open question ground; the rejected entry never
+    // surfaces as raw JSON anywhere in the body.
+    expect(view.container.querySelector('[data-question-area]')).not.toBeNull()
+    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('"answers"')
   })
 
   it('keeps generic diagnostics when a valid answer result includes a non-text block', () => {
@@ -612,38 +636,39 @@ describe('AskQuestionRow', () => {
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
   })
 
-  it('user cancellation reads as cancelled with its raw diagnostics behind the disclosure', () => {
+  it('user cancellation reads as cancelled on its question ground, diagnostics out of the body', () => {
     // ASK_CANCELLED: the ask_user_question handler's cancel error.
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, null,
       { isError: true, error: { name: 'UserQuestionError', code: 'ASK_CANCELLED' } }))} />)
     expect(screen.getByText('已取消')).toBeTruthy()
     expect(view.container.querySelector('[data-state="ok"]')).not.toBeNull()
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
-    // Collapsed: no raw JSON or error body on screen yet.
+    // ask-plain-panel-1130: the ground stays up with the cancelled verdict —
+    // no raw JSON, no error text, no ioCard anywhere in the body (the record
+    // remains one Inspect click away).
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('本轮已取消，未提交回答')).toBeTruthy()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
     expect(screen.queryByText(/"questions"/)).toBeNull()
     expect(screen.queryByText(/the user cancelled ask_user_question/)).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('What do you want to accomplish?')
-    expect(io?.textContent).toContain('UserQuestionError: ASK_CANCELLED')
+    expect(screen.queryByText(/UserQuestionError/)).toBeNull()
   })
 
-  it('a turn abort reads as stopped with its raw arguments behind the disclosure', () => {
+  it('a turn abort reads as stopped on its question ground, with no raw arguments in the body', () => {
     // ASK_ABORTED: the ask handler's turn-abort settlement.
     const view = render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, null,
       { isError: true, error: { name: 'UserQuestionError', code: 'ASK_ABORTED' } }))} />)
     expect(screen.getByText('已中断')).toBeTruthy()
     expect(view.container.querySelector('[data-state="stopped"]')).not.toBeNull()
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
+    const area = view.container.querySelector('[data-question-area]')
+    expect(area).not.toBeNull()
+    expect(area?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('本轮已中断，未提交回答')).toBeTruthy()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    const io = view.container.querySelector('[class*="ioCard"]')
-    expect(io).not.toBeNull()
-    expect(io?.textContent).toContain('What do you want to accomplish?')
+    expect(view.container.textContent).not.toContain('"questions"')
   })
 
   it.each([
@@ -757,7 +782,7 @@ describe('AskQuestionRow', () => {
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
   })
 
-  it('the tool row holds the raw record above and outside the question area (修正②)', () => {
+  it('the question ground is the whole body, with no raw record beside or inside it (修正② superseded)', () => {
     const view = render(<AskQuestionRow {...rowProps(
       resultNode(READABLE_ARGS, PENDING_RESULT),
       { answerable: ['c1'] },
@@ -767,21 +792,15 @@ describe('AskQuestionRow', () => {
     const area = view.container.querySelector('[data-question-area]')
     expect(toolRow).not.toBeNull()
     expect(area).not.toBeNull()
-    // 先工具行，再题目区: the tool row precedes the question area…
-    const position = toolRow!.compareDocumentPosition(area!)
-    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    // …and the raw JSON lives outside the question area's subtree — one
-    // sub-toggle away, collapsed by default (ask-json-toggle-1130).
-    expect(area!.contains(toolRow)).toBe(false)
+    // 修正② once parked the raw record above the question area; ask-plain-panel-1130
+    // retires that record from the body entirely, so the tool row wraps the
+    // ground itself and carries nothing else.
+    expect(toolRow!.contains(area)).toBe(true)
     expect(area!.querySelector('[class*="ioCard"]')).toBeNull()
-    expect(toolRow!.querySelector('[data-question-raw-toggle]')).not.toBeNull()
+    expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
     expect(toolRow!.querySelector('[class*="ioCard"]')).toBeNull()
-    fireEvent.click(toolRow!.querySelector('[data-question-raw-toggle]') as Element)
-    expect(toolRow!.textContent).toContain('"pending"')
-    expect(toolRow!.textContent).toContain('"question": "What do you want to accomplish?"')
-    // Opening the raw record leaves the question area untouched.
-    expect(area).not.toBeNull()
-    expect(area!.querySelector('[class*="ioCard"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('"pending"')
+    expect(view.container.textContent).not.toContain('"question":')
   })
 
   it('stems and options render as Markdown, unclipped (修正④)', () => {
@@ -808,31 +827,52 @@ describe('AskQuestionRow', () => {
     expect(area?.textContent).not.toContain('![shot]')
   })
 
-  it('the raw record collapses by default and opens on its own, away from the questions (ask-json-toggle-1130)', () => {
-    const view = render(<AskQuestionRow {...rowProps(
+  it('the question ground renders byte-identically before and after the answer (ask-plain-panel-1130)', () => {
+    // The whole point of 方案二: answering never re-renders the question
+    // half. The same recorded arguments feed both states through the same
+    // reader, so the stems and options are the same DOM text either way —
+    // only the verdict line under them swaps, and neither side carries JSON.
+    const answered = [
+      { id: 'goal', selected: ['Develop a feature'] },
+      { id: 'scope', selected: [], custom: 'the web app' },
+      { id: 'notes', selected: [] },
+    ]
+    const pendingView = render(<AskQuestionRow {...rowProps(
       resultNode(READABLE_ARGS, PENDING_RESULT),
       { answerable: ['c1'] },
     )} />)
+    const pendingArea = pendingView.container.querySelector('[data-question-area]')
+    expect(pendingArea).not.toBeNull()
+    expect(pendingArea?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('等待中的问题仍可在输入框中回答')).toBeTruthy()
+    cleanup()
 
-    // Default: the readable questions are up, the raw record is not.
-    const area = view.container.querySelector('[data-question-area]')
-    const toggle = view.container.querySelector('[data-question-raw-toggle]')
-    expect(area).not.toBeNull()
-    expect(toggle).not.toBeNull()
-    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
-    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-    expect(area?.textContent).toContain('What do you want to accomplish?')
+    const settledView = render(<AskQuestionRow {...rowProps(
+      resultNode(READABLE_ARGS, answers(answered)),
+      { settled: { c1: answered } },
+    )} />)
+    const settledArea = settledView.container.querySelector('[data-question-area]')
+    expect(settledArea).not.toBeNull()
+    expect(settledArea?.textContent).toContain('What do you want to accomplish?')
+    expect(screen.getByText('该问题已结束，结果见下方对话')).toBeTruthy()
 
-    // Opening the raw record leaves the questions exactly where they were.
-    fireEvent.click(toggle as Element)
-    expect(view.container.querySelector('[data-question-raw-toggle]')?.getAttribute('aria-expanded')).toBe('true')
-    expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
-    expect(view.container.querySelector('[data-question-area]')).toBe(area)
+    // Same question half, verbatim — the panel the reader saw while the
+    // question waited is the panel they see after it closed. Only the hint
+    // line under it swaps verdicts, so it stays out of the comparison.
+    const questionHalf = (area: Element | null): string => Array.from(area?.children ?? [])
+      .filter(child => !child.hasAttribute('data-question-hint'))
+      .map(child => child.textContent ?? '')
+      .join('')
+    expect(questionHalf(settledArea)).toBe(questionHalf(pendingArea))
+    expect(questionHalf(pendingArea)).toContain('What do you want to accomplish?')
+    expect(screen.getByText('2/3 已回答')).toBeTruthy()
 
-    // …and closing it again hides only the JSON.
-    fireEvent.click(view.container.querySelector('[data-question-raw-toggle]') as Element)
-    expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
-    expect(view.container.querySelector('[data-question-raw-toggle]')?.getAttribute('aria-expanded')).toBe('false')
-    expect(view.container.querySelector('[data-question-area]')).toBe(area)
+    // Neither state puts the record back into the conversation body.
+    for (const view of [pendingView, settledView]) {
+      expect(view.container.querySelector('[data-question-raw-toggle]')).toBeNull()
+      expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
+      expect(view.container.textContent).not.toContain('"pending"')
+      expect(view.container.textContent).not.toContain('"answers"')
+    }
   })
 })

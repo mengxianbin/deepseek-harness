@@ -30,6 +30,7 @@ const LIGHT_KEYS = {
   green: 'eventLoop.light.green',
   yellow: 'eventLoop.light.yellow',
   red: 'eventLoop.light.red',
+  gray: 'eventLoop.light.gray',
 } as const
 
 type SliceKey = (typeof SLICE_KEYS)[keyof typeof SLICE_KEYS]
@@ -51,7 +52,9 @@ const P99_WARN_MS = 250
 const MAX_BAD_MS = 2000
 
 /** Design §二 thresholds drawn as the two dashed lines (static copy beside the gauge too). */
-function formatDelay(ms: number): string {
+function formatDelay(ms: number | null | undefined): string {
+  // 无数据态（eventloop-nodata-lamp-1129）：null 读数显 `—`，⛔ 不折 0 假读数。
+  if (ms == null) return '—'
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
 }
 
@@ -71,13 +74,22 @@ function formatClock(at: number): string {
 function Sparkline({ history }: { history: EventLoopStateView['history'] }) {
   if (history.length < 2) return null
   const points = history.slice(-60)
-  const peak = Math.max(MAX_BAD_MS * 1.1, ...points.map(point => Math.max(point.p99, point.max)))
+  // 无数据窗（p99/max null）不进序列：⛔ 不折 0 假读数；x 仍按原 index 算，
+  // 折线跨缺口直连（时间轴不失真）。全灰历史 = 无线可画 → 整块不渲染。
+  const series = points
+    .map((point, index) => ({ point, index }))
+    .filter(({ point }) => point.p99 !== null && point.max !== null)
+  if (series.length < 2) return null
+  const peak = Math.max(
+    MAX_BAD_MS * 1.1,
+    ...series.map(({ point }) => Math.max(point.p99 as number, point.max as number)),
+  )
   const x = (index: number): number => (index / Math.max(1, points.length - 1)) * SPARK_WIDTH
   const y = (value: number): number => SPARK_HEIGHT - (value / peak) * SPARK_HEIGHT
-  const line = points.map((point, index) => `${x(index).toFixed(1)},${y(point.max).toFixed(1)}`).join(' ')
-  const spikes = points
-    .map((point, index) => ({ point, index }))
-    .filter(({ point }) => point.max > MAX_BAD_MS || point.over)
+  const line = series
+    .map(({ point, index }) => `${x(index).toFixed(1)},${y(point.max as number).toFixed(1)}`)
+    .join(' ')
+  const spikes = series.filter(({ point }) => (point.max as number) > MAX_BAD_MS || point.over)
   return (
     <svg
       className={css.spark} viewBox={`0 0 ${String(SPARK_WIDTH)} ${String(SPARK_HEIGHT)}`}
@@ -87,7 +99,7 @@ function Sparkline({ history }: { history: EventLoopStateView['history'] }) {
       <line className={css.threshold} x1="0" x2={String(SPARK_WIDTH)} y1={y(MAX_BAD_MS)} y2={y(MAX_BAD_MS)} />
       <polyline className={css.sparkLine} points={line} />
       {spikes.map(({ point, index }) => (
-        <circle key={point.at} className={css.spikeDot} cx={x(index)} cy={y(point.max)} r="2.5" />
+        <circle key={point.at} className={css.spikeDot} cx={x(index)} cy={y(point.max as number)} r="2.5" />
       ))}
     </svg>
   )
@@ -103,7 +115,9 @@ function Timeline({ events, t }: { events: readonly TimelineEventView[]; t: Even
           ? t('eventLoop.event.spike', { max: String(Math.round(event.max ?? 0)) })
           : event.kind === 'red'
             ? t('eventLoop.event.red')
-            : t('eventLoop.event.recover', { duration: formatDuration(event.redMs ?? 0) })
+            : event.kind === 'unavailable'
+              ? t('eventLoop.event.unavailable')
+              : t('eventLoop.event.recover', { duration: formatDuration(event.redMs ?? 0) })
         const attributed = event.kind === 'spike' && event.slices !== undefined && event.slices.length > 0
           ? ` · ${event.slices.map(slice => sliceLabel(slice, t)).join(' / ')}`
           : ''
@@ -176,9 +190,10 @@ export function EventLoopHealthCard({ t }: EventLoopHealthCardProps) {
             <span className={`${css.dot} ${css[`dot_${loop.light}`] ?? ''}`} aria-hidden="true" />
             <span className={css.gaugeLabel}>{t(LIGHT_KEYS[loop.light])}</span>
             <span className={css.hint}>
-              {loop.consecutiveNormal > 0
+              {/* 灰态（无数据）不显 streak：计数已停表，报「连续 N 窗」是过期话。 */}
+              {loop.light !== 'gray' && (loop.consecutiveNormal > 0
                 ? t('eventLoop.streak', { n: String(loop.consecutiveNormal) })
-                : t('eventLoop.streakOver', { n: String(loop.consecutiveOver) })}
+                : t('eventLoop.streakOver', { n: String(loop.consecutiveOver) }))}
             </span>
           </div>
           <p className={css.rules}>{t('eventLoop.rules')}</p>

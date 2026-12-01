@@ -25,9 +25,11 @@ interface HarnessOptions {
   readonly selected?: boolean
   /** Whether the reading baseline is ready at install time. */
   readonly ready?: boolean
+  /** Whether the fork engine holds the Session's unread completion (点名不改态 gate). */
+  readonly holdsUnread?: boolean
 }
 
-function harness({ manual = false, completedTurn = 1, selected = true, ready = true }: HarnessOptions = {}) {
+function harness({ manual = false, completedTurn = 1, selected = true, ready = true, holdsUnread = false }: HarnessOptions = {}) {
   const ctx = new Context()
   roots.push(ctx)
   const id = SessionId('viewed')
@@ -59,7 +61,8 @@ function harness({ manual = false, completedTurn = 1, selected = true, ready = t
   vi.stubGlobal('cancelAnimationFrame', () => { frame = undefined })
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-  installReadingAcknowledgements(ctx, { list, binding: () => binding }, { state, acknowledge: mark })
+  let holds = holdsUnread
+  installReadingAcknowledgements(ctx, { list, binding: () => binding }, { state, acknowledge: mark }, () => holds)
   const paint = async () => {
     const callback = frame
     frame = undefined
@@ -80,7 +83,8 @@ function harness({ manual = false, completedTurn = 1, selected = true, ready = t
     binding = bind()
     list.set({ ...list.getSnapshot() })
   }
-  return { ctx, id, state, body, lifecycle, list, mark, paint, focus, visible, session, record, select, rebind }
+  return { ctx, id, state, body, lifecycle, list, mark, paint, focus, visible, session, record, select, rebind,
+    setHolds: (value: boolean) => { holds = value } }
 }
 
 it('waits for a focused visible main view and an open Session before acknowledging', async () => {
@@ -288,4 +292,20 @@ it('acknowledges a completed turn only after the body advances to the next turn'
   start(3)
   await b.paint()
   expect(b.mark).toHaveBeenCalledExactlyOnceWith(b.id, 2, false)
+})
+
+// 复现 greenlight-open-clear-1129 腿②：打开一个 fork 引擎仍持未读事实的会话时，打开路径
+// 零写入——不推进 Host readTurn（板行判据③「打开路径不再无条件推进 readTurn」的在场断言）。
+it('writes no reading state while the fork engine holds the unread completion (点名不改态)', async () => {
+  const b = harness({ holdsUnread: true })
+  await b.paint()
+  expect(b.mark).not.toHaveBeenCalled()
+  // The fork fact drops (a real transition supersedes it): the pending entry acks.
+  b.setHolds(false)
+  b.focus.mockReturnValue(false)
+  window.dispatchEvent(new Event('blur'))
+  b.focus.mockReturnValue(true)
+  window.dispatchEvent(new Event('focus'))
+  await b.paint()
+  expect(b.mark).toHaveBeenCalledExactlyOnceWith(b.id, 1, false)
 })

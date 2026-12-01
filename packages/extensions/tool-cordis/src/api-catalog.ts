@@ -6584,7 +6584,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AlertInboxEntryView',
-    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n}',
+    declaration: 'export interface AlertInboxEntryView {\n    readonly id: string;\n    readonly cause: string;\n    readonly lastAt: number;\n    readonly count: number;\n    readonly unread: boolean;\n    readonly archived: boolean;\n    readonly startedAt: number;\n    readonly endedAt: number | null;\n    readonly attempts: number;\n    readonly tokens: number;\n    readonly sessionCount: number;\n    readonly heal: string | null;\n    readonly escalated: boolean;\n    readonly resolution: {\n        readonly at: number;\n        readonly ref: string;\n        readonly note?: string;\n    } | null;\n}',
   },
   {
     name: 'AlertInboxReport',
@@ -9228,7 +9228,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreClaimDecision',
-    declaration: 'export type PreClaimDecision = {\n    kind: \'open\';\n} | {\n    kind: \'park\';\n};',
+    declaration: 'export type PreClaimDecision = {\n    kind: \'open\';\n} | {\n    kind: \'park\';\n    gate?: string;\n};',
   },
   {
     name: 'PreparedAdapterCall',
@@ -9268,7 +9268,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreStepDecision',
-    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n};',
+    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n    gate?: string;\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n};',
   },
   {
     name: 'PreToolDecision',
@@ -11520,7 +11520,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TurnEndReasonMap',
-    declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
+    declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n        gate?: string;\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
   },
   {
     name: 'TurnStartInput',

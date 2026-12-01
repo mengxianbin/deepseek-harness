@@ -642,7 +642,10 @@ export class SessionCommandController {
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
-    if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
+    // steer is a superset (steer-superset-1130): an idle Agent wakes through
+    // agent.steer(), so only a next-step row — already in the injection
+    // position of the live turn — stays rejected.
+    if (request.action.kind === 'steer' && target !== 'next-turn') {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
     switch (request.action.kind) {

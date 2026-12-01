@@ -30,25 +30,9 @@ changes:
     previous: null
     after: "e7ba40f596c1c7ac5b71b6771bbbff94ff6aa15b707b428e6a9ae4eb23a288af"
     decision: same-version
-  - root: "event:agent/inbox/spliced"
-    previous: "2026-10-13-user-rpc-principal"
-    after: "881b52a84f5e13a8ff3703758598ad7e6983cb1be39ee91ee3999f32242b97b5"
-    decision: same-version
-  - root: "event:developer/message"
-    previous: "2026-10-13-user-rpc-principal"
-    after: "ab19fe7c704c018e8eecf88e0b2a28a955cc5305cc8ce3aa889e02d240097824"
-    decision: same-version
-  - root: "event:session/title-llm-request"
-    previous: "2026-10-13-user-rpc-principal"
-    after: "e0b6cd7032482775aad7db3938d76ff82d4ad0e68985afbe7c436078d61ddd28"
-    decision: same-version
   - root: "event:turn/end"
     previous: "2026-09-16-session-format-v4"
     after: "646fdf2b4a68177bcfd78cdd68e0a70dd74bcdabfa5665967639a7467b92ffc8"
-    decision: same-version
-  - root: "event:user/message"
-    previous: "2026-10-13-user-rpc-principal"
-    after: "7d522e4456b1f60bdb8aeeeb9b0f85fda07bcdb330653501a0749bf8dd1bda80"
     decision: same-version
 ```
 
