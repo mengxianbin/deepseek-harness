@@ -315,6 +315,10 @@
     "scripts/*.client.spec.ts",
     "scripts/client-bundle-css.spec.ts",
     "packages/typert/generator/tests/fixtures/**",
+    // typecheck:split 的车引载体（mainline-split-1130）：为分片补增强面而 import
+    // 大量 client 面源文件——host/client 两面互斥（见文件头），全量程序收它必出
+    // TS6307；类型检查由三份分片配置的 include 承担（车引进每片，spec 断言钉住）。
+    "scripts/typecheck-split-vehicle.ts",
     "scripts/client-bundle-purity.spec.ts"
   ],
   "references": [
