@@ -102,6 +102,9 @@ function harness(overrides: Partial<Parameters<typeof runAutoBuildExec>[0]> = {}
   })
   const collect = vi.fn(async (): Promise<RestartSignalJudgment> => judgment('NEED_BUILD', 'h1'))
   const listCohort = vi.fn(async (): Promise<readonly CohortEntry[]> => [])
+  // Alignment-gate seam: fixture trees are not git repos, so the suite hands the
+  // gate a constant HEAD; the alignment cases below override it per scenario.
+  const readGitHead = vi.fn((_repository: string): string => 'fixture-head-0')
   const run = (extra: Partial<Parameters<typeof runAutoBuildExec>[0]> = {}): Promise<number> =>
     runAutoBuildExec({
       repositoryRoot: root,
@@ -112,6 +115,7 @@ function harness(overrides: Partial<Parameters<typeof runAutoBuildExec>[0]> = {}
       launch,
       collect,
       listCohort,
+      readGitHead,
       stableMs: 0,
       heartbeatMs: 60_000,
       buildingMarker: () => false,
@@ -120,7 +124,7 @@ function harness(overrides: Partial<Parameters<typeof runAutoBuildExec>[0]> = {}
       ...overrides,
       ...extra,
     })
-  return { root, lines, journal, say, warn, children, launch, collect, listCohort, run }
+  return { root, lines, journal, say, warn, children, launch, collect, listCohort, readGitHead, run }
 }
 
 /** The linked cohort fixture: own tree + a manifest-less tree + a matched tree
@@ -159,10 +163,20 @@ function cohortFor(root: string): readonly CohortEntry[] {
   ]
 }
 
-function accountOf(root: string): Record<string, { outcome?: string; failures?: number; stall?: unknown }> {
+interface FixtureSeat {
+  outcome?: string
+  failures?: number
+  stall?: unknown
+  lastAttemptAt?: string
+  lastFailedHead?: string | null
+  align?: string | null
+  giveUp?: boolean
+}
+
+function accountOf(root: string): Record<string, FixtureSeat> {
   const path = join(root, '.dsh-build', 'linked-build-state.json')
   if (!existsSync(path)) return {}
-  return (JSON.parse(readFileSync(path, 'utf8')) as { repos?: Record<string, { outcome?: string; failures?: number; stall?: unknown }> }).repos ?? {}
+  return (JSON.parse(readFileSync(path, 'utf8')) as { repos?: Record<string, FixtureSeat> }).repos ?? {}
 }
 
 afterEach(() => {
@@ -607,5 +621,120 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     await expect(h.run()).resolves.toBe(0)
     expect(h.launch).not.toHaveBeenCalled()
     expect(listCohort).toHaveBeenCalledTimes(1)
+  })
+})
+
+/* ── 对齐门 (linked-build-retry-align-1201): build condition = source changed ─ */
+
+describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)', () => {
+  /** Two hours ago — past the 60min-capped cooldown for any failure count, so
+   * the ONLY gate that can stop these fixtures is the new alignment gate. */
+  const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString()
+
+  /** Plant a failed linked seat for the drifted fixture tree under `root`. */
+  function writeSeat(root: string, tree: string, seat: FixtureSeat): void {
+    mkdirSync(join(root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(root, '.dsh-build', 'linked-build-state.json'), JSON.stringify({
+      version: 1, repos: { [tree]: seat },
+    }), 'utf8')
+  }
+
+  /** A linked-only NEED_BUILD judgment (routes straight to the per-tree leg). */
+  const linkedOnly = async (): Promise<RestartSignalJudgment> =>
+    ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) })
+
+  it('判据① HEAD unchanged + last failed → NO spawn; journal linked-skip source-unchanged; lastAttemptAt does not advance', async () => {
+    const root = tempRoot('auto-build-align-')
+    const tree = linkedTree(root)
+    const lastAttemptAt = hoursAgo(2)
+    writeSeat(root, tree, { failures: 5, outcome: 'failed', lastAttemptAt, stall: null, lastFailedHead: 'fixture-head-0' })
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('source unchanged: no dispatch allowed') },
+      collect: linkedOnly,
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.includes('linked-skip source-unchanged'))).toBe(true)
+    expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
+    const seat = accountOf(root)[tree]!
+    expect(seat.lastAttemptAt).toBe(lastAttemptAt)
+    expect(seat.failures).toBe(5)
+    expect(seat.outcome).toBe('failed')
+  })
+
+  it('判据② HEAD changed → dispatches as before; success zeroing clears the alignment seats', async () => {
+    const root = tempRoot('auto-build-align-')
+    const tree = linkedTree(root)
+    writeSeat(root, tree, { failures: 5, outcome: 'failed', lastAttemptAt: hoursAgo(2), stall: null, lastFailedHead: 'H-STALE' })
+    const runCaptured = vi.fn(async (_command: string, runOptions: SpawnOptions): Promise<CapturedRun> => {
+      writeLinkedManifest(String(runOptions.cwd), LINKED_NEXT_TIME)
+      return { code: 0, stdout: 'linked ok\n', stderr: '' }
+    })
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      readGitHead: () => 'H-NEW',
+      collect: linkedOnly,
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(runCaptured).toHaveBeenCalledTimes(1)
+    expect(h.lines.some(line => line.includes(`linked-build repo=${tree} reason=linked-drift`))).toBe(true)
+    expect(h.lines.some(line => line.includes(`linked-build-done repo=${tree}`))).toBe(true)
+    const seat = accountOf(root)[tree]!
+    expect(seat.failures).toBe(0)
+    expect(seat.lastFailedHead).toBeNull()
+    expect(seat.align).toBeNull()
+    expect(seat.giveUp).toBe(false)
+  })
+
+  it('判据③ git unreadable → PARKED: no spawn, journal linked-align-unknown, seat align=unknown (fail-closed at the gate, resumable — never a permanent stop)', async () => {
+    const root = tempRoot('auto-build-align-')
+    const tree = linkedTree(root)
+    const lastAttemptAt = hoursAgo(2)
+    writeSeat(root, tree, { failures: 2, outcome: 'failed', lastAttemptAt, stall: null, lastFailedHead: 'fixture-head-0' })
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('git unreadable: must not dispatch') },
+      readGitHead: () => { throw new Error('git rev-parse HEAD exit=128 stderr=fatal: not a git repository') },
+      collect: linkedOnly,
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.includes('linked-align-unknown'))).toBe(true)
+    expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
+    const seat = accountOf(root)[tree]!
+    expect(seat.align).toBe('unknown')
+    expect(seat.lastAttemptAt).toBe(lastAttemptAt)
+    expect(seat.failures).toBe(2)
+  })
+
+  it('判据④ failures over the give-up threshold (0) with the source unchanged → 连败待人工 seat booked, no spawn', async () => {
+    const root = tempRoot('auto-build-align-')
+    const tree = linkedTree(root)
+    writeSeat(root, tree, { failures: 1, outcome: 'failed', lastAttemptAt: hoursAgo(2), stall: null, lastFailedHead: 'fixture-head-0' })
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('give-up seat: no dispatch allowed') },
+      collect: linkedOnly,
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.includes('linked-give-up'))).toBe(true)
+    expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
+    const seat = accountOf(root)[tree]!
+    expect(seat.giveUp).toBe(true)
+    expect(seat.failures).toBe(1)
+  })
+
+  it('判据⑤ own-tree build path never touches the alignment gate (readGitHead not called)', async () => {
+    const h = harness({ collect: async () => judgment('NEED_BUILD', 'h1') })
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build')
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    expect(h.readGitHead).not.toHaveBeenCalled()
   })
 })

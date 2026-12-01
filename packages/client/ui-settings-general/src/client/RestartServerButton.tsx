@@ -192,6 +192,13 @@ export function RestartServerButton({ t, configured, runningSessions, wide, sign
           className={clsx(css.restart, wide ? css.restartWide : css.restartRail, lit && css.restartLit)}
           aria-label={label}
           data-restart-signal={lit ? signal.state : undefined}
+          // Optional color-tier seat (restart-lamp-buildfail-red-1201): the
+          // linked tree's confirmed build state rides a SECOND attribute so
+          // `linkedBuild: 'failed'` can read red instead of falling through to
+          // the amber `.restartLit` default. `undefined` writes NO attribute —
+          // an absent seat (old Host, unconfirmed pair) keeps today's amber
+          // lamp exactly, so the degraded wire can only ever be a non-red.
+          data-linked-build={lit ? signal.linkedBuild : undefined}
           onClick={openConfirm}
         >
           {wide || !lit
