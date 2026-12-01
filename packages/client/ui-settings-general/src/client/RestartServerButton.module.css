@@ -64,6 +64,20 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* Linked-tree build tier (restart-lamp-buildfail-red-1201): the optional
+   `data-linked-build` seat written by RestartServerButton.tsx splits the two
+   NEED_BUILD readings apart — a linked tree that FAILED to rebuild reads red,
+   one still rebuilding reads the same gray as `BUILDING`, and an absent seat
+   (old Host / unconfirmed pair) falls through to the amber `.restartLit`
+   above. Never a false red: no attribute, no rule. */
+.restart[data-linked-build='failed'] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.restart[data-linked-build='building'] {
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* The lit status dot centered in the rail button (RestartServerButton.tsx).
    The per-state hue is painted on the BUTTON via .restartLit /
    .restart[data-restart-signal]; `:where()` keeps this selector at zero
