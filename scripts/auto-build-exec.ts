@@ -61,7 +61,7 @@
  * so `~/.dsh` stays the single state face).
  * @module auto-build-exec
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import type { SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -110,6 +110,12 @@ const DEFAULT_STABLE_MS = 15_000
 
 /** Default heartbeat cadence while the execution period is held (⑤③). */
 const DEFAULT_HEARTBEAT_MS = 60_000
+
+/** Failures at/above which the give-up seat (`连败待人工`) is booked while the
+ * source is unchanged — **0** (user ruling 2026-12-01: 「give up 阈值，我建议 0…
+ * 构建条件 从来不应该是 次数，而是 待构建的 内容 变了」): any failure with an
+ * unchanged HEAD parks the tree as give-up; a source change un-parks it. */
+const LINKED_GIVEUP_AT_FAILURES = 0
 
 /** Per-tree linked account file (schema kept; writers = this executor + the
  * watchdog's `driftLogged` dedup field, serialized by {@link LINKED_STATE_LOCK}). */
@@ -168,6 +174,16 @@ export interface LinkedRepoState {
   outcome?: string | null
   stall?: { readonly manifestTime: string } | null
   driftLogged?: unknown
+  /** git HEAD at the last failed attempt (pre-claim writes it; every success
+   * / stall zeroing clears it) — the alignment gate compares against this. */
+  lastFailedHead?: string | null
+  /** `'unknown'` while the git read itself fails: build dispatch is parked
+   * (git is the prerequisite of any version-correct build) and the lamp face
+   * may read this seat for its red. Cleared on the next readable HEAD. */
+  align?: string | null
+  /** Give-up seat (`连败待人工`): failures over {@link LINKED_GIVEUP_AT_FAILURES}
+   * while the source is unchanged; a source change un-parks it. */
+  giveUp?: boolean
 }
 
 /** The linked account document. */
@@ -196,6 +212,9 @@ export interface AutoBuildExecOptions {
   readonly runCaptured?: (commandLine: string, options: SpawnOptions) => Promise<CapturedRun>
   /** Cohort reader; defaults to `signal-cli --list-cohort` (DSH_HOME pinned). */
   readonly listCohort?: () => Promise<readonly CohortEntry[]>
+  /** Git HEAD reader for the alignment gate; defaults to `git rev-parse HEAD`
+   * in the linked tree (throw = unreadable, parked loudly — never guessed). */
+  readonly readGitHead?: (repository: string) => string
   /** Single-instance acquire; defaults to the per-tree named pipe. */
   readonly acquireInstance?: () => Promise<InstanceLease | undefined>
   /** INIT in-flight probe; defaults to the O-1103 liveness read. */
@@ -500,6 +519,21 @@ function foldJournalTail(capture: CapturedRun): string {
   return `${capture.stdout}\n${capture.stderr}`.replace(/\s+/g, ' ').trim().slice(-LINKED_JOURNAL_TAIL_CHARS)
 }
 
+/** Alignment-gate HEAD reader (production default): one synchronous
+ * `git rev-parse HEAD` in the linked tree — milliseconds, one read per
+ * dispatch decision, zero timers. A missing repo / failed command throws; the
+ * gate parks the tree loudly (`linked-align-unknown`) instead of guessing —
+ * git is the prerequisite of any version-correct build (user ruling
+ * 2026-12-01: 「git 能力失效，重试 build 更没有意义了」). */
+function defaultReadGitHead(repository: string): string {
+  const result = spawnSync('git', ['-C', repository, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true })
+  if (result.error !== undefined) throw new Error(`git rev-parse HEAD failed: ${result.error.message}`)
+  if (result.status !== 0) throw new Error(`git rev-parse HEAD exit=${String(result.status)} stderr=${(result.stderr ?? '').trim()}`)
+  const head = (result.stdout ?? '').trim()
+  if (head === '') throw new Error('git rev-parse HEAD returned an empty HEAD')
+  return head
+}
+
 /* ── 2 re-judge → stability window → one gated build (own leg) ──────────── */
 
 /** Decide from ONE fresh judgment. Build-worthy states must first survive the
@@ -701,6 +735,52 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       if (ageMs !== undefined && ageMs < linkedCooldownMs(failures)) continue
     }
 
+    // ④ alignment gate (linked-build-retry-align-1201): the dispatch condition
+    //    is "the content to build changed", never a retry count — compare this
+    //    tree's HEAD against the one booked at its last failure. One synchronous
+    //    read per dispatch decision; no timer, no queue, and a skip costs one
+    //    spawn LESS (availability gate §二: net-positive on gate occupancy).
+    let head: string
+    try {
+      head = o.readGitHead(repo)
+    } catch (error) {
+      // Git unreadable = the prerequisite of a version-correct build is gone:
+      // PARK the build (user ruling 2026-12-01 「git 能力失效，重试 build 更没有
+      // 意义了」) — not a permanent stop: the next readable HEAD resumes on its
+      // own. Book `align=unknown` for the lamp face; lastAttemptAt untouched.
+      await mutateLinkedState(o.stampDirectory, (target) => { target.align = 'unknown' }, repo)
+      o.journal(`linked-align-unknown repo=${repo} error=${errorText(error)}`)
+      continue
+    }
+    if (typeof seat.lastFailedHead === 'string' && seat.lastFailedHead === head) {
+      // Source unchanged since the last failure: ZERO tolerance — no spawn, no
+      // gate queue, lastAttemptAt does NOT advance. Failures over the give-up
+      // threshold book the `连败待人工` seat (un-parked by a source change).
+      const failuresNow = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
+      const wantGiveUp = failuresNow > LINKED_GIVEUP_AT_FAILURES
+      const wantAlignClear = seat.align !== undefined && seat.align !== null
+      if ((wantGiveUp && seat.giveUp !== true) || wantAlignClear) {
+        await mutateLinkedState(o.stampDirectory, (target) => {
+          if (wantGiveUp) target.giveUp = true
+          if (wantAlignClear) target.align = null
+        }, repo)
+        if (wantGiveUp && seat.giveUp !== true) {
+          o.journal(`linked-give-up repo=${repo} failures=${failuresNow} (source unchanged; parked until the source changes)`)
+        }
+      }
+      o.journal(`linked-skip source-unchanged repo=${repo} head=${head}`)
+      continue
+    }
+    // HEAD moved = the content to build changed → un-park the give-up / align
+    // seats right away (the cooldown above keeps its cadence unchanged; the
+    // pre-claim below books the new failure HEAD).
+    if (seat.giveUp === true || (seat.align !== undefined && seat.align !== null)) {
+      await mutateLinkedState(o.stampDirectory, (target) => {
+        target.giveUp = false
+        target.align = null
+      }, repo)
+    }
+
     // ⑤ pre-claim BEFORE the run (build killed mid-flight still lands in cooldown),
     //    then the dispatch line the linked lamp reads (`linkedEventOf`).
     const failuresBefore = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
@@ -710,6 +790,11 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       target.lastAttemptAt = new Date().toISOString()
       target.outcome = 'failed'
       target.failures = failuresBefore + 1
+      // The alignment anchor: this attempt is dispatched FOR this HEAD — a
+      // later failure compares against it; success zeroing clears it.
+      target.lastFailedHead = head
+      target.giveUp = false
+      target.align = null
     }, repo)
     o.journal(`linked-build repo=${repo} reason=linked-drift`)
     o.say(`auto-build-exec: linked-build repo=${repo}`)
@@ -729,6 +814,10 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
         target.outcome = 'ok'
         target.failures = 0
         target.stall = { manifestTime: manifestTime ?? 'unknown' }
+        // Success zeroing clears the alignment seats too (schema keeps keys).
+        target.lastFailedHead = null
+        target.align = null
+        target.giveUp = false
       }, repo)
       o.journal(`linked-build-stall repo=${repo} manifestTime=${manifestTime ?? 'unknown'} (manifest time did not move; stop dispatching this tree)`)
       continue
@@ -739,6 +828,10 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       // A stamping success explicitly clears any stall seat: the tree is
       // dispatchable again on the next drift (schema keeps the key present).
       target.stall = null
+      // Success zeroing clears the alignment seats too (schema keeps keys).
+      target.lastFailedHead = null
+      target.align = null
+      target.giveUp = false
     }, repo)
     o.journal(`linked-build-done repo=${repo} manifestTime=${timeAfter}`)
   }
@@ -758,6 +851,7 @@ interface NormalizedExec extends AutoBuildExecOptions {
   readonly launch: BuildLauncher
   readonly runCaptured: (commandLine: string, options: SpawnOptions) => Promise<CapturedRun>
   readonly listCohort: () => Promise<readonly CohortEntry[]>
+  readonly readGitHead: (repository: string) => string
   readonly acquireInstance: () => Promise<InstanceLease | undefined>
   readonly buildingMarker: () => boolean
   readonly ownBaseline: () => boolean
@@ -797,6 +891,7 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
     launch: options.launch ?? defaultLaunch,
     runCaptured: options.runCaptured ?? defaultRunCaptured,
     listCohort: options.listCohort ?? ((): Promise<readonly CohortEntry[]> => defaultListCohort(repositoryRoot)),
+    readGitHead: options.readGitHead ?? defaultReadGitHead,
     acquireInstance: options.acquireInstance ?? ((): Promise<InstanceLease | undefined> => acquireSingleInstance(repositoryRoot)),
     buildingMarker: options.buildingMarker ?? ((): boolean => readBuildingCapture(repositoryRoot)),
     ownBaseline: options.ownBaseline ?? ((): boolean => {
