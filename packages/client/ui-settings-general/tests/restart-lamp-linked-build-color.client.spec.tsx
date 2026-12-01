@@ -42,6 +42,7 @@ function selectorFires(selector: string, button: Element): boolean {
   const classes = [...selector.matchAll(/\.([\w-]+)/g)].map(match => match[1] ?? '')
   if (classes.length === 0 || !classes.every(id => BUTTON_CLASS_IDS.has(id))) return false
   for (const [, name, value] of selector.matchAll(/\[([\w-]+)(?:='([^']*)')?\]/g)) {
+    if (name === undefined) continue
     if (value === undefined) {
       if (!button.hasAttribute(name)) return false
       continue
