@@ -1,6 +1,6 @@
 /**
  * 分区漂移守卫（mainline-split-1130 · 再拆版 · 文件级断言）：`hostSliceFamily()` 的
- * 族归属、14+5 分片配置与盘面全集不漂移。
+ * 族归属、分片配置与盘面全集不漂移。
  *
  * 断言语义（2026-12-01 lead 批准的两处降级，源 = 单条目 >280 必须细化 glob）：
  *   ① `hostSliceFamily()` 三族 spot check（不变）；
@@ -133,7 +133,7 @@ describe('typecheck split partition (drift guard, 再拆版)', () => {
     const union = new Set(HOST_SLICE_CONFIGS.flatMap(readResolvedFiles))
     for (const entry of host) {
       for (const file of filesOfEntry('tsconfig.host.json', entry)) {
-        expect(union.has(file), `14 片并集漏掉 host 条目 ${entry} 的文件: ${file}`).toBe(true)
+        expect(union.has(file), `host 分片并集漏掉 host 条目 ${entry} 的文件: ${file}`).toBe(true)
       }
     }
   })
