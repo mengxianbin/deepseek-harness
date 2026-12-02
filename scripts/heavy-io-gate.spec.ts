@@ -90,6 +90,10 @@ function runGate(args: readonly string[], env: Record<string, string>) {
       // now checks the memory floor, and a red machine would otherwise park
       // every case. The dedicated red/green fixtures override per case.
       DSH_HEAVY_IO_FLOOR_MB: '0',
+      // 档1 信号 pinned to a path that never exists (freeze-phase3-1202): a
+      // stray file beside the scratch history (default seat = its directory)
+      // must not park every case. The tier1 fixture overrides per case.
+      DSH_HEAVY_IO_TIER1: join(tmpdir(), 'heavy-io-gate-spec-tier1-default'),
       // Pin the fullcheck ticket to a path that never exists (fullcheck-token-
       // short-1127): a real in-window ~/.dsh/fullcheck-ticket.json on the
       // machine must not flip refuse cases. Cases needing a ticket override
@@ -989,6 +993,64 @@ describe('heavy-io gate memory floor (heavy-admit-floor-1124)', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true })
       rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  it('holds the next segment while the tier1-hold signal is present, then releases when it clears (freeze-phase3-1202)', async () => {
+    const directory = lockDir('tier1-hold')
+    const history = historyPath('tier1-hold')
+    const signal = join(tmpdir(), 'heavy-io-gate-spec-tier1-hold')
+    let child: ReturnType<typeof spawn> | undefined
+    try {
+      await rm(directory, { recursive: true, force: true })
+      await rm(history, { force: true })
+      await rm(signal, { force: true })
+      // 黄夹具：地板恒绿（FLOOR_MB=0）+ 信号在场 → 唯一持队机制 = 档1 信号本身。
+      writeFileSync(signal, `${JSON.stringify({ on: true, since: new Date().toISOString(), zone: 'mid-band' })}\n`)
+      child = spawn(process.execPath, [tsxCli, gateScript, 'node -e "process.stdout.write(\'must-not-run\')"'], {
+        cwd: repositoryRoot,
+        env: {
+          ...process.env,
+          NO_COLOR: '1',
+          CI: 'false',
+          DSH_HEAVY_IO_LOCK_DIR: directory,
+          DSH_HEAVY_IO_HISTORY: history,
+          DSH_HEAVY_IO_TIER1: signal,
+          DSH_HEAVY_IO_FREEZE_STATE: join(tmpdir(), 'heavy-io-gate-spec-no-hibernate'),
+          DSH_HEAVY_IO_POLL_MS: '50',
+          DSH_HEAVY_IO_FLOOR_MB: '0',
+          DSH_HEAVY_IO_HELD: '',
+        },
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
+      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+
+      await new Promise(done => setTimeout(done, 1_500))
+      // 信号在场 = 下一段不放行：进程仍在队中、命令零执行、留 tier1-hold 观测行。
+      expect(child.exitCode).toBeNull()
+      expect(stderr).toContain('tier1-hold')
+      expect(stdout).toBe('')
+      const during = readFileSync(history, 'utf8')
+      expect(during).toMatch(/ tier1-hold pid=\d+ waitedMs=\d+ cmd=/)
+      expect(during).not.toContain(' acquire ')
+      expect(during).not.toContain(' refused ')
+
+      // 信号清除（生产 = watcher 满 ≥1600M 30s 删；此处等价人删文件）→ 放行并执行。
+      await rm(signal, { force: true })
+      const deadline = Date.now() + 10_000
+      while (child.exitCode === null && Date.now() < deadline) {
+        await new Promise(done => setTimeout(done, 100))
+      }
+      expect(child.exitCode).toBe(0)
+      expect(stdout).toBe('must-not-run')
+      expect(readFileSync(history, 'utf8')).toMatch(/ acquire pid=\d+ cmd=node -e /)
+    } finally {
+      child?.kill()
+      await rm(directory, { recursive: true, force: true })
+      await rm(history, { force: true })
+      await rm(signal, { force: true })
     }
   }, 90_000)
 

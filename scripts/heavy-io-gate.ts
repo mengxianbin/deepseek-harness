@@ -81,7 +81,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { freemem, homedir, totalmem, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -149,6 +149,26 @@ function historyFile(env: NodeJS.ProcessEnv): string {
   return env.DSH_HEAVY_IO_HISTORY ?? defaultHistoryFile(env)
 }
 
+/** 档1 信号 file name (freeze-phase3-1202, C 案回执 `yellow-landing-4`) — shared spelling with the dsh-task-fsm watcher writer. */
+export const TIER1_SIGNAL_NAME = 'tier1-hold'
+
+/**
+ * 档1 黄信号 path (freeze-phase3-1202 §6.6.6「<1600M 30s → 闸级段边界协作停」):
+ * sits beside the history log — the watcher's default seat matches, so the
+ * writer needs no path config either; `DSH_HEAVY_IO_TIER1` overrides it (spec
+ * isolation). Existence = hold the next segment; the human escape hatch is
+ * deleting the file (same 人工接口 posture as the heavy-freeze state file —
+ * a stuck signal blocks gates until a human or the watcher clears it, which
+ * is the design's 「人 = 永远留接口」 direction, never a silent bypass).
+ * @param env - Environment of this process.
+ * @returns the signal file path.
+ */
+function tier1SignalFile(env: NodeJS.ProcessEnv): string {
+  const explicit = env.DSH_HEAVY_IO_TIER1
+  if (explicit !== undefined && explicit !== '') return explicit
+  return join(dirname(historyFile(env)), TIER1_SIGNAL_NAME)
+}
+
 /** Repeat `waiting` lines are rate-limited so a 2s poll cannot flood the log. */
 const HISTORY_WAITING_INTERVAL_MS = 60_000
 
@@ -172,7 +192,7 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * Every failure path (full disk, missing permission, bad override path) is
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
- * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough /
+ * @param event - Event name (acquire / waiting / floor-red / tier1-hold / stale-break / release / passthrough /
  *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
@@ -854,6 +874,7 @@ async function waitForHeavyIoLock(
   const startedAt = Date.now()
   let waitingLoggedAt = 0
   let floorLoggedAt = 0
+  let tier1LoggedAt = 0
   for (;;) {
     // 地板红 → 不放行（处置 A 留队至绿，heavy-admit-floor-1124 ②）：复核放在
     // acquire（放行点）之前，红窗内连无争用的首取也拦。独立事件名 + 独立 60s
@@ -871,6 +892,21 @@ async function waitForHeavyIoLock(
           freeMb: floor.freeMb,
           floorMb: floor.floorMb,
         })
+      }
+      await sleep(pollMs + Math.floor(Math.random() * 500))
+      continue
+    }
+    // 档1 黄（freeze-phase3-1202, §6.6.6 C 案回执 `yellow-landing-4`）：信号在场 =
+    // 下一段不放行（闸级段边界协作停——本函数是 admission 与 staged 每组重入的
+    // 唯一共同缝，一处挂点全覆盖）。信号 = watcher 的持续判据（<1600M 满 30s 写 /
+    // ≥1600M 满 30s 删），与地板红的瞬时读数互补：水位回抬但未持续时信号仍在 →
+    // 继续 hold。放在地板检之后 = 重叠窗内 floor-red 遥测原样（纯增量行为）。
+    // 读 = existsSync 廉价、零 spawn；无信号 = 常态直通（既有 spec 零回归）。
+    if (existsSync(tier1SignalFile(env))) {
+      process.stderr.write('heavy-io-gate: tier1-hold (soft-floor signal on) — holding the queue\n')
+      if (Date.now() - tier1LoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
+        tier1LoggedAt = Date.now()
+        recordHistory(history, 'tier1-hold', command, { waitedMs: Date.now() - startedAt })
       }
       await sleep(pollMs + Math.floor(Math.random() * 500))
       continue
