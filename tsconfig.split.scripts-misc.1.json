@@ -6,6 +6,7 @@
     "scripts/h*.ts",
     "website/**/*.ts",
     "scripts/typecheck-split-vehicle.ts",
+    "scripts/typecheck-split.ts",
     "website/.vitepress/theme/css.d.ts",
     "scripts/web-product-bundle-isolation.ts",
     "packages/test-support/remote-mock/src/remote-mock.ts",
@@ -85,7 +86,8 @@
     "website/.vitepress/code-groups.ts",
     "website/.vitepress/theme/image-viewer.ts",
     "website/.vitepress/theme/mermaid-viewer.ts",
-    "website/.vitepress/theme/index.ts"
+    "website/.vitepress/theme/index.ts",
+    "scripts/compile-referenced-projects.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
