@@ -86,7 +86,8 @@
     "website/.vitepress/code-groups.ts",
     "website/.vitepress/theme/image-viewer.ts",
     "website/.vitepress/theme/mermaid-viewer.ts",
-    "website/.vitepress/theme/index.ts"
+    "website/.vitepress/theme/index.ts",
+    "scripts/compile-referenced-projects.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
