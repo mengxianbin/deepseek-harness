@@ -3,17 +3,19 @@
  *
  * 大颗粒 typecheck 只在主线统一跑：worktree 推送跳过（见 `prepush-typecheck.ts`
  * 的 cwd 分流），主线推送跑本驱动。本驱动把 `pnpm run typecheck` 的门图拆成
- * **32 个串行量子**：
+ * **45 个串行量子**：
  *   1. contract 展开 13 步（失败即停）——Host Typert 单量子（原子，1102.9MB = 天花板）
  *      → Host 引用编译 6 组 → Client 引用编译 6 组（`tsc -b <组内 refs>`，
  *      builder 自动先建依赖闭包；组间共享依赖第二组起走 buildinfo 暖）；
- *   2. Host 根程序 14 分片（web-e2e×2 / pkg-tests×10 / scripts-misc×2，各自独立
- *      `tsc -b tsconfig.split.<family>.<n>.json`）；
- *   3. Client 根程序 5 分片（`tsconfig.split.client.<n>.json`；Client 聚合是
+ *   2. Host 根程序 23 分片（web-e2e×2 / pkg-tests×17 / scripts-misc×4，各自独立
+ *      `tsc -b tsconfig.split.<family>.<n>.json`；2026-12-02 缩片 B 案从 14 片拆出）；
+ *   3. Client 根程序 9 分片（`tsconfig.split.client.<n>.json`；Client 聚合是
  *      include 型配置可切，原单片 1201 文件冷峰模型 2.35GB 是隐藏大头）。
  *
- * 冷峰模型（include 驱动形态）：**peak ≈ 623MB + 1.44MB × 解析文件数**，
- * 故每片目标 ≤280 解析文件 ≈ 1.03GB；references 组形态另算（暖峰实测很小）。
+ * 冷峰模型（include 驱动形态，tsc -p 口径）：**peak ≈ 623MB + 1.44MB × 解析文件数**，
+ * 故每片目标 ≤145 解析文件 ≈ 0.83GB（tsc -p）；**有机 `tsc -b` 形态另高一档**
+ * （2026-12-02 首跑实测 1.23–1.77GB @ ≤305 文件 → 缩片至 ≤145 对齐 1228.8MB
+ * over-budget 红线）；references 组形态另算（暖峰实测很小）。
  *
  * 杀窗依据（floor-tier 实证）：地板红下单量子持续持闸 ~540–630s 必被杀
  * （+129s degrade → +300s 杀），量子间 `yieldStage` 重置计时——故**单量子估冷
@@ -53,9 +55,10 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  *
  * 命名 scheme：`tsconfig.split.<family>.<n>.json`，family ∈ web-e2e|pkg-tests|
  * scripts-misc，n = 族内执行序（1-based）——文件名即可还原族与序号（spec 按族
- * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、每片 ≤280 解析文件」
- * 产出：web-e2e×2 / pkg-tests×10 / scripts-misc×2 = 14。超 280 文件的单条目
- * 先经细化器切成保形 glob 划分（见 spec 文件级断言与处置指引）。
+ * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、BUDGET 145 / HARD_BUDGET
+ * 200 解析文件、装不下开新片（片数自动）」产出：web-e2e×2 / pkg-tests×17 /
+ * scripts-misc×4 = 23（+ CLIENT_SLICE_CONFIGS 9 = 32 片，2026-12-03 缩片 B 案）；
+ * 语义残余靠 AUGMENTATION_SEEDS 补种 + absorb 连跑收敛（见 spec 文件级断言）。
  */
 export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.web-e2e.1.json',
@@ -70,17 +73,30 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.pkg-tests.8.json',
   'tsconfig.split.pkg-tests.9.json',
   'tsconfig.split.pkg-tests.10.json',
+  'tsconfig.split.pkg-tests.11.json',
+  'tsconfig.split.pkg-tests.12.json',
+  'tsconfig.split.pkg-tests.13.json',
+  'tsconfig.split.pkg-tests.14.json',
+  'tsconfig.split.pkg-tests.15.json',
+  'tsconfig.split.pkg-tests.16.json',
+  'tsconfig.split.pkg-tests.17.json',
   'tsconfig.split.scripts-misc.1.json',
   'tsconfig.split.scripts-misc.2.json',
+  'tsconfig.split.scripts-misc.3.json',
+  'tsconfig.split.scripts-misc.4.json',
 ] as const
 
-/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×5。 */
+/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×9（2026-12-02 缩片 B 案）。 */
 export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.1.json',
   'tsconfig.split.client.2.json',
   'tsconfig.split.client.3.json',
   'tsconfig.split.client.4.json',
   'tsconfig.split.client.5.json',
+  'tsconfig.split.client.6.json',
+  'tsconfig.split.client.7.json',
+  'tsconfig.split.client.8.json',
+  'tsconfig.split.client.9.json',
 ] as const
 
 /** 盘面 `tsconfig.split.*.json` 应有的全集（spec 孤儿断言 = 盘面 == 本列表）。 */
@@ -516,13 +532,13 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
 }
 
-/** 预算红灯线：任一量子 peakPoll 超 1.2GB 即告警（2026-12-02 用户裁定「靠红灯抓超预期、告警更具体」）。 */
+/** 预算红灯线：任一量子 peakPoll 超 1.2GiB（=1228.8MiB，同值两单位；裁定红线口径以 1228.8MB 为准）即告警（2026-12-02 用户裁定「靠红灯抓超预期、告警更具体」）。 */
 const OVER_BUDGET_BYTES = 1288490188
 
 /**
  * 打印峰值表（验收 ③：每片峰值内存实测入仓的原始读数来源）。
  *
- * 预算红灯（2026-12-02）：peakPoll > 1.2GB 的行末尾追加 ` ⚠ over-budget`，
+ * 预算红灯（2026-12-02）：peakPoll > 1.2GiB（1228.8MiB）的行末尾追加 ` ⚠ over-budget`，
  * 表尾多打一行 `[typecheck:split] over-budget: <id>=<peak> …`，并同步
  * `recordDie` 落一条可 grep 告警行（复用 die-log 既有落点，不新造文件）。
  * 纯打印/记账层，不动执行语义。
