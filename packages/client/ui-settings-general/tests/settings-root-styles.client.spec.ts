@@ -9,3 +9,11 @@ it('keeps the indicator carrier full-width without inspecting account state', ()
   expect(css).not.toContain('data-signed-out')
   expect(css).toMatch(/\.triggerRow\.railRow\s*\{[^}]*width: 36px;/)
 })
+
+it('grows the fallback carrier so the trailing cluster docks at the row end (FORK sidebar-foot-dock-1202)', () => {
+  // The foot's settings seat fills the row (ui-sidebar); this growth inside it
+  // parks the start stamp / frame pill / restart against the ⋯ anchor, so the
+  // cluster's x derives from the sidebar width. The contributed launcher
+  // carries the same growth (AccountMenu.root, asserted there).
+  expect(css).toMatch(/\.trigger\s*\{[^}]*flex: 1;[^}]*min-width: 0;/)
+})
