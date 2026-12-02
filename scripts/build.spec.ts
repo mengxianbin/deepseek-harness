@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildGates, parseBuildArguments } from './build.ts'
+import { planWorkspaceBatches } from './tsdown-workspace-batches.ts'
 
 const root = resolve(import.meta.dirname, '..')
 
@@ -19,11 +20,19 @@ const artifactGraph = {
   'native': [],
   'host-typert': [],
   'host-src': ['native', 'host-typert'],
-  'host-bundle': ['host-src'],
-  'desktop-bundle': ['host-bundle'],
+  'host-bundle-1': ['host-src'],
+  'host-bundle-2': ['host-bundle-1'],
+  'host-bundle-3': ['host-bundle-2'],
+  'host-bundle-4': ['host-bundle-3'],
+  'host-bundle-5': ['host-bundle-4'],
+  'desktop-bundle': ['host-bundle-5'],
   'client-src': ['desktop-bundle'],
-  'client-bundle': ['client-src'],
-  'web': ['client-bundle'],
+  'client-bundle-1': ['client-src'],
+  'client-bundle-2': ['client-bundle-1'],
+  'client-bundle-3': ['client-bundle-2'],
+  'client-bundle-4': ['client-bundle-3'],
+  'client-bundle-5': ['client-bundle-4'],
+  'web': ['client-bundle-5'],
 }
 
 function graph(gates: ReturnType<typeof buildGates>): Record<string, string[] | undefined> {
@@ -102,6 +111,34 @@ describe('repository build steps', () => {
 
   it('finishes Host and Desktop readers before Client compilation rewrites shared outputs', () => {
     expect(graph(buildGates(root, 'artifacts'))).toEqual(artifactGraph)
+  })
+
+  it('splits each tsdown bundle face into serial workspace batches', () => {
+    const gates = buildGates(root, 'artifacts')
+    const batches = gates.filter(gate => /^host-bundle-|^client-bundle-/.test(gate.id))
+    expect(batches.map(gate => gate.id)).toEqual([
+      'host-bundle-1', 'host-bundle-2', 'host-bundle-3', 'host-bundle-4', 'host-bundle-5',
+      'client-bundle-1', 'client-bundle-2', 'client-bundle-3', 'client-bundle-4', 'client-bundle-5',
+    ])
+    for (const gate of batches) {
+      const label = `${gate.id.slice(gate.id.lastIndexOf('-') + 1)}/5`
+      expect(gate.args.slice(-2)).toEqual(['--env.DSH_TSDOWN_BATCH', label])
+      expect(gate.displayCommand.endsWith(`--env.DSH_TSDOWN_BATCH ${label}`)).toBe(true)
+    }
+  })
+
+  it('gives each face heavy member a dedicated batch ahead of the strided slices', () => {
+    // Measured hogs (artifacts-tsdown-split-1202): inspector carries the
+    // in-process DevTools build on the host face, document-preview the nested
+    // excel/pdf bundling on the client face — both exceed the 1 GB-class
+    // ceiling with any stride mates, so the plan isolates them.
+    expect(planWorkspaceBatches('host', root)[0]).toEqual(['packages/experimental/inspector'])
+    expect(planWorkspaceBatches('client', root)[0]).toEqual(['packages/client/ui-sidebar-documentpreview'])
+    for (const face of ['host', 'client'] as const) {
+      const plan = planWorkspaceBatches(face, root)
+      expect(plan).toHaveLength(5)
+      expect(plan.flat()).toHaveLength(new Set(plan.flat()).size)
+    }
   })
 
   it('checks both aggregate programs without artifact predecessors, serialized', () => {
