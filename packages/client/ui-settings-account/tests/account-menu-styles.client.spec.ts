@@ -17,6 +17,11 @@ it('includes padding and borders in the 42px gear row and the 36px rail carrier'
   // SettingsRoot.trigger carrier rather than upstream's 44px avatar row.
   expect(trigger).toContain('height: 42px;')
   expect(css).toMatch(/\.trigger\.rail\s*\{[^}]*width: 36px;[^}]*height: 36px;/)
+  // FORK sidebar-foot-dock-1202: .root is the foot's shrink valve
+  // (min-width: 0, asserted above), so the gear svg must not compress along
+  // with it — flex:none pins the icon at its natural size at every column
+  // width, clipping only into the row's own padding.
+  expect(css).toMatch(/\.trigger > svg\s*\{[^}]*flex: none;[^}]*\}/)
   // The avatar-era selectors were removed with the launcher rework and must
   // not come back as rules through a future merge; the surviving comment that
   // names them (why they are gone) is not a rule.
