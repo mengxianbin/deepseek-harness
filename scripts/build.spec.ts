@@ -57,13 +57,15 @@ describe('repository build CLI', () => {
     expect(parseBuildArguments(['--scope', 'artifacts', '--profile', 'official'])).toEqual({ scope: 'artifacts', profile: 'official', serial: false })
     expect(parseBuildArguments(['--scope', 'check'])).toEqual({ scope: 'check', profile: undefined, serial: false })
     expect(parseBuildArguments(['--scope', 'typecheck'])).toEqual({ scope: 'typecheck', profile: undefined, serial: false })
+    expect(parseBuildArguments(['--scope', 'check-split'])).toEqual({ scope: 'check-split', profile: undefined, serial: false })
   })
 
   it.each([
-    [['--scope', 'complete'], '--scope must be artifacts, check, or typecheck'],
-    [['--scope', 'lib'], '--scope must be artifacts, check, or typecheck'],
+    [['--scope', 'complete'], '--scope must be artifacts, check, check-split, or typecheck'],
+    [['--scope', 'lib'], '--scope must be artifacts, check, check-split, or typecheck'],
     [['--scope', 'check', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope check'],
     [['--scope', 'typecheck', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope typecheck'],
+    [['--scope', 'check-split', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope check-split'],
   ])('rejects %j', (args, message) => {
     expect(() => parseBuildArguments(args)).toThrow(message)
   })
