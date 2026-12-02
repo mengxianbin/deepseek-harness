@@ -7,7 +7,6 @@
     "website/**/*.ts",
     "scripts/typecheck-split-vehicle.ts",
     "scripts/typecheck-split.ts",
-    "scripts/tsdown-workspace-batches.ts",
     "website/.vitepress/theme/css.d.ts",
     "scripts/web-product-bundle-isolation.ts",
     "packages/test-support/remote-mock/src/remote-mock.ts",
