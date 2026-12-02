@@ -16,4 +16,8 @@ it('grows the fallback carrier so the trailing cluster docks at the row end (FOR
   // cluster's x derives from the sidebar width. The contributed launcher
   // carries the same growth (AccountMenu.root, asserted there).
   expect(css).toMatch(/\.trigger\s*\{[^}]*flex: 1;[^}]*min-width: 0;/)
+  // The trigger keeps compressing (min-width: 0) so the cluster never loses
+  // its dock, but the gear glyph inside it must not compress along: flex:none
+  // pins the svg at its natural size at every column width.
+  expect(css).toMatch(/\.trigger > svg\s*\{[^}]*flex: none;[^}]*\}/)
 })

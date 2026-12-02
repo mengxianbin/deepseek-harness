@@ -57,6 +57,15 @@
   line-height: 22px;
 }
 
+/* The gear glyph holds its box while the trigger stays the foot's shrink
+   valve (FORK sidebar-foot-dock-1202): at the narrowest column the row
+   compresses the trigger to protect the trailing cluster, and without this
+   the icon would collapse with it (measured 5px wide at 264) instead of
+   clipping only into the button's own padding. */
+.trigger > svg {
+  flex: none;
+}
+
 @media (hover: hover) {
   .trigger:hover {
     background-color: var(--dsw-alias-interactive-bg-hover);
