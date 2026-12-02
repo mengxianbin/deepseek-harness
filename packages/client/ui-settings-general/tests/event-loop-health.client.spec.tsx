@@ -111,7 +111,9 @@ it('renders both probe halves: metrics, gauge, attribution, timeline, queue cont
   // Block 2: yellow gauge with the streak and the written rules.
   expect(screen.getByText('注意')).toBeTruthy()
   expect(screen.getByText('已连续 1 窗超阈')).toBeTruthy()
-  expect(screen.getByText(/判定：p99 < 250ms/)).toBeTruthy()
+  // 灯随数走（lamp-follows-p99-1203 裁定）：规则行钉单窗 p99 三带全貌——
+  // 与药丸同数、绿/黄/红三界，改动即逼人工确认口径。
+  expect(screen.getByText('判定（单窗 p99 直判，与药丸同数）：p99 < 250ms = 绿；250–2000ms = 黄；≥ 2000ms = 红')).toBeTruthy()
 
   // Block 3: attribution rows plus the gray unattributed fallback.
   expect(screen.getByText('会话列表行循环')).toBeTruthy()
