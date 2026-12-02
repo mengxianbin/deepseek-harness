@@ -1,12 +1,32 @@
-import { globSync } from 'node:fs'
 import { defineConfig } from 'tsdown'
 import { decoratorPlugin } from './packages/typert/generator/lib/types/tsdown-plugin.js'
-import { workspacePackageGlobs } from './scripts/workspace-package-globs.ts'
+import { planWorkspaceBatches, workspaceMembers, type BuildFace } from './scripts/tsdown-workspace-batches.ts'
 
 function isBuildFaceClient(value: unknown): boolean {
   if (value === undefined || value === 'host') return false
   if (value === 'client') return true
   throw new Error(`tsdown: --env.DSH_BUILD_FACE must be host or client, received ${String(value)}`)
+}
+
+/**
+ * Parse the opt-in workspace batch selector (`--env.DSH_TSDOWN_BATCH <index>/<total>`).
+ * Absent = one batch = the original single-process behavior for every caller;
+ * `scripts/build.ts` passes it to split each bundle face across serial gates so
+ * no tsdown process bundles the whole workspace at once (artifacts-tsdown-split-1202).
+ * @param value Raw `--env.DSH_TSDOWN_BATCH` value from the CLI flags.
+ * @returns The 1-based batch index and the total batch count.
+ * @throws If the value is not `<index>/<total>` with `1 <= index <= total`.
+ */
+function parseWorkspaceBatch(value: unknown): { index: number; total: number } {
+  if (value === undefined) return { index: 1, total: 1 }
+  const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(String(value))
+  if (match === null) {
+    throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH must be <index>/<total> with 1 <= index <= total, received ${String(value)}`)
+  }
+  const index = Number(match[1])
+  const total = Number(match[2])
+  if (index > total) throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH index ${index} exceeds total ${total}`)
+  return { index, total }
 }
 
 /**
@@ -20,9 +40,26 @@ function isBuildFaceClient(value: unknown): boolean {
  */
 export default defineConfig(({ env }) => {
   const client = isBuildFaceClient(env?.DSH_BUILD_FACE)
-  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))
+  const face: BuildFace = client ? 'client' : 'host'
+  const batch = parseWorkspaceBatch(env?.DSH_TSDOWN_BATCH)
+  // Batch mode asks the shared plan for its slice; both callers derive the
+  // same plan (scripts/tsdown-workspace-batches.ts), so batch.total === 1
+  // keeps the original order for every caller that does not opt in.
+  let workspace: string[] | undefined
+  if (batch.total === 1) {
+    workspace = workspaceMembers(face, import.meta.dirname)
+  } else {
+    const plan = planWorkspaceBatches(face, import.meta.dirname)
+    if (batch.total !== plan.length) {
+      throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH total ${batch.total} does not match the ${plan.length} planned batches of the ${face} face`)
+    }
+    workspace = plan[batch.index - 1]
+  }
+  if (workspace === undefined || workspace.length === 0) {
+    throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH ${String(env?.DSH_TSDOWN_BATCH)} selected no workspace members`)
+  }
   return {
-    workspace: [...packages, 'apps/cli', ...client ? [] : ['apps/desktop-host']],
+    workspace,
     entry: client ? '' : ['lib/types/{index,startup}.js'],
     outDir: 'lib',
     format: ['esm'],

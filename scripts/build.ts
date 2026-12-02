@@ -34,6 +34,7 @@ import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts
 import { runAggregate } from './run-gates.ts'
 import type { AggregateHooks, Gate } from './run-gates.ts'
 import { runSplitQuanta } from './typecheck-split.ts'
+import { planWorkspaceBatches } from './tsdown-workspace-batches.ts'
 
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
@@ -108,10 +109,41 @@ export function buildGates(
   const gates: Gate[] = []
   if (scope === 'complete' || scope === 'artifacts') {
     gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], [], env))
+    let hostBundleLast = 'host-src'
+    let clientBundleLast = 'client-src'
     for (const step of libraryBuildSteps(root, 'all')) {
-      gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
+      if (step.id === 'host-bundle' || step.id === 'client-bundle') {
+        // One gate per planned workspace batch, chained serially: the batches
+        // of one face never overlap, so the leg's tree never stacks two
+        // tsdown processes, and the next step waits for the last batch. The
+        // shared plan puts each heavy member alone in its own batch, so no
+        // single gate inherits that member's full in-process cost
+        // (artifacts-tsdown-split-1202).
+        const plan = planWorkspaceBatches(step.id === 'host-bundle' ? 'host' : 'client', root)
+        let previous = step.id === 'host-bundle' ? 'host-src' : 'client-src'
+        for (let index = 1; index <= plan.length; index++) {
+          const batchId = `${step.id}-${String(index)}`
+          const batchLabel = `${String(index)}/${String(plan.length)}`
+          gates.push({
+            id: batchId,
+            label: `${step.label} ${batchLabel}`,
+            displayCommand: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}`,
+            command: step.command,
+            args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel],
+            needs: [previous],
+            env,
+          })
+          previous = batchId
+        }
+        if (step.id === 'host-bundle') hostBundleLast = previous
+        else clientBundleLast = previous
+      } else if (step.id === 'desktop-bundle') {
+        gates.push(libraryGate(step, step.needs.map(id => (id === 'host-bundle' ? hostBundleLast : id)), env))
+      } else {
+        gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
+      }
     }
-    gates.push(pnpmGate('web', 'Web build', ['run', 'build:web'], ['client-bundle'], env))
+    gates.push(pnpmGate('web', 'Web build', ['run', 'build:web'], [clientBundleLast], env))
   }
   if (scope === 'typecheck') {
     for (const step of contractSteps(root, 'all')) gates.push(libraryGate(step, step.needs, env))
