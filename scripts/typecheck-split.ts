@@ -51,9 +51,10 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  *
  * 命名 scheme：`tsconfig.split.<family>.<n>.json`，family ∈ web-e2e|pkg-tests|
  * scripts-misc，n = 族内执行序（1-based）——文件名即可还原族与序号（spec 按族
- * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、每片 ≤280 解析文件」
- * 产出：web-e2e×2 / pkg-tests×10 / scripts-misc×2 = 14。超 280 文件的单条目
- * 先经细化器切成保形 glob 划分（见 spec 文件级断言与处置指引）。
+ * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、BUDGET 145 / HARD_BUDGET
+ * 200 解析文件、装不下开新片（片数自动）」产出：web-e2e×2 / pkg-tests×17 /
+ * scripts-misc×4 = 23（+ CLIENT_SLICE_CONFIGS 9 = 32 片，2026-12-03 缩片 B 案）；
+ * 语义残余靠 AUGMENTATION_SEEDS 补种 + absorb 连跑收敛（见 spec 文件级断言）。
  */
 export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.web-e2e.1.json',
@@ -515,13 +516,13 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
 }
 
-/** 预算红灯线：任一量子 peakPoll 超 1.2GB 即告警（2026-12-02 用户裁定「靠红灯抓超预期、告警更具体」）。 */
+/** 预算红灯线：任一量子 peakPoll 超 1.2GiB（=1228.8MiB，同值两单位；裁定红线口径以 1228.8MB 为准）即告警（2026-12-02 用户裁定「靠红灯抓超预期、告警更具体」）。 */
 const OVER_BUDGET_BYTES = 1288490188
 
 /**
  * 打印峰值表（验收 ③：每片峰值内存实测入仓的原始读数来源）。
  *
- * 预算红灯（2026-12-02）：peakPoll > 1.2GB 的行末尾追加 ` ⚠ over-budget`，
+ * 预算红灯（2026-12-02）：peakPoll > 1.2GiB（1228.8MiB）的行末尾追加 ` ⚠ over-budget`，
  * 表尾多打一行 `[typecheck:split] over-budget: <id>=<peak> …`，并同步
  * `recordDie` 落一条可 grep 告警行（复用 die-log 既有落点，不新造文件）。
  * 纯打印/记账层，不动执行语义。
