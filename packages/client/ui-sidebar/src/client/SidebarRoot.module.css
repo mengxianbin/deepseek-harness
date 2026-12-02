@@ -863,9 +863,16 @@
   width: 100%;
 }
 
+/* The foot's settings seat fills the row: the launcher's own growth (both
+   carriers are flex: 1) parks the trailing cluster — start stamp, frame pill,
+   restart — against the ⋯ anchor, so the cluster's inline position derives
+   from the sidebar width instead of the seat's content size. FORK
+   sidebar-foot-dock-1202 (2026-12-02): flex: none content-sized the seat,
+   packed the whole foot left and froze the cluster's x under a widening
+   sidebar; width stays auto so the ⋯ anchor keeps its share of the row. */
 .footRow .settingsArea {
   width: auto;
-  flex: none;
+  flex: 1 1 auto;
 }
 
 /* FORK dsh-local (sidebar-layout round 3b): dsh-web-all's shipped CSS orders

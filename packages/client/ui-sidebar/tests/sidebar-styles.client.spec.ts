@@ -44,6 +44,18 @@ describe('SidebarRoot.module.css', () => {
     expect(railAnchor?.get('margin-top')).toBe('12px')
   })
 
+  it('fills the foot settings seat so the trailing cluster tracks the sidebar width (FORK sidebar-foot-dock-1202)', () => {
+    // The seat must consume the row's spare width: content-sized (flex: none)
+    // it packed the whole foot left and froze the start stamp / frame pill /
+    // restart / ⋯ at one x while the sidebar widened. The launcher's growth
+    // inside the filled seat does the docking; no other rule distributes it.
+    const seat = declarations('.footRow .settingsArea')
+    expect(seat?.get('flex')).toBe('1 1 auto')
+    expect(seat?.get('width')).toBe('auto')
+    expect(declarations('.footRow')?.get('justify-content')).toBeUndefined()
+    expect(declarations('.settingsArea')?.get('min-width')).toBe('0')
+  })
+
   it('fits expanded navigation into 32px rows while retaining 36px rail controls', () => {
     const row = declarations('.panelRow')
     expect(row?.get('min-height')).toBe('32px')
