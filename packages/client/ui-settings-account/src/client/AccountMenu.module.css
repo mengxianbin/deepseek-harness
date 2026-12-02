@@ -12,6 +12,12 @@
    menu. */
 .trigger { user-select: none; display: flex; align-items: center; width: 100%; height: 42px; gap: 8px; padding: 0 calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset)); box-sizing: border-box; border: 0; border-inline: var(--dsh-sidebar-paint-inset) solid transparent; border-radius: var(--dsw-radius-md); background: transparent; background-clip: padding-box; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; overflow: hidden; cursor: pointer; }
 .trigger.rail { width: 36px; height: 36px; justify-content: center; gap: 0; padding: 0; border-inline: 0; background-clip: border-box; }
+/* The gear glyph holds its box while .root stays the foot's shrink valve
+   (FORK sidebar-foot-dock-1202): at the narrowest column the row compresses
+   .root (min-width: 0) to protect the trailing cluster, and without this the
+   icon would collapse with it (measured 3px wide at 264) instead of clipping
+   only into the row's own padding. */
+.trigger > svg { flex: none; }
 @media (hover: hover) {
   .trigger:hover { background-color: var(--dsw-alias-interactive-bg-hover); }
 }
