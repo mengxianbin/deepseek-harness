@@ -105,9 +105,6 @@ export interface SessionNode {
   homeLabel?: string
 }
 
-/** Session order selected by the Workspace browser. */
-export type SessionOrderBy = 'manual' | 'updated'
-
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
   /** Group key: the workspace id or {@link UNGROUPED_KEY}. */
@@ -1094,39 +1091,185 @@ export function compareRestingRows(
 }
 
 /**
- * Project known account members by 回合归属状态序 then last activity — the
- * real-chain counterpart of {@link orderByRecency} for the default
- * (最近更新) view. Rows without a summary are omitted until it arrives; the
- * id tie-break keeps equal facts deterministic.
+ * 档位 (disposition tier) — key ② of the four-key ordering (设计
+ * session-row-redesign-1202 §一 排序键表). 人解 never freezes, 人冻 never runs,
+ * so tier plus key ① collapses into the four zones
+ * 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ */
+export type SortTier = 'human-thaw' | 'auto' | 'human-freeze'
+
+/**
+ * 状态色 (status color) — key ③ of the four-key ordering (设计
+ * session-row-redesign-1202 §一 排序键表): 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰, one
+ * whole segment read at once; 红黄 never lifts across tiers.
+ */
+export type SortColor = 'red' | 'yellow' | 'green' | 'spinning' | 'gray'
+
+/** The row facts the four-key formula ranks; pure input, no second state. */
+export interface FourKeyFacts {
+  /** 键① 冻结态: `false` (未冻) sorts before `true` (已冻). */
+  frozen: boolean
+  /** 键② 档位: 人解 0 ＞ 托管 1 ＞ 人冻 2. */
+  tier: SortTier
+  /** 键③ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
+  color: SortColor
+  /** 键④ 最近更新: newer sorts first. */
+  updatedAt: number
+}
+
+/** Rank of each {@link SortTier}; lower sorts earlier (人解 0, 托管 1, 人冻 2). */
+const SORT_TIER_RANK: Readonly<Record<SortTier, number>> = {
+  'human-thaw': 0,
+  auto: 1,
+  'human-freeze': 2,
+}
+
+/** Rank of each {@link SortColor}; lower sorts earlier (红 0 … 灰 4). */
+const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
+  red: 0,
+  yellow: 1,
+  green: 2,
+  spinning: 3,
+  gray: 4,
+}
+
+/**
+ * Four-key lexicographic ordering of session rows — the single sorting
+ * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
+ * §九① 拍板「四键唯一公式」). Keys are compared in order and the first
+ * difference decides:
+ *
+ * 1. 冻结态 (处置): 未冻 ＞ 已冻 — freezing is the explicit "leave it for
+ *    now", so a frozen row sinks below everything (键① 判据源 = 「有的红灯黄灯，
+ *    我也想先冻结」); a frozen row's red/yellow dot still shows, it just does
+ *    not rise.
+ * 2. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze. With 人解
+ *    永不入已冻 / 人冻 永不入未冻, keys ①+② collapse into the four zones
+ *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ * 3. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
+ *    one whole segment; 红黄 never lifts across tiers.
+ * 4. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
+ *
+ * Keys ①+② (处置) therefore always outrank key ③ (状态色) — 处置 ＞ 紧急, the
+ * ruling carried by ask `four-key-adoption`: 「处置 > 紧急 … 处置才是最大的
+ * 【紧急】」(2026-12-02). Pure: the caller feeds the row facts and holds no
+ * second state; fully equal facts return 0 (callers tie-break separately).
+ * @param left - left row facts.
+ * @param right - right row facts.
+ * @returns the sort rank: negative when left leads.
+ */
+export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): number {
+  // 键① 冻结态: 未冻 ＞ 已冻.
+  if (left.frozen !== right.frozen) return left.frozen ? 1 : -1
+  // 键② 档位: 人解 ＞ 托管 ＞ 人冻 (处置层, 压过状态色).
+  const tier = SORT_TIER_RANK[left.tier] - SORT_TIER_RANK[right.tier]
+  if (tier !== 0) return tier
+  // 键③ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
+  const color = SORT_COLOR_RANK[left.color] - SORT_COLOR_RANK[right.color]
+  if (color !== 0) return color
+  // 键④ 最近更新: 新 ＞ 旧, 尾键.
+  return right.updatedAt - left.updatedAt
+}
+
+/**
+ * Map one row onto the status color the four-key formula ranks (键③, 设计
+ * session-row-redesign-1202 §一 排序键表: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰).
+ *
+ * This is the primary-seat chain `sessionBaseStatuses` in `rows/Rows.tsx`
+ * paints, transposed onto the sort's pure inputs: 等人 warning (黄) → stopped
+ * unread failure (红) → the running turn (转圈) → the 💤 wake-up mark (the
+ * idle dot's glyph, so 灰) → live subagents/jobs (转圈) → unread completion
+ * (绿) → idle (灰). The stale ring rides the last-known state's dot and never
+ * changes its color, so `statusStale`/`heartbeatStale` deliberately do not
+ * appear. The two chains must stay in step: the sort ranks the color the row
+ * actually draws (a busy row sinking under the完成 block is exactly the
+ * statusdot-chain-order-1123 mirror the old 状态序 tier carried).
+ * @param list - session list carrying the question-card projection B″ reads.
+ * @param summary - list row carrying the Host running baseline.
+ * @param status - live UI status for that row, when one has been published.
+ * @param runningSubagents - direct running-subagent count (default 0 when the
+ *   caller has no catalog yet), the same number `sessionNode` renders.
+ * @returns the row's status color.
+ */
+export function sortColorOf(
+  list: SessionListState,
+  summary: Pick<SessionSummary, 'id' | 'running'>,
+  status: SessionStatus | undefined,
+  runningSubagents = 0,
+): SortColor {
+  const running = status?.running ?? summary.running
+  const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+  const pendingQuestionContinued = leftoverQuestionCards(list, summary.id, pendingInteraction)
+  // B″ 灯改真 (ask-nopass-lamp-1126): a RUNNING row whose question cards are
+  // all `continued` works rather than waits — spinner, never 黄灯.
+  if (pendingInteraction !== undefined && !(running && pendingQuestionContinued === true)) return 'yellow'
+  // 失败例外 + 改序 (statusdot-chain-order-1123): a stopped unread failure
+  // keeps the red face even while subagents or jobs are alive.
+  if (!running && status?.completionUnread === true && status.completionOutcome === 'failed') return 'red'
+  if (running) return 'spinning'
+  // 💤 待唤醒 above the busy arrangements (2026-11-23 chain): the mark rides
+  // the idle dot, so the row reads 灰 while its live counts stay hover lines.
+  if (status?.pendingWakeup === true) return 'gray'
+  if (runningSubagents > 0 || (status?.activeJobCount ?? 0) > 0) return 'spinning'
+  // 待收讫·通过 embeds ✓ in the enlarged green dot (五态定稿 §二).
+  if (status?.completionUnread === true) return 'green'
+  return 'gray'
+}
+
+/**
+ * Project known account members by the four-key formula — the single sorting
+ * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
+ * §九① 拍板「A 废弃：拖拽与 order-by 一并下岗，四键唯一公式」):
+ *
+ * 1. 冻结态 (处置): 未冻 ＞ 已冻.
+ * 2. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze.
+ * 3. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
+ * 4. 最近更新: newest first; the Session id tie-break keeps equal facts
+ *    deterministic.
+ *
+ * Rows without a summary are omitted until it arrives.
+ *
+ * 施工缺口 (reported, not guessed): 键② 档位 reads the FSM `freezeControl`
+ * field (`auto | human-freeze | human-thaw`), which this package's client
+ * never parses — `/api/task-fsm/state` carries it on the wire, but
+ * `session-actions/fsm-freeze.ts` folds only `session.{id,mode,reason}` and
+ * drops every record that is not currently frozen. The row facts handed here
+ * therefore carry no tier, and every row ranks at the FSM schema default
+ * `auto` (absent control = 自动托管) until the freeze-tier channel lands.
+ * 键① by contrast is wired: it reads the caller's frozen-id set (the same
+ * badge map the ❄/🔒 row badge paints).
  * @param sessionIds - authoritative account membership.
- * @param list - current Session list state; `byId` feeds the summary facts and
- * `projectionsBySession` feeds the running-subagent count the tier reads.
- * @param statuses - unified UI status by Session, for the 状态序 tier.
- * @param rowState - global pin and archive membership (置顶过渡优先).
- * @returns known members ordered by pin, tier, then newest first.
+ * @param list - current Session list state; `byId` feeds the summary facts,
+ *   `projectionsBySession` feeds the running-subagent count the color reads.
+ * @param statuses - unified UI status by Session, for the 状态色.
+ * @param frozenIds - Sessions currently frozen (键① 已冻); absent = none.
+ *   Keyed by plain string because that is how the fsm-freeze store
+ *   (`FrozenMap`) keys its snapshot — SessionId widens to string freely.
+ * @returns known members ranked by the four keys, newest first within equal facts.
  */
 export function orderByResting(
   sessionIds: readonly SessionId[],
   list: SessionListState,
   statuses: SessionStatusSnapshot,
-  rowState?: Pick<SessionRowState, 'pinnedSessionIds' | 'archivedSessionIds'>,
+  frozenIds?: ReadonlySet<string>,
 ): SessionId[] {
-  const pinned = new Set(rowState?.pinnedSessionIds)
-  const archived = new Set(rowState?.archivedSessionIds)
   return sessionIds.flatMap((id) => {
     const summary = list.byId[id]
     if (summary === undefined) return []
     return [{
       id,
       facts: {
-        pinned: pinned.has(id) && !archived.has(id),
-        state: restingStateOf(summary, statuses.get(id), runningChildCount(list, id, statuses)),
+        frozen: frozenIds?.has(id) ?? false,
+        // 键② tier: no harness data source yet — schema default 'auto'
+        // (wire-sort-face2 JSDoc); `as const` keeps the literal inside SortTier.
+        tier: 'auto' as const,
+        color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),
         updatedAt: summary.updatedAt,
       },
     }]
   })
     .sort((a, b) => {
-      const rank = compareRestingRows(a.facts, b.facts)
+      const rank = compareFourKeyRows(a.facts, b.facts)
       if (rank !== 0) return rank
       return a.id < b.id ? -1 : 1
     })

@@ -38,7 +38,12 @@ describe('WorkspaceBrowser.module.css list', () => {
     const touch = /@media \(hover: none\) \{([\s\S]*?)\n\}/.exec(rowsCss)?.[1]
     expect(touch).toContain('.sessionRow .timestamp')
     expect(touch).not.toMatch(/\.sessionRow(?:\.selected)? \.time[\s,{]/)
-    expect(rowDeclarations('.sessionRow .pinnedAction')?.get('order')).toBe('-1')
+    // 置顶退役 (1202 face②): the pin strip rules are gone with PinSession.
+    expect(rowDeclarations('.sessionRow .pinnedAction')).toBeUndefined()
+    expect(rowDeclarations('.pinIndicator')).toBeUndefined()
+    // The touch strip keeps hiding the quick-action block as a whole (its
+    // archive verb lives in the More menu on touch).
+    expect(touch).toContain('.sessionRow .rowQuickActions')
   })
 
   const root = declarations('.root')
@@ -132,8 +137,40 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(rowDeclarations('.sessionRow .title')?.get('margin')).toBe('0 12px 0 var(--dsh-sidebar-label-gap)')
     expect(rowDeclarations('.searchResultRow')?.get('min-height')).toBe('48px')
     expect(rowDeclarations('.searchResultTitle')?.get('margin')).toBe('0 var(--dsh-sidebar-label-gap)')
-    expect(rowDeclarations('.sessionRow.selected')?.get('background-color'))
-      .toBe('var(--dsw-alias-interactive-bg-hover)')
+  })
+
+  it('paints selected as a blue frame and hover as a brightness layer, never the same fill (session-row-redesign-1202 ②)', () => {
+    // §五: selected = the sky-blue frame on the row's EXISTING border-inline
+    // paint slot — a color, not a fill, so it never reads as hover.
+    const selected = rowDeclarations('.sessionRow.selected')
+    expect(selected?.get('border-inline-color')).toBe('#58a2f2')
+    expect(selected?.get('background-color')).toBeUndefined()
+    // §五: hover = the brightness layer (label-primary mixed down), a different
+    // channel AND a different value than the selected frame — the two states
+    // can never collapse into one color (the pre-1202 shared-var defect).
+    const hover = rowDeclarations('.sessionRow:hover')?.get('background-color')
+    expect(hover).toBe('color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent)')
+    expect(hover).not.toBe('#58a2f2')
+    // §五: archivable = the constant faint-green base layer under both.
+    expect(rowDeclarations('.sessionRow.archivable')?.get('background-color'))
+      .toBe('color-mix(in srgb, #34c759 14%, transparent)')
+  })
+
+  it('keeps the trailing tier seat resident while hover swaps time for actions (session-row-redesign-1202 ②)', () => {
+    // The resident fifth segment: fixed box pushed to the flex end.
+    const trailing = rowDeclarations('.rowTrailing')
+    expect(trailing?.get('flex')).toBe('none')
+    expect(trailing?.get('display')).toBe('inline-flex')
+    expect(trailing?.get('margin-inline-start')).toBe('auto')
+    // The swap itself: the resting strip hides, the action strip shows…
+    expect(rowDeclarations('.sessionRow:hover .rowResting')?.get('display')).toBe('none')
+    expect(rowDeclarations('.sessionRow:hover .rowActions')?.get('display')).toBe('inline-flex')
+    // …but no rule ever hides the trailing seat with them (换内容不挪列: the
+    // title's flex:1 absorbs the swap while the seat's column stands still).
+    const hiding = [...rowsCss.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selectors, body]) => (selectors ?? '').includes('.rowTrailing') && /display:\s*none/.test(body ?? ''))
+    expect(hiding).toHaveLength(0)
+    expect(rowDeclarations('.sessionRow .title')?.get('flex')).toBe('1')
   })
 
   it('shares action spacing and inset backgrounds without moving the title column', () => {

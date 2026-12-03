@@ -13,9 +13,9 @@ import { useEffect, useRef } from 'react'
 import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  HoverCard, IconArchiveOutlineRegular, IconCheckOutlineRegular,
+  HoverCard, IconArchiveOutlineRegular,
   IconFolderCloseRegular, IconFolderOpenRegular,
-  IconNewChatOutlineRegular, IconPinFillRegular,
+  IconNewChatOutlineRegular,
   IconSleepOutlineRegular,
   IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, relativeTime, StateDot, Tooltip,
   useHoverMarquee, useRowDragPreview,
@@ -25,13 +25,12 @@ import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
-  SealLightSnapshot, SealRowObserver, SessionDragType, WorkspaceBrowserProps,
+  ArchivableSnapshot, SealRowObserver, SessionDragType, WorkspaceBrowserProps,
 } from '../contract/slots.ts'
 import { formatAgeSec } from '../format-age.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
-import { useFrozenSession, usePreview, wakeFrozen } from '../session-actions/fsm-freeze.ts'
+import { useFrozenSession, wakeFrozen } from '../session-actions/fsm-freeze.ts'
 import type { FrozenSessionView } from '../session-actions/fsm-freeze.ts'
-import { SealLight } from './SealLight.tsx'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -682,33 +681,6 @@ export function SessionStatusDots({ statuses, frozen, t }: {
   )
 }
 
-/** Non-interactive pinned-row marker; the enclosing row remains the only action. */
-function PinnedIndicator({ t }: { t: RowTranslate }) {
-  const label = t('row.pinned')
-  return (
-    <span className={css.pinIndicator} role="img" aria-label={label} title={label}>
-      <IconPinFillRegular size={14} />
-    </span>
-  )
-}
-
-/**
- * Non-interactive 已阅 check (collab step3 §四, q4-readmark 裁定): the pure-
- * observation receipt of opening a row that showed signals. The signals stay
- * lit — 点名不改态 — and any new event drops this mark automatically; the
- * enclosing row remains the only action.
- * @param props.t - the browser root's locale seat.
- * @returns the row-end check marker.
- */
-function ReadMarkIndicator({ t }: { t: RowTranslate }) {
-  const label = t('row.readMarked')
-  return (
-    <span className={css.readMark} role="img" aria-label={label} title={label}>
-      <IconCheckOutlineRegular size={12} />
-    </span>
-  )
-}
-
 /**
  * Hover-card body: full title, the session id directly under it, display working directory, relative time, the
  * Session's own scheduled-task section, and every relevant live status. The
@@ -848,19 +820,6 @@ export function SearchResultItem({
 }
 
 /**
- * §5.1 预告横幅（freeze-reclaim 分期5）: the row's second line while a
- * preview announcement is pending — `role=status` so assistive tech
- * announces it, one line with ellipsis, caller-owned localized reason
- * (same contract as the composer block's placeholder). No preview, no
- * render: the compact one-line row contract is untouched.
- * @param props.reason - the localized announcement text (setPreview's reason).
- * @returns the banner strip, or null-less span for the row to place.
- */
-export function FreezePreviewBanner({ reason }: { reason: string }) {
-  return <span className={css.freezePreviewBanner} role="status">{reason}</span>
-}
-
-/**
  * One top-level 32px session row: leading 16px cell (status dot, or the
  * leading seat while the row's primary state is idle), title, the owning
  * group's home label, relative time or compact pending label, and the row
@@ -911,15 +870,16 @@ export function SessionNodeItem({
   /** Roster watcher for the row's Session; absent in direct-render tests and jobs-less compositions. */
   watchSessionJobs?: RowJobWatcher | undefined
   /**
-   * FORK archive-seal-light-1101: the C1 verdict snapshot the row's
-   * archive-seal lamp paints from; absent in direct-render tests and
-   * compositions without the browser's inject face, where no lamp renders.
+   * FORK archive-seal-light-1101 → session-row-redesign-1202 face①: the C1
+   * verdict snapshot the row's archivable background paints from; absent in
+   * direct-render tests and compositions without the browser's inject face,
+   * where no background lights.
    */
-  seals?: SealLightSnapshot | undefined
+  seals?: ArchivableSnapshot | undefined
   /**
    * FORK archive-seal-light-1101: the row-side observation channel behind the
-   * lamp; absent alongside `seals`, so the row then neither renders a lamp nor
-   * joins the check's id set.
+   * archivable signal; absent alongside `seals`, so the row then neither paints
+   * a background nor joins the check's id set.
    */
   sealRows?: SealRowObserver | undefined
   t: RowTranslate
@@ -937,9 +897,6 @@ export function SessionNodeItem({
   const primaryStatus = statuses[0]
   const showStatus = ownsLeadingCell(primaryStatus)
   const frozen = useFrozenSession(node.id)
-  // §5.1 预告横幅（freeze-reclaim 分期5）: a preview-announced row unfolds a
-  // second line with the announcement; no preview, no layout change.
-  const previewReason = usePreview(node.id)
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
@@ -972,6 +929,29 @@ export function SessionNodeItem({
     if (watchSessionJobs === undefined) return
     return watchSessionJobs(node.id)
   }, [node.id, watchSessionJobs])
+  // The archivable signal's mounted set (session-row-redesign-1202 face①,
+  // moved out of the retired row lamp): visible non-blank non-archived
+  // rows join the check's id set for as long as they render, and a running
+  // flip reports in place. The row consumes only the resulting snapshot as its
+  // one interface signal — no verdict judgment is imported here (§七).
+  const archivableJoined = sealRows !== undefined && seals !== undefined && !row.blank && !row.archived
+  useEffect(() => {
+    // archivableJoined already implies sealRows is present (aliased narrowing).
+    if (!archivableJoined) return
+    return sealRows.watch(node.id)
+  }, [archivableJoined, node.id, sealRows])
+  useEffect(() => {
+    if (!archivableJoined) return
+    sealRows.reportRunning(node.id, row.running)
+  }, [archivableJoined, node.id, row.running, sealRows])
+  // The one interface signal this row paints its常态底色 from (§七): the C1
+  // snapshot it already receives as a prop — DONE lights the可归档淡绿, every
+  // other verdict (and a running row, whose on-screen verdict is the previous
+  // turn's reading) stays unlit. This reads the signal's field; it does NOT
+  // import the §六 four-tuple gate judgment (那是判定器, 另有会话在推进).
+  const archivableSeal = seals?.get(node.id)
+  const archivable = archivableJoined && !row.running && archivableSeal !== undefined
+    && archivableSeal.verdict === 'DONE'
   // session-list-arrow-nav-1115 (A 案): the arrows only walk focus across the
   // rendered session rows of this list — selection never follows, so no
   // session is opened or loaded here; Enter/Space below open the focused row.
@@ -1003,9 +983,8 @@ export function SessionNodeItem({
       data-row-key={`session:${node.id}`}
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
-        row.archived && css.archived,
+        row.archived && css.archived, archivable && css.archivable,
         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
-        previewReason !== undefined && css.previewing,
       )}
       role="treeitem"
       aria-selected={selected}
@@ -1117,9 +1096,6 @@ export function SessionNodeItem({
             >
               {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
             </span>
-            {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-            {row.readMarked === true && !row.archived && <ReadMarkIndicator t={t} />}
-            {row.pinned && !row.archived && <PinnedIndicator t={t} />}
           </span>
         </>
       )}
@@ -1136,23 +1112,19 @@ export function SessionNodeItem({
           {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title, blank: row.blank })}
         </span>
       </span>
-      {/* FORK archive-seal-light-1101: the archive-seal lamp hangs at the
-          row's trailing edge, AFTER the action strip and outside
-          `.rowResting` — that strip hides under a hover (and takes the
-          trailing seat inside it with it), and the lamp's detail tooltip has
-          to survive the hover to be read. Archived and blank rows render
-          neither lamp nor registration (design §六.6 归档态行不点灯), so
-          they never join the check's id set either. */}
-      {sealRows !== undefined && seals !== undefined && !row.blank && !row.archived && (
-        <SealLight
-          sessionId={node.id}
-          running={row.running}
-          seal={seals.get(node.id)}
-          sealRows={sealRows}
-          t={t}
-        />
+      {/* The trailing tri-state control (session-row-redesign-1202 face①): it
+          sits OUTSIDE `.rowResting` and `.rowActions` as the row's resident
+          fifth segment, so a hover — which swaps the resting time cell for the
+          action strip — leaves it pinned at the flex end (title flex:1 absorbs
+          the swap) instead of hiding it along with the time. Blank rows own no
+          session content at all, so the seat stays off there; archived rows
+          keep it (归档语义由它的 tooltip 承载, §二#3 — the seat content itself
+          decides quiet absence, matching the pre-redesign trailing strip). */}
+      {!row.blank && (
+        <span className={css.rowTrailing}>
+          {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+        </span>
       )}
-      {previewReason !== undefined && <FreezePreviewBanner reason={previewReason} />}
     </div>
   )
   return (
