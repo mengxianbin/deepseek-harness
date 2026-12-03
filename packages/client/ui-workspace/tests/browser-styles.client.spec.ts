@@ -148,7 +148,9 @@ describe('WorkspaceBrowser.module.css list', () => {
     // §五: hover = the brightness layer (label-primary mixed down), a different
     // channel AND a different value than the selected frame — the two states
     // can never collapse into one color (the pre-1202 shared-var defect).
-    const hover = rowDeclarations('.sessionRow:hover')?.get('background-color')
+    // 档位钮拦截 (2026-12-03): the hover layer is gated off while the pointer
+    // rests on [data-fsm-tri] — the control is its own hover domain.
+    const hover = rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover))')?.get('background-color')
     expect(hover).toBe('color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent)')
     expect(hover).not.toBe('#58a2f2')
     // §五: archivable = the constant faint-green base layer under both.
@@ -162,9 +164,10 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(trailing?.get('flex')).toBe('none')
     expect(trailing?.get('display')).toBe('inline-flex')
     expect(trailing?.get('margin-inline-start')).toBe('auto')
-    // The swap itself: the resting strip hides, the action strip shows…
-    expect(rowDeclarations('.sessionRow:hover .rowResting')?.get('display')).toBe('none')
-    expect(rowDeclarations('.sessionRow:hover .rowActions')?.get('display')).toBe('inline-flex')
+    // The swap itself: the resting strip hides, the action strip shows… (both
+    // gated off [data-fsm-tri]: the tier control never swaps the row under it)
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowResting')?.get('display')).toBe('none')
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowActions')?.get('display')).toBe('inline-flex')
     // …but no rule ever hides the trailing seat with them (换内容不挪列: the
     // title's flex:1 absorbs the swap while the seat's column stands still).
     const hiding = [...rowsCss.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -245,7 +248,21 @@ describe('WorkspaceBrowser.module.css list', () => {
     // The shared MarqueeText animates the travel and fades the clipping
     // edges; the row's stylesheet sizes the cell and keeps it unclipped on hover.
     expect(rowDeclarations('.sessionRow .title')?.get('flex')).toBe('1')
-    expect(rowDeclarations('.sessionRow:hover .title')?.get('text-overflow')).toBe('clip')
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .title')?.get('text-overflow')).toBe('clip')
+  })
+
+  it('the trailing tier control owns its hover: every .sessionRow:hover rule is gated off it (2026-12-03 拦截)', () => {
+    // 用户 2026-12-03:「挡位按钮的 hover 没有拦截会话行的 hover」— the button's
+    // hover domain is the button alone, so no row-hover rule may fire while the
+    // pointer rests on [data-fsm-tri] (bg / action strip / time swap / title).
+    const hoverSelectors = [...rowsCss.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .map(([, selectors]) => (selectors ?? '').split(',').map(value => value.trim()))
+      .flat()
+      .filter(selector => selector.includes('.sessionRow:hover'))
+    expect(hoverSelectors.length).toBeGreaterThanOrEqual(4)
+    for (const selector of hoverSelectors) {
+      expect(selector).toContain(':not(:has([data-fsm-tri]:hover))')
+    }
   })
 
   it('pins both rail controls to the shared left anchor during the column slide', () => {

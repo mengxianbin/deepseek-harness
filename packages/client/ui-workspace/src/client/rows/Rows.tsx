@@ -9,7 +9,7 @@
  * `sidebar.workspaces.session.row.action` list. Session and Workspace
  * hover cards are suppressed while their menu is open.
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
@@ -918,6 +918,13 @@ export function SessionNodeItem({
   const renameArmed = useRef(false)
   const disarmRename = useRef(() => { renameArmed.current = false }).current
   const marquee = useHoverMarquee(titleRef, { hold: menuOpen })
+  // 层次即交互 (用户 2026-12-03): the trailing 档位按钮 ([data-fsm-tri], dsh-web
+  // FsmTriStateButton) owns its hover — while the pointer rests on it the row's
+  // hover card must not dwell open ("按钮 hover 不应出现会话行 tooltip"), so the
+  // HoverCard reads this flag as `disabled` (its effect dismisses an open card
+  // immediately). A pointerover recomputes it on every subtree crossing; re-entry
+  // through row content clears it before the next enter arms the dwell.
+  const [triHover, setTriHover] = useState(false)
   useEffect(() => {
     if (onReveal === undefined) return
     rowRef.current?.scrollIntoView({ block: 'nearest' })
@@ -1013,7 +1020,15 @@ export function SessionNodeItem({
         }
         walkFocus(event.key === 'ArrowUp' ? -1 : 1)
       } })}
-      onPointerEnter={marquee.onPointerEnter}
+      onPointerOver={(event) => {
+        setTriHover((event.target as Element | null)?.closest('[data-fsm-tri]') !== null)
+      }}
+      onPointerEnter={(event) => {
+        // Entering the row THROUGH the 档位按钮 never starts the row marquee
+        // (拦在行根, HoverCard 的 dwell 同轮被 triHover disabled 掉).
+        if ((event.target as Element | null)?.closest('[data-fsm-tri]') !== null) return
+        marquee.onPointerEnter(event)
+      }}
       onPointerLeave={marquee.onPointerLeave}
       draggable={draggable}
       onDragStart={!draggable
@@ -1139,7 +1154,7 @@ export function SessionNodeItem({
       />}
       openDelayMs={800}
       grouped
-      disabled={menuOpen || drag?.active === true}
+      disabled={menuOpen || drag?.active === true || triHover}
       copyText={row.blank || row.title === '' ? undefined : `${row.title}\n${row.id}`}
       copyLabel={t('copy')}
       copiedLabel={t('hover.copied')}
