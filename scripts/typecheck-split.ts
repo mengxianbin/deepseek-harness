@@ -54,8 +54,11 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  * 命名 scheme：`tsconfig.split.<family>.<n>.json`，family ∈ web-e2e|pkg-tests|
  * scripts-misc，n = 族内执行序（1-based）——文件名即可还原族与序号（spec 按族
  * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、BUDGET 100 / HARD_BUDGET
- * 155 解析文件、装不下开新片（片数自动）」产出：web-e2e×3 / pkg-tests×25 /
- * scripts-misc×5 = 33（+ CLIENT_SLICE_CONFIGS 14 = 47 片，2026-12-03 B 案二轮）；
+ * 155 解析文件、装不下开新片（片数自动）」产出：web-e2e×3 / pkg-tests×35 /
+ * scripts-misc×8 = 46（+ CLIENT_SLICE_CONFIGS 15 = 61 片；2026-12-03 B 案二轮 47 片
+ * → 同日三轮局部细化：用户裁「局部细化超线14片」——冷峰超 1228.8MB 的 14 片按
+ * 文件粒度对半拆出 pkg.26-35 / misc.6-8 / client.15，33 绿片零接触
+ * （拆法 = .tmp/split-over.ts：gen 表种子+非 tests 字面共用，glob 展开逐文件装箱）；
  * 语义残余靠 AUGMENTATION_SEEDS 补种 + absorb 连跑收敛（见 spec 文件级断言）。
  */
 export const HOST_SLICE_CONFIGS = [
@@ -87,14 +90,27 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.pkg-tests.23.json',
   'tsconfig.split.pkg-tests.24.json',
   'tsconfig.split.pkg-tests.25.json',
+  'tsconfig.split.pkg-tests.26.json',
+  'tsconfig.split.pkg-tests.27.json',
+  'tsconfig.split.pkg-tests.28.json',
+  'tsconfig.split.pkg-tests.29.json',
+  'tsconfig.split.pkg-tests.30.json',
+  'tsconfig.split.pkg-tests.31.json',
+  'tsconfig.split.pkg-tests.32.json',
+  'tsconfig.split.pkg-tests.33.json',
+  'tsconfig.split.pkg-tests.34.json',
+  'tsconfig.split.pkg-tests.35.json',
   'tsconfig.split.scripts-misc.1.json',
   'tsconfig.split.scripts-misc.2.json',
   'tsconfig.split.scripts-misc.3.json',
   'tsconfig.split.scripts-misc.4.json',
   'tsconfig.split.scripts-misc.5.json',
+  'tsconfig.split.scripts-misc.6.json',
+  'tsconfig.split.scripts-misc.7.json',
+  'tsconfig.split.scripts-misc.8.json',
 ] as const
 
-/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×14（2026-12-03 B 案二轮）。 */
+/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×15（2026-12-03 B 案二轮 14 → 三轮局部细化 +client.15）。 */
 export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.1.json',
   'tsconfig.split.client.2.json',
@@ -110,6 +126,7 @@ export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.12.json',
   'tsconfig.split.client.13.json',
   'tsconfig.split.client.14.json',
+  'tsconfig.split.client.15.json',
 ] as const
 
 /** 盘面 `tsconfig.split.*.json` 应有的全集（spec 孤儿断言 = 盘面 == 本列表）。 */
