@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsdown'
 import { decoratorPlugin } from './packages/typert/generator/lib/types/tsdown-plugin.js'
-import { planWorkspaceBatches, workspaceMembers, type BuildFace } from './scripts/tsdown-workspace-batches.ts'
+import { planWorkspaceBatches, workspaceMembers, type BuildFace } from './scripts/workspace-batches.ts'
 
 function isBuildFaceClient(value: unknown): boolean {
   if (value === undefined || value === 'host') return false
@@ -43,7 +43,7 @@ export default defineConfig(({ env }) => {
   const face: BuildFace = client ? 'client' : 'host'
   const batch = parseWorkspaceBatch(env?.DSH_TSDOWN_BATCH)
   // Batch mode asks the shared plan for its slice; both callers derive the
-  // same plan (scripts/tsdown-workspace-batches.ts), so batch.total === 1
+  // same plan (scripts/workspace-batches.ts), so batch.total === 1
   // keeps the original order for every caller that does not opt in.
   let workspace: string[] | undefined
   if (batch.total === 1) {
