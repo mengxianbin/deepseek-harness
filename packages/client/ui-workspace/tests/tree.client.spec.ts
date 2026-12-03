@@ -1543,7 +1543,57 @@ describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状�
   })
 })
 
+describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键唯一公式，数据级自验）', () => {
+  it('人解行头、绿先于灰按新旧、三行已冻红行沉底不进红段（「排序没好」报障数据跑真管线）', () => {
+    // 截图事实 (m-note 组 ●10, 2026-12-03): 行1-3 ⊗红·1d·🔒(人冻档)、行4 ✓6min、
+    // 行5 ✓17min·☀(人解档, 选中)、行6 ○16min、行7 ○17min、行8 ●19min·⚙、
+    // 行9 ○18min·⚙、行10 ○18min·⚙ — 旧行序恰是报障序 (冻结红行压顶、灰区乱序)。
+    const NOW = 10_000_000
+    const min = (m: number) => NOW - m * 60_000
+    const fixture = stateOrderFixture([
+      { summary: summary('r01', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r02', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r03', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r04', min(6)), status: statusRow({ completionUnread: true }) },
+      { summary: summary('r05', min(17)), status: statusRow({ completionUnread: true }) },
+      { summary: summary('r06', min(16)), status: statusRow({}) },
+      { summary: summary('r07', min(17)), status: statusRow({}) },
+      { summary: summary('r08', min(19)), status: statusRow({}) },
+      { summary: summary('r09', min(18)), status: statusRow({}) },
+      { summary: summary('r10', min(18)), status: statusRow({}) },
+    ])
+    const frozen = new Set<string>(['r01', 'r02', 'r03'])
+    const tiers = new Map<string, SortTier>([
+      ['r01', 'human-freeze'], ['r02', 'human-freeze'], ['r03', 'human-freeze'], // 行1-3 按钮 = 🔒
+      ['r05', 'human-thaw'], // 行5 按钮 = ☀
+      // 其余 = schema 默认 auto (行4 无钮无记录、行8-10 按钮 = ⚙)
+    ])
+    // WorkspaceBrowser 接线 (L1093): 四键先排 memberIds, 排好的序再进组。
+    const screenshotOrder = ['r01', 'r02', 'r03', 'r04', 'r05', 'r06', 'r07', 'r08', 'r09', 'r10']
+    const ordered = orderByResting(screenshotOrder.map(sid), fixture.list, fixture.statuses, frozen, tiers)
+    // 队列面同源: 三行停轮未读失败本要进红段抬顶 (queue-zone-1113)。
+    const queue = deriveQueue(fixture.list, fixture.statuses, [])
+    expect(queue.queued.get(sid('r01'))).toBe('p1')
+    const groups = deriveGroups(
+      fixture.list,
+      [workspace('mnote', ordered)],
+      noRows,
+      fixture.statuses,
+      view(['mnote']),
+      queue.queued,
+      frozen,
+    )
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([
+      sid('r05'), // 键② 人解档抬顶 (截图行5)
+      sid('r04'), // 键③ 绿区先于灰区 (截图行4)
+      sid('r06'), sid('r07'), sid('r09'), sid('r10'), sid('r08'), // 灰区键④ 新→旧 (截图行6,7,9,10,8)
+      sid('r01'), sid('r02'), sid('r03'), // 键① 已冻沉底 + 红段不抬已冻行 (截图行1-3)
+    ])
+  })
+})
+
 describe('sortColorOf（键③ 状态色 = 行面状态点同源映射，镜像 sessionBaseStatuses）', () => {
+
   const color = (
     summary_: SessionSummary,
     status_: SessionStatus | undefined,

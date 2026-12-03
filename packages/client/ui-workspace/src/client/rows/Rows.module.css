@@ -376,8 +376,12 @@
 @media (hover: hover) {
   /* Hover is a brightness layer over whatever state the row already carries
      (archivable / gate / selected frame), never a flat fill that would mask
-     the selected blue frame (session-row-redesign-1202 face①, §五). */
-  .sessionRow:hover {
+     the selected blue frame (session-row-redesign-1202 face①, §五).
+     档位按钮拦截 (用户 2026-12-03「挡位按钮的 hover 没有拦截会话行的 hover」):
+     pointer on [data-fsm-tri] = the row wears NO hover layer — the control is
+     its own hover domain (its own .triBtn:hover + native title), so被盖的字、
+     action strip and background all stay at rest under it. */
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) {
     background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   }
 
@@ -387,21 +391,21 @@
      [data-managed-menu-open] instead of on :hover — otherwise .rowActions
      would drop out from under the menu's anchor (CSS anchor positioning)
      the moment the caret enters the list. */
-  .sessionRow:hover .rowActions,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowActions,
   .sessionRow.menuOpen .rowActions,
   .sessionRow:has([data-managed-menu-open]) .rowActions,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
     display: inline-flex;
   }
 
-  .sessionRow:hover .rowResting,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowResting,
   .sessionRow.menuOpen .rowResting,
   .sessionRow:has([data-managed-menu-open]) .rowResting,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
     display: none;
   }
 
-  .sessionRow:hover .title,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .title,
   .sessionRow.menuOpen .title,
   .sessionRow:has([data-managed-menu-open]) .title {
     text-overflow: clip;
