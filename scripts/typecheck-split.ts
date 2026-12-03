@@ -57,12 +57,12 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  *
  * 命名 scheme：`tsconfig.split.<family>.<n>.json`，family ∈ web-e2e|pkg-tests|
  * scripts-misc，n = 族内执行序（1-based）——文件名即可还原族与序号（spec 按族
- * 分组）。片数由 `.tmp/gen-slices.ts` 按「include 条目装箱、BUDGET 100 / HARD_BUDGET
+ * 分组）。片数由 `scripts/gen-slices.ts` 按「include 条目装箱、BUDGET 100 / HARD_BUDGET
  * 155 解析文件、装不下开新片（片数自动）」产出：web-e2e×3 / pkg-tests×35 /
  * scripts-misc×8 = 46（+ CLIENT_SLICE_CONFIGS 15 = 61 片；2026-12-03 B 案二轮 47 片
  * → 同日三轮局部细化：用户裁「局部细化超线14片」——冷峰超 1228.8MB 的 14 片按
  * 文件粒度对半拆出 pkg.26-35 / misc.6-8 / client.15，33 绿片零接触
- * （拆法 = .tmp/split-over.ts：gen 表种子+非 tests 字面共用，glob 展开逐文件装箱）；
+ * （拆法 = scripts/split-over.ts：gen 表种子+非 tests 字面共用，glob 展开逐文件装箱）；
  * 语义残余靠 AUGMENTATION_SEEDS 补种 + absorb 连跑收敛（见 spec 文件级断言）。
  */
 export const HOST_SLICE_CONFIGS = [
