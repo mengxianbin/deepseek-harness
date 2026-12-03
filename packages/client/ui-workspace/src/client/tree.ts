@@ -342,13 +342,17 @@ function sectionMembers(
   members: readonly SessionSummary[],
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  frozen?: ReadonlySet<string>,
 ): SessionSummary[] {
   const placeholders: SessionSummary[] = []
   const leading: SessionSummary[] = []
   const rest: SessionSummary[] = []
   for (const member of members) {
+    // 键① 冻结沉底压过置顶 (session-row-redesign-1202 §一): a frozen row never
+    // rises into the pinned band — 处置 > everything, including an old pin.
+    const sunk = frozen?.has(member.id) ?? false
     if (member.blank) placeholders.push(member)
-    else if (!archived.has(member.id) && pinned.has(member.id)) leading.push(member)
+    else if (!sunk && !archived.has(member.id) && pinned.has(member.id)) leading.push(member)
     else rest.push(member)
   }
   return [...placeholders, ...leading, ...rest]
@@ -372,21 +376,27 @@ function queueBandedMembers(
   queued: ReadonlyMap<SessionId, QueueTierId>,
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  frozen?: ReadonlySet<string>,
 ): SessionSummary[] {
-  if (queued.size === 0) return sectionMembers(members, pinned, archived)
+  if (queued.size === 0) return sectionMembers(members, pinned, archived, frozen)
   const red: SessionSummary[] = []
   const yellow: SessionSummary[] = []
   const rest: SessionSummary[] = []
   for (const member of members) {
+    // 键① 沉底压过队列段 (design §一 「被冻的红黄…位置报处置（你按住了，沉底）」,
+    // 2026-12-02 — 比 queue-zone-1113 新): a frozen row never enters the lifted
+    // red/yellow bands; it keeps the caller's four-key order (already sunk) and
+    // rides `rest` to the group's bottom even while queued.
     const tier = queued.get(member.id)
-    if (tier === 'p1') red.push(member)
-    else if (tier === 'p0') yellow.push(member)
+    const sunk = frozen?.has(member.id) ?? false
+    if (!sunk && tier === 'p1') red.push(member)
+    else if (!sunk && tier === 'p0') yellow.push(member)
     else rest.push(member)
   }
   const byRecency = (left: SessionSummary, right: SessionSummary): number => right.updatedAt - left.updatedAt
   red.sort(byRecency)
   yellow.sort(byRecency)
-  return [...red, ...yellow, ...sectionMembers(rest, pinned, archived)]
+  return [...red, ...yellow, ...sectionMembers(rest, pinned, archived, frozen)]
 }
 
 /**
@@ -599,6 +609,7 @@ export function deriveGroups(
   statuses: SessionStatuses,
   view: TreeView,
   queued: ReadonlyMap<SessionId, QueueTierId> = new Map(),
+  frozen?: ReadonlySet<string>,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -630,7 +641,7 @@ export function deriveGroups(
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? queueBandedMembers(members, queued, pinned, archived)
+        ? queueBandedMembers(members, queued, pinned, archived, frozen)
           .map(session => sessionNode(session, list, statuses, pinned, archived, g.label))
         : [],
     })
@@ -710,15 +721,19 @@ export function deriveFlat(
 export function liftQueuedRows(
   rows: readonly SessionNode[],
   queued: ReadonlyMap<SessionId, QueueTierId>,
+  frozen?: ReadonlySet<string>,
 ): readonly SessionNode[] {
   if (queued.size === 0) return rows
   const red: SessionNode[] = []
   const yellow: SessionNode[] = []
   const rest: SessionNode[] = []
   for (const row of rows) {
+    // 键① 沉底压过队列段 (design §一,同 queueBandedMembers): frozen rows keep
+    // their supplied four-key position (the end) instead of lifting.
     const tier = queued.get(row.id)
-    if (tier === 'p1') red.push(row)
-    else if (tier === 'p0') yellow.push(row)
+    const sunk = frozen?.has(row.id) ?? false
+    if (!sunk && tier === 'p1') red.push(row)
+    else if (!sunk && tier === 'p0') yellow.push(row)
     else rest.push(row)
   }
   if (red.length === 0 && yellow.length === 0) return rows
@@ -1252,6 +1267,7 @@ export function orderByResting(
   list: SessionListState,
   statuses: SessionStatusSnapshot,
   frozenIds?: ReadonlySet<string>,
+  tiers?: ReadonlyMap<string, SortTier>,
 ): SessionId[] {
   return sessionIds.flatMap((id) => {
     const summary = list.byId[id]
@@ -1260,9 +1276,9 @@ export function orderByResting(
       id,
       facts: {
         frozen: frozenIds?.has(id) ?? false,
-        // 键② tier: no harness data source yet — schema default 'auto'
-        // (wire-sort-face2 JSDoc); `as const` keeps the literal inside SortTier.
-        tier: 'auto' as const,
+        // 键② tier: the FSM freezeControl snapshot (fsm-freeze tier map);
+        // absent = schema default 'auto'.
+        tier: tiers?.get(id) ?? 'auto',
         color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),
         updatedAt: summary.updatedAt,
       },

@@ -37,7 +37,7 @@ import type {
   ArchivableSnapshot, SealRowObserver, WorkspaceBrowserProps,
 } from '../contract/slots.ts'
 import { mergeHostSeals } from '../session-actions/seal-light.ts'
-import { frozenSnapshot, subscribeFrozen } from '../session-actions/fsm-freeze.ts'
+import { frozenSnapshot, subscribeFrozen, tiersSnapshot } from '../session-actions/fsm-freeze.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
 import {
   deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows, orderByResting, owningGroupKey,
@@ -270,6 +270,8 @@ type SessionTreeProps = Pick<
   workspaces: readonly WorkspaceView[]
   /** Browser-projected order for Sessions outside every Workspace. */
   ungroupedSessionIds: readonly SessionId[]
+  /** FSM-frozen Sessions (键①): queue bands and pins never lift them. */
+  frozenIds: ReadonlySet<string>
   /** Whether the current Workspace stream has a complete Host baseline. */
   workspaceReady: boolean
   /** Grouping, ordering, and filter changes replace the view without row motion. */
@@ -372,7 +374,7 @@ function SessionListError({ onRetry, t }: { onRetry: () => void; t: SessionTreeP
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
+  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, frozenIds,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
@@ -454,8 +456,8 @@ function SessionTree({
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
-    }, queue.queued),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued],
+    }, queue.queued, frozenIds),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued, frozenIds],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -720,7 +722,7 @@ function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
-  watchSessionJobs, seals, sealRows, workspaces,
+  watchSessionJobs, seals, sealRows, workspaces, frozenIds,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -742,6 +744,7 @@ function FlatList({
   | 'seals'
   | 'sealRows'
   | 'workspaces'
+  | 'frozenIds'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
@@ -762,8 +765,8 @@ function FlatList({
     // queue-zone-1113: queued rows never leave the flow — they lift to the
     // list's top (red band first, yellow band after, recency inside each)
     // while every other row keeps its selected order.
-    () => liftQueuedRows(allRows, queue.queued),
-    [allRows, queue.queued],
+    () => liftQueuedRows(allRows, queue.queued, frozenIds),
+    [allRows, queue.queued, frozenIds],
   )
   const currentId = panelActive
     ? undefined
@@ -1028,6 +1031,9 @@ export function WorkspaceBrowser({
   // one shared store, one fetch + poll for the whole browser.
   const frozen = useSyncExternalStore(subscribeFrozen, frozenSnapshot, frozenSnapshot)
   const frozenIds = useMemo(() => new Set(frozen.keys()), [frozen])
+  // 键② 档位 (session-row-redesign-1202 §一): the freezeControl snapshot from
+  // the SAME state fetch as the badge — one poll serves both, no new traffic.
+  const tiers = useSyncExternalStore(subscribeFrozen, tiersSnapshot, tiersSnapshot)
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
@@ -1084,7 +1090,7 @@ export function WorkspaceBrowser({
   // only when one of them lands — never per render tick.
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
     const memberIds = workspace.sessionIds
-    const baseOrder = orderByResting(memberIds, list, statuses, frozenIds)
+    const baseOrder = orderByResting(memberIds, list, statuses, frozenIds, tiers)
     return {
       ...workspace,
       sessionIds: pinCurrentBlank(
@@ -1092,21 +1098,21 @@ export function WorkspaceBrowser({
         currentBlank !== undefined && memberIds.includes(currentBlank) ? currentBlank : undefined,
       ),
     }
-  }), [currentBlank, frozenIds, list, statuses, workspaces])
+  }), [currentBlank, frozenIds, list, statuses, tiers, workspaces])
   const orderedUngroupedSessionIds = useMemo(() => {
-    const baseOrder = orderByResting(ungroupedMemberIds, list, statuses, frozenIds)
+    const baseOrder = orderByResting(ungroupedMemberIds, list, statuses, frozenIds, tiers)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && ungroupedMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
-  }, [currentBlank, frozenIds, list, statuses, ungroupedMemberIds])
+  }, [currentBlank, frozenIds, list, statuses, tiers, ungroupedMemberIds])
   const orderedFlatSessionIds = useMemo(() => {
-    const baseOrder = orderByResting(flatMemberIds, list, statuses, frozenIds)
+    const baseOrder = orderByResting(flatMemberIds, list, statuses, frozenIds, tiers)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
-  }, [currentBlank, flatMemberIds, frozenIds, list, statuses])
+  }, [currentBlank, flatMemberIds, frozenIds, list, statuses, tiers])
   useEffect(() => {
     if (workspacePhase !== 'ready') return
     actions.retainAccountKeys([
@@ -1496,6 +1502,7 @@ export function WorkspaceBrowser({
                   seals={seals}
                   sealRows={sealRows}
                   workspaces={orderedWorkspaces}
+                  frozenIds={frozenIds}
                   t={t}
                 />
               )
@@ -1514,6 +1521,7 @@ export function WorkspaceBrowser({
                   useContextMenuTarget={useContextMenuTarget}
                   workspaces={orderedWorkspaces}
                   ungroupedSessionIds={orderedUngroupedSessionIds}
+                  frozenIds={frozenIds}
                   workspaceReady={workspaceReady}
                   nestWorkspaces={groupBy === 'workspace-tree'}
                   animationResetKey={`${groupBy}/${archivedFilter}`}

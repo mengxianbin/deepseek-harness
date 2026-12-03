@@ -9,7 +9,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
-  type ArchivedFilter, type FourKeyFacts, type RestingState,
+  type ArchivedFilter, type FourKeyFacts, type RestingState, type SortTier,
   compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows,
   orderByRecency,
   orderByResting, owningGroupKey, owningParentFolder,
@@ -304,6 +304,31 @@ describe('deriveGroups', () => {
     const groups = deriveGroups(sessions, workspaces, noRows, noAttention, view(['first']))
     expect(groups.map(group => group.key)).toEqual(['first', 'empty'])
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([sid('older'), sid('newer')])
+  })
+
+  it('键① 沉底压过队列段（组面）：冻结的失败行不进红段、留在组尾（design §一, 2026-12-03 返工）', () => {
+    const sessions = list(
+      summary('failed-live', 30), summary('rest', 10), summary('failed-frozen', 45),
+    )
+    const attention: SessionStatusSnapshot = new Map([
+      [sid('failed-live'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('failed-frozen'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+    ])
+    const queue = deriveQueue(sessions, attention, [])
+    const groups = deriveGroups(
+      sessions,
+      [workspace('proj', ['failed-live', 'rest', 'failed-frozen'])],
+      noRows,
+      attention,
+      view(['proj']),
+      queue.queued,
+      new Set([sid('failed-frozen')]),
+    )
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([
+      sid('failed-live'), // 未冻红行：红段抬顶
+      sid('rest'),
+      sid('failed-frozen'), // 已冻红行：沉组尾、不进红段（键① 压过 queue-zone-1113）
+    ])
   })
 
   it('projects pending-interaction state into grouped and flat rows', () => {
@@ -1273,6 +1298,26 @@ describe('liftQueuedRows (queue-zone-1113 flat lift)', () => {
     // Nothing queued: the supplied order comes back untouched (memo identity).
     expect(liftQueuedRows(rows, new Map())).toBe(rows)
   })
+
+  it('键① 沉底压过队列段：冻结行不进红/黄段，留在所给四键序的队尾（design §一, 2026-12-03 返工）', () => {
+    const sessions = list(
+      summary('failed-live', 30), summary('rest', 10), summary('failed-frozen', 45),
+    )
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('failed-live'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('failed-frozen'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+    ])
+    const queue = deriveQueue(sessions, statuses, [])
+    const rows = deriveFlat(sessions, sessions.ids, noRows, statuses)
+    // 对照：不传 frozen — 两条失败行都进红段（45 新在前）。
+    expect(liftQueuedRows(rows, queue.queued).map(node => node.id)).toEqual([
+      sid('failed-frozen'), sid('failed-live'), sid('rest'),
+    ])
+    // 键①：已冻失败行沉到未冻行之后，即便它仍在队列里（红灯照亮、位置沉底）。
+    expect(liftQueuedRows(rows, queue.queued, new Set([sid('failed-frozen')])).map(node => node.id)).toEqual([
+      sid('failed-live'), sid('rest'), sid('failed-frozen'),
+    ])
+  })
 })
 
 describe('home label (collab step3 §6.1 归宿短标)', () => {
@@ -1468,6 +1513,33 @@ describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状�
     ])
     expect(orderByResting([sid('parent'), sid('child'), sid('done')], sessions, statuses))
       .toEqual([sid('done'), sid('parent'), sid('child')])
+  })
+
+  it('键② 档位：人解 > 托管 > 人冻（同色同活跃时间）—— freezeControl 快照接线（2026-12-03 接通）', () => {
+    const fixture = stateOrderFixture([
+      { summary: summary('auto', 100), status: statusRow({}) },
+      { summary: summary('thaw', 100), status: statusRow({}) },
+      { summary: summary('freeze', 100), status: statusRow({}) },
+    ])
+    const tiers = new Map<string, SortTier>([
+      [sid('auto'), 'auto'],
+      [sid('thaw'), 'human-thaw'],
+      [sid('freeze'), 'human-freeze'],
+    ])
+    expect(orderByResting(
+      [sid('freeze'), sid('auto'), sid('thaw')],
+      fixture.list,
+      fixture.statuses,
+      undefined,
+      tiers,
+    )).toEqual([sid('thaw'), sid('auto'), sid('freeze')])
+    // 快照缺席 = schema 默认 'auto'：全体同档 → 同色同时间按 Session id 决胜
+    // （向后兼容：不传 tiers 时四键其余三键行为逐字节不变）。
+    expect(orderByResting(
+      [sid('freeze'), sid('auto'), sid('thaw')],
+      fixture.list,
+      fixture.statuses,
+    )).toEqual([sid('auto'), sid('freeze'), sid('thaw')])
   })
 })
 
