@@ -20,9 +20,14 @@
  * and stopped with the last (E1 freezes land without any page event, so a
  * mounted badge re-reads on its own cadence; a wake refreshes immediately).
  *
- * The SAME fetch also folds the per-record `freezeControl` into a tier map
- * (键② 档位, session-row-redesign-1202 §一): one request, two snapshots, zero
- * extra polling — the four-key sort reads it through `tiersSnapshot()`.
+ * The SAME fetch also folds `freezeControl` into a tier map (键② 档位,
+ * session-row-redesign-1202 §一): one request, two snapshots, zero extra
+ * polling — the four-key sort reads it through `tiersSnapshot()`. The fold
+ * is dual-state per the A 案 知会 (freeze-gear-placement-1203, notified
+ * 2026-12-03): `file.sessionControls[sessionId].freezeControl` first (the
+ * post-migration single source, which also carries tiers for sessions with
+ * no record at all), the record's own `freezeControl` as the pre-migration
+ * fallback — both readings stay valid before and after that landing.
  */
 import { useSyncExternalStore } from 'react'
 import type { SortTier } from '../tree.ts'
@@ -66,17 +71,36 @@ function publish(next: FrozenMap, tiers: TierMap): void {
   for (const listener of listeners) listener()
 }
 
+/** Normalize a raw `freezeControl` into the sort tier (schema default `auto`). */
+function tierOfControl(control: unknown): SortTier {
+  return control === 'human-thaw' || control === 'human-freeze' ? control : 'auto'
+}
+
 /**
  * Fold the state route's answer into the badge map AND the tier map.
  * @param payload - the route's JSON; shape drift answers two empty maps.
  * @returns the frozen view by Session (frozen/locked records only) and the
- *   档位 by Session (every session-bound record, `freezeControl ?? 'auto'`).
+ *   档位 by Session — `sessionControls` first (A 案, covers record-less
+ *   sessions), the record field as pre-migration fallback, `?? 'auto'`.
  */
 function parseFrozen(payload: unknown): { frozen: FrozenMap; tiers: TierMap } {
-  const tasks = (payload as { file?: { tasks?: Record<string, unknown> | null } } | null | undefined)?.file?.tasks
-  if (tasks === undefined || tasks === null) return { frozen: new Map(), tiers: new Map() }
+  const file = (payload as {
+    file?: { tasks?: Record<string, unknown> | null; sessionControls?: Record<string, unknown> | null }
+  } | null | undefined)?.file
+  if (file === undefined || file.tasks === undefined || file.tasks === null) {
+    return { frozen: new Map(), tiers: new Map() }
+  }
+  const tasks = file.tasks
+  /** A 案 (freeze-gear-placement-1203): session-level controls; absent pre-migration. */
+  const sessionControls = file.sessionControls ?? undefined
   const map = new Map<string, FrozenSessionView>()
   const tiers = new Map<string, SortTier>()
+  if (sessionControls !== undefined) {
+    // Session keys first: they carry tiers even for sessions with no record.
+    for (const [sessionId, raw] of Object.entries(sessionControls)) {
+      tiers.set(sessionId, tierOfControl((raw as { freezeControl?: unknown } | null | undefined)?.freezeControl))
+    }
+  }
   for (const [taskRef, raw] of Object.entries(tasks)) {
     const record = raw as {
       session?: { id?: unknown; mode?: unknown; reason?: unknown }
@@ -85,9 +109,12 @@ function parseFrozen(payload: unknown): { frozen: FrozenMap; tiers: TierMap } {
     const session = record.session
     if (session === undefined) continue
     if (typeof session.id !== 'string' || session.id === '') continue
-    // 键②: every session-bound record carries a tier (schema default 'auto').
-    const control = record.freezeControl
-    tiers.set(session.id, control === 'human-thaw' || control === 'human-freeze' ? control : 'auto')
+    // 键② dual-state: sessionControls wins (post-migration single source),
+    // the record field fills pre-migration; neither answers = 'auto'.
+    const fromSession = sessionControls === undefined
+      ? undefined
+      : (sessionControls[session.id] as { freezeControl?: unknown } | null | undefined)?.freezeControl
+    tiers.set(session.id, tierOfControl(fromSession ?? record.freezeControl))
     if (session.mode !== 'frozen' && session.mode !== 'locked') continue
     map.set(session.id, {
       taskRef,
