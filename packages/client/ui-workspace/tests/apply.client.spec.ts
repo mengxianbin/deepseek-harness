@@ -16,14 +16,13 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
-  type ArchiveSessionInjected, menuOpenStateFactory, type PinSessionInjected,
+  type ArchiveSessionInjected, menuOpenStateFactory,
   type RowToastInjected,
   type SessionArchiveConfirmInjected, type SessionRenameDialogInjected,
   type WorkspaceViewStoreHandle,
 } from '../src/client/contract/slots.ts'
 import { WorkspaceBrowser } from '../src/client/rows/WorkspaceBrowser.tsx'
-import { ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from '../src/client/session-actions/ArchiveSession.tsx'
-import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
+import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from '../src/client/session-actions/ArchiveSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import type { ArchiveToastInjected, ToastDisplayInjected } from '../src/client/contract/toast.ts'
@@ -226,6 +225,10 @@ function sessionMenuActions(ctx: Context) {
   }
   return {
     forkSession: (sessionId: SessionId) => { select('session.fork/fork', sessionId) },
+    // The pin verb rides the session context menu (the pin hover button
+    // retired with session-row-redesign-1202 face②).
+    pinSession: (sessionId: SessionId) => { select('session.pin/pin', sessionId) },
+    unpinSession: (sessionId: SessionId) => { select('session.pin/pin', sessionId) },
     requestSessionRename: (sessionId: SessionId, title: string) => { select('session.rename/rename', sessionId, title) },
     copySessionId: async (sessionId: SessionId) => { select('session.id/copy', sessionId); await settled() },
     toggleRead: (sessionId: SessionId) => { select('session.read-state/mark', sessionId) },
@@ -374,10 +377,11 @@ describe('ui-workspace apply', () => {
     expect(after.slots.entries('conversation.hero.workspace')[0]!.component).toBe(WorkspacePicker)
     // The row actions follow the browser's own declaration, whenever it lands.
     // FORK menu model = contextMenu 单属主 (Path B, merge对账): no menu.item
-    // slots; row actions = archive-managed + archive + pin (relay 摘除 with
-    // the freeze batch; archive-managed = archive-managed-rowbtn-1129).
+    // slots; row actions = archive alone (session-row-redesign-1202 face②
+    // retired the managed档 toggle and the pin button; pin keeps its
+    // context-menu seat).
     expect(after.slots.entries(MENU_ITEM)).toHaveLength(0)
-    expect(after.slots.entries(ROW_ACTION)).toHaveLength(3)
+    expect(after.slots.entries(ROW_ACTION)).toHaveLength(1)
     expect(after.slots.entries('shell.overlay')).toHaveLength(3)
   })
 
@@ -398,11 +402,9 @@ describe('ui-workspace apply', () => {
       .map(registration => [registration.options.id, registration.options.order, registration.component, registration.locale])
     expect(rows(MENU_ITEM)).toEqual([])
     expect(rows(ROW_ACTION)).toEqual([
-      // archive-managed-rowbtn-1129: order 90 seats the managed档 toggle LEFT
-      // of the archive button (100) — this tuple is its placement assertion.
-      ['archive-managed', 90, ArchiveManagedRowButton, 'workspace'],
+      // session-row-redesign-1202 face②: the archive verb is the row's only
+      // shipped hover action now (managed档 toggle and pin button retired).
       ['archive', 100, ArchiveSessionRowButton, 'workspace'],
-      ['pin', 200, PinSessionRowButton, 'workspace'],
     ])
     expect(rows('shell.overlay')).toEqual([
       ['workspace.session-rename', undefined, SessionRenameDialog, 'workspace'],
@@ -433,9 +435,7 @@ describe('ui-workspace apply', () => {
       expect(registration.store).toBeUndefined()
     }
     // Each share raises its own notices inside its callbacks.
-    for (const id of ['pin', 'archive']) {
-      expect(faceOf(entry(b.slots, ROW_ACTION, id))).not.toHaveProperty('notify')
-    }
+    expect(faceOf(entry(b.slots, ROW_ACTION, 'archive'))).not.toHaveProperty('notify')
   })
 
   it('marks cold Sessions silently and reports only failed writes', async () => {
@@ -541,32 +541,27 @@ describe('ui-workspace apply', () => {
     expect(browser).not.toHaveProperty('dismissForkError')
   })
 
-  it('derives the pinned and archived Sets from the Workspace snapshot, rebuilt only when it changes', async () => {
+  it('derives the archived Set from the Workspace snapshot, rebuilt only when it changes', async () => {
     const b = await bench()
     b.setWorkspaces(workspaceState([workspace('alpha', ['one', 'two'])], [sid('two')], [sid('one')]))
     declare(b.slots, 'sidebar.workspaces')
     await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
-    const pin = faceOf(entry(b.slots, ROW_ACTION, 'pin')) as PinSessionInjected
-    const pinButton = faceOf(entry(b.slots, ROW_ACTION, 'pin')) as PinSessionInjected
+    // The pinned Set's only reader was the retired pin hover button
+    // (session-row-redesign-1202 face②); the archive verb keeps its Set.
     const archive = faceOf(entry(b.slots, ROW_ACTION, 'archive')) as ArchiveSessionInjected
-    const pinned = pin.hooks.pinned.getSnapshot()
-    const archived = pin.hooks.archived.getSnapshot()
-    expect(pinned).toEqual(new Set(['one']))
+    const archived = archive.hooks.archived.getSnapshot()
     expect(archived).toEqual(new Set(['two']))
     // One source per set, shared by every entry and held while the snapshot stands.
-    expect(pin.hooks.pinned.getSnapshot()).toBe(pinned)
-    expect(pinButton.hooks.pinned.getSnapshot()).toBe(pinned)
     expect(archive.hooks.archived.getSnapshot()).toBe(archived)
     // Subscriptions ride the Workspace Controller's list source.
     const listener = vi.fn()
-    const unsubscribe = pin.hooks.pinned.subscribe(listener)
+    const unsubscribe = archive.hooks.archived.subscribe(listener)
     expect(b.workspacesSubscribe).toHaveBeenCalledWith(listener)
     unsubscribe()
 
     b.setWorkspaces(workspaceState([workspace('alpha', ['one', 'two'])], [], [sid('one'), sid('two')]))
-    expect(pin.hooks.pinned.getSnapshot()).toEqual(new Set(['one', 'two']))
-    expect(pin.hooks.pinned.getSnapshot()).not.toBe(pinned)
     expect(archive.hooks.archived.getSnapshot()).toEqual(new Set())
+    expect(archive.hooks.archived.getSnapshot()).not.toBe(archived)
   })
 
   it('pins through the navigation service, which fronts the Session in its group and the flat list of the browser view', async () => {
@@ -578,9 +573,10 @@ describe('ui-workspace apply', () => {
     const view = viewInstance(b.slots)
     const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
     expect(view.getSnapshot().sessionOrderByAccount).toEqual({})
+    // The pin verb rides the session context menu since face② retired the row button.
+    const action = sessionMenuActions(b.ctx)
 
-    const pin = faceOf(entry(b.slots, ROW_ACTION, 'pin')) as PinSessionInjected
-    pin.pinSession(sid('three'))
+    action.pinSession(sid('three'))
     expect(b.pinSession).toHaveBeenCalledWith('three')
     await vi.waitFor(() => {
       expect(view.getSnapshot().sessionOrderByAccount).toEqual({
@@ -589,21 +585,20 @@ describe('ui-workspace apply', () => {
         [FLAT_SESSION_ORDER_KEY]: ['three', 'one', 'two'],
       })
     })
-    // The saved positions lead without leaving Last updated, and a successful pin raises no notice.
-    expect(view.getSnapshot().orderBy).toBe('updated')
+    // A successful pin raises no notice.
     expect(toast.hooks.toast.getSnapshot()).toBeNull()
 
-    // The hover button's face is the same behavior.
-    const pinButton = faceOf(entry(b.slots, ROW_ACTION, 'pin')) as PinSessionInjected
-    pinButton.pinSession(sid('one'))
+    // The same menu action fronts any other Session.
+    action.pinSession(sid('one'))
     expect(b.pinSession).toHaveBeenLastCalledWith('one')
     await vi.waitFor(() => {
       expect(view.getSnapshot().sessionOrderByAccount.alpha).toEqual(['one', 'three', 'two'])
     })
 
-    // Unpin leaves the saved orders as they are.
+    // Unpin leaves the saved orders as they are (the Host snapshot now reports the pin).
     const before = view.getSnapshot().sessionOrderByAccount
-    pin.unpinSession(sid('one'))
+    b.setWorkspaces(workspaceState([workspace('alpha', ['one', 'two', 'three'])], [], [sid('one')]))
+    action.unpinSession(sid('one'))
     expect(b.unpinSession).toHaveBeenCalledWith('one')
     await settled()
     expect(view.getSnapshot().sessionOrderByAccount).toBe(before)
@@ -618,13 +613,15 @@ describe('ui-workspace apply', () => {
     await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
     const view = viewInstance(b.slots)
     const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
-    const pin = faceOf(entry(b.slots, ROW_ACTION, 'pin')) as PinSessionInjected
+    const action = sessionMenuActions(b.ctx)
 
     b.pinSession.mockRejectedValueOnce(new Error('pin wire down'))
-    pin.pinSession(sid('one'))
+    action.pinSession(sid('one'))
     await vi.waitFor(() => { expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'pinFailed', seq: 1 }) })
     b.unpinSession.mockRejectedValueOnce(new Error('unpin wire down'))
-    pin.unpinSession(sid('one'))
+    // The menu resolves the unpin verb only while the Host snapshot reports the pin.
+    b.setWorkspaces(workspaceState([workspace('alpha', ['one'])], [], [sid('one')]))
+    action.unpinSession(sid('one'))
     await vi.waitFor(() => { expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'unpinFailed', seq: 2 }) })
     expect(view.getSnapshot().sessionOrderByAccount).toEqual({})
   })
@@ -1420,9 +1417,9 @@ describe('ui-workspace apply', () => {
     const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
     await fiber.await()
     expect(b.slots.entries(MENU_ITEM)).toHaveLength(0)
-    // archive-managed-rowbtn-1129: three row actions now (archive-managed 90,
-    // archive 100, pin 200) — they all leave with the browser teardown.
-    expect(b.slots.entries(ROW_ACTION)).toHaveLength(3)
+    // session-row-redesign-1202 face②: one row action now (archive 100) — it
+    // leaves with the browser teardown.
+    expect(b.slots.entries(ROW_ACTION)).toHaveLength(1)
     expect(b.slots.entries('shell.overlay')).toHaveLength(3)
     await fiber.dispose()
     expect(b.slots.entries('sidebar.workspaces')).toHaveLength(0)

@@ -22,6 +22,7 @@ import {
   readHeavyIoLock,
   releaseHeavyIoLock,
 } from './heavy-io-gate.ts'
+import { registerQueueEntry } from './heavy-io-queue.ts'
 
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url))
 const gateScript = fileURLToPath(new URL('./heavy-io-gate.ts', import.meta.url))
@@ -1029,4 +1030,69 @@ describe('heavy-io gate memory floor (heavy-admit-floor-1124)', () => {
       rmSync(history, { force: true })
     }
   }, 90_000)
+})
+
+describe('heavy-io sessionId observation field (session-row-redesign-1202 §七)', () => {
+  it('writes sessionId into owner.json when DSH_SESSION_ID is set, and omits it when unset', async () => {
+    const directory = lockDir('sessionid-owner')
+    const previous = process.env.DSH_SESSION_ID
+    try {
+      await rm(directory, { recursive: true, force: true })
+      // 带字段：值随 owner 一起写，既有字段（pid/startedAt/command）零漂移。
+      process.env.DSH_SESSION_ID = 'sess-abc123'
+      const withId = await acquireHeavyIoLock(directory, 'pnpm run lint')
+      expect(withId).toMatchObject({ pid: process.pid, command: 'pnpm run lint', sessionId: 'sess-abc123' })
+      const rawWith = JSON.parse(readFileSync(join(directory, 'owner.json'), 'utf8')) as Record<string, unknown>
+      expect(rawWith.sessionId).toBe('sess-abc123')
+      expect(rawWith.pid).toBe(process.pid)
+      expect(typeof rawWith.startedAt).toBe('string')
+
+      await releaseHeavyIoLock(directory)
+      // 未设置 = 缺字段（fail-soft，绝不写空串、绝不改判据）。
+      delete process.env.DSH_SESSION_ID
+      const withoutId = await acquireHeavyIoLock(directory, 'pnpm run lint')
+      expect(withoutId).toBeDefined()
+      expect(withoutId).not.toHaveProperty('sessionId')
+      const rawWithout = JSON.parse(readFileSync(join(directory, 'owner.json'), 'utf8')) as Record<string, unknown>
+      expect('sessionId' in rawWithout).toBe(false)
+      expect(rawWithout.command).toBe('pnpm run lint')
+      expect(rawWithout.pid).toBe(process.pid)
+      expect(typeof rawWithout.startedAt).toBe('string')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_SESSION_ID
+      else process.env.DSH_SESSION_ID = previous
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('writes sessionId into a queue entry when DSH_SESSION_ID is set, and omits it when unset', async () => {
+    const directory = `${lockDir('sessionid-queue')}.queue`
+    const previous = process.env.DSH_SESSION_ID
+    try {
+      await rm(directory, { recursive: true, force: true })
+      process.env.DSH_SESSION_ID = 'sess-abc123'
+      const withId = await registerQueueEntry(directory, { streamId: 'pid-1', command: 'c' })
+      expect(withId).toBeDefined()
+      const rawWith = JSON.parse(readFileSync(join(directory, `${String(withId)}.json`), 'utf8')) as Record<string, unknown>
+      expect(rawWith.sessionId).toBe('sess-abc123')
+      expect(rawWith.streamId).toBe('pid-1')
+      expect(rawWith.command).toBe('c')
+      expect(rawWith.pid).toBe(process.pid)
+      expect(typeof rawWith.seq).toBe('number')
+      expect(typeof rawWith.registeredAt).toBe('string')
+
+      delete process.env.DSH_SESSION_ID
+      const withoutId = await registerQueueEntry(directory, { streamId: 'pid-1', command: 'c' })
+      expect(withoutId).toBeDefined()
+      const rawWithout = JSON.parse(readFileSync(join(directory, `${String(withoutId)}.json`), 'utf8')) as Record<string, unknown>
+      expect('sessionId' in rawWithout).toBe(false)
+      expect(rawWithout.entryId).toBe(withoutId)
+      expect(rawWithout.streamId).toBe('pid-1')
+      expect(rawWithout.command).toBe('c')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_SESSION_ID
+      else process.env.DSH_SESSION_ID = previous
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

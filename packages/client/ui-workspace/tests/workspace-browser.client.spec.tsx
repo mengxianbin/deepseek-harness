@@ -17,7 +17,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
-  DirectoryFlowOwnerProps, SealLightSnapshot, WorkspaceActionRequest, WorkspaceBrowserProps,
+  DirectoryFlowOwnerProps, ArchivableSnapshot, WorkspaceActionRequest, WorkspaceBrowserProps,
 } from '../src/client/contract/slots.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
@@ -35,7 +35,6 @@ afterEach(cleanup)
 const scrollIntoView = vi.fn()
 beforeEach(() => {
   localStorage.clear()
-  createWorkspaceViewStore().create().actions.setOrderBy('manual', {})
   Element.prototype.scrollIntoView = scrollIntoView
   scrollIntoView.mockClear()
 })
@@ -163,7 +162,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     watchSessionJobs: vi.fn(() => () => {}),
     // FORK archive-seal-light-1101: the row lamps read a dark snapshot and an
     // inert observer unless a case mounts them with verdicts of their own.
-    useSealLight: hook(new Map() as SealLightSnapshot),
+    useArchivable: hook(new Map() as ArchivableSnapshot),
     sealRows: { watch: vi.fn(() => () => {}), reportRunning: vi.fn() },
     renderSlot: renderDirectoryFlowOnly,
     renderFactorySlot: renderMenuButton,
@@ -239,12 +238,18 @@ describe('WorkspaceBrowser', () => {
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
     const account = mode === 'ungrouped' ? UNGROUPED_KEY : 'alpha'
-    preferences.actions.setSessionOrder(account, ['older', 'newer'], {})
-    preferences.actions.setSessionOrder(UNGROUPED_KEY, ['older', 'newer'], {})
-    preferences.actions.setSessionOrder(FLAT_SESSION_ORDER_KEY, ['older', 'newer'], {})
     preferences.actions.setGroupExpanded(account, true)
     preferences.actions.setGroupExpanded(UNGROUPED_KEY, true)
-    localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({ ...preferences.getSnapshot(), orderBy: 'updated' }))
+    // Saved positions still exist as pin bookkeeping, but §九① 四键 is the
+    // only display formula: they must not steer the rendered order.
+    localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({
+      ...preferences.getSnapshot(),
+      sessionOrderByAccount: {
+        [account]: ['older', 'newer'],
+        [UNGROUPED_KEY]: ['older', 'newer'],
+        [FLAT_SESSION_ORDER_KEY]: ['older', 'newer'],
+      },
+    }))
     const b = mount({
       useSessions: hook(sessionState([summary('newer', 100)])),
       useWorkspaces: hook(workspaceState(mode === 'ungrouped' ? [] : [workspace(account, ['older', 'newer'])])),
@@ -263,52 +268,11 @@ describe('WorkspaceBrowser', () => {
     expect(names()).toEqual(['newer', 'older'])
     expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(['older', 'newer'])
     b.view.unmount()
-    const restored = mount({
+    mount({
       useSessions: hook(sessionState([summary('older', 80), summary('newer', 100)])),
       useWorkspaces: b.props.useWorkspaces,
     })
     expect(names()).toEqual(['newer', 'older'])
-    act(() => { restored.store.actions.setOrderBy('manual', {}) })
-    expect(names()).toEqual(['newer', 'older'])
-  })
-
-  it.each(['workspace', 'flat', 'ungrouped'] as const)('starts Manual from the current %s order and forgets discarded layouts', (mode) => {
-    localStorage.clear()
-    const preferences = createWorkspaceViewStore().create()
-    preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
-    const account = mode === 'flat' ? FLAT_SESSION_ORDER_KEY : mode === 'ungrouped' ? UNGROUPED_KEY : 'alpha'
-    preferences.actions.setGroupExpanded(account, true)
-    const b = mount({
-      useSessions: hook(sessionState([summary('a', 30), summary('b', 20), summary('c', 10)])),
-      useWorkspaces: hook(workspaceState(mode === 'ungrouped' ? [] : [workspace('alpha', ['c', 'a', 'b'])])),
-    })
-    const names = () => screen.getAllByRole('treeitem').filter(row => row.getAttribute('aria-expanded') === null)
-      .map(row => row.querySelector('[class*="title"]')?.textContent)
-    const pick = (name: string) => {
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-      fireEvent.click(screen.getByRole('menuitem', { name }))
-    }
-    expect(names()).toEqual(['a', 'b', 'c'])
-    pick('手动排序')
-    expect(names()).toEqual(['a', 'b', 'c'])
-    const source = screen.getByText('c').closest('[role="treeitem"]') as HTMLElement
-    const target = screen.getByText('a').closest('[role="treeitem"]') as HTMLElement
-    target.getBoundingClientRect = () => ({
-      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(source, { dataTransfer: dragData() })
-    fireDrag(target, 'drop', 102)
-    expect(names()).toEqual(['c', 'a', 'b'])
-    rerender(b, { useSessions: hook(sessionState([summary('a', 30), summary('b', 40), summary('c', 10)])) })
-    expect(names()).toEqual(['c', 'a', 'b'])
-    b.view.unmount()
-    const restored = mount({ useSessions: b.props.useSessions, useWorkspaces: b.props.useWorkspaces })
-    expect(names()).toEqual(['c', 'a', 'b'])
-    expect(restored.store.getSnapshot().orderBy).toBe('manual')
-    pick('最近更新')
-    expect(names()).toEqual(['b', 'a', 'c'])
-    pick('手动排序')
-    expect(names()).toEqual(['b', 'a', 'c'])
   })
 
   it.each(['workspace', 'flat'] as const)('keeps the provisional blank first and time ties stable in %s recency', (groupBy) => {
@@ -333,10 +297,9 @@ describe('WorkspaceBrowser', () => {
     expect(rows().map(row => row.textContent)).toEqual([
       expect.stringContaining('tie-a'), expect.stringContaining('tie-b'), expect.stringContaining('blank'),
     ])
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
   })
 
-  it('状态序：最近更新视图把完成态聚顶、运行中垫底（拍板账⑧ 真实排序链接线）', () => {
+  it('状态序：四键把完成态聚顶、运行中画转圈、静默垫底（拍板账⑧ 真实排序链接线）', () => {
     localStorage.clear()
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupExpanded('alpha', true)
@@ -346,7 +309,7 @@ describe('WorkspaceBrowser', () => {
       [sid('completed-s'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
       [sid('silent-s'), { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false }],
     ]))
-    const b = mount({
+    mount({
       useSessions: hook(sessionState([
         summary('running-s', 30, { running: true }),
         summary('completed-s', 10),
@@ -355,31 +318,33 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['running-s', 'completed-s', 'silent-s'])])),
       useSessionStatus: statuses,
     })
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
     // The freshest row is running, the stalest is the unread completion: pure
     // activity order would reverse this list, so the assertion proves the
-    // 状态序 primary key is what the rendered order actually reads.
+    // 状态色 primary key is what the rendered order actually reads. Four-key
+    // 红>黄>绿>转圈>灰 puts the green completion first, the spinning runner
+    // above it, and the gray silent row at the bottom.
     const rows = () => screen.getAllByRole('treeitem').filter(row => row.getAttribute('aria-expanded') === null)
     expect(rows().map(row => row.textContent)).toEqual([
       expect.stringContaining('completed-s'),
-      expect.stringContaining('silent-s'),
       expect.stringContaining('running-s'),
+      expect.stringContaining('silent-s'),
     ])
   })
 
-  it('状态序：带后台任务的完成行垫底，不夹在【新完成】中间（拍板账⑧ 回合归属补全）', () => {
+  it('状态序：带后台任务的完成行画转圈、压在静默灰行之上，不夹在【新完成】中间（拍板账⑧ 回合归属补全）', () => {
     localStorage.clear()
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupExpanded('alpha', true)
     localStorage.setItem('dsh.workspace.view.v5', JSON.stringify(preferences.getSnapshot()))
-    // busy-s 是最活跃的一行，却有后台任务在跑：行面画齿轮、档位必须跟齿轮走，
-    // 否则一行「正在干活」的会话会被塞进待验收的绿勾堆中间。
+    // busy-s 是最活跃的一行，却有后台任务在跑：行面画齿轮、键③ 必须画转圈，
+    // 否则一行「正在干活」的会话会被塞进待验收的绿勾堆中间；四键里转圈
+    // 又压过静默灰行，垫底的永远是没人碰的灰。
     const statuses = hook<SessionStatusSnapshot>(new Map([
       [sid('busy-s'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false, activeJobCount: 1 }],
       [sid('completed-s'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
       [sid('silent-s'), { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false }],
     ]))
-    const b = mount({
+    mount({
       useSessions: hook(sessionState([
         summary('busy-s', 30),
         summary('completed-s', 20),
@@ -388,12 +353,11 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['busy-s', 'completed-s', 'silent-s'])])),
       useSessionStatus: statuses,
     })
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
     const rows = () => screen.getAllByRole('treeitem').filter(row => row.getAttribute('aria-expanded') === null)
     expect(rows().map(row => row.textContent)).toEqual([
       expect.stringContaining('completed-s'),
-      expect.stringContaining('silent-s'),
       expect.stringContaining('busy-s'),
+      expect.stringContaining('silent-s'),
     ])
   })
 
@@ -462,17 +426,19 @@ describe('WorkspaceBrowser', () => {
   })
 
   it('prunes deleted Workspace view state only after the Workspace baseline is ready', async () => {
+    localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({
+      groupBy: 'workspace',
+      groupExpansion: { deleted: true },
+      sessionOrderByAccount: { deleted: ['session'] },
+    }))
     const pending = {
       ...workspaceState([]),
       phase: 'pending' as const,
       state: 'loading' as const,
     }
     const b = mount({ useWorkspaces: hook(pending) })
-    act(() => {
-      b.store.actions.setGroupExpanded('deleted', true)
-      b.store.actions.setSessionOrder('deleted', ['session'], {})
-    })
     expect(b.store.getSnapshot().groupExpansion).toEqual({ deleted: true })
+    expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({ deleted: ['session'] })
 
     rerender(b, { useWorkspaces: hook(workspaceState([])) })
     await waitFor(() => {
@@ -481,7 +447,7 @@ describe('WorkspaceBrowser', () => {
     })
   })
 
-  it.each(['workspace', 'flat', 'ungrouped'] as const)('retains the new Session position through a %s Workspace reconnect', (mode) => {
+  it.each(['workspace', 'flat', 'ungrouped'] as const)('keeps the new Session first through a %s Workspace reconnect', (mode) => {
     const account = mode === 'flat' ? FLAT_SESSION_ORDER_KEY : mode === 'ungrouped' ? UNGROUPED_KEY : 'alpha'
     const old = summary('old', 10)
     const absent = summary('absent', 5)
@@ -490,7 +456,6 @@ describe('WorkspaceBrowser', () => {
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
     preferences.actions.setGroupExpanded(account, true)
-    preferences.actions.setSessionOrder(account, ['old', 'absent'], {})
     const b = mount({
       useSessions: hook(sessionState([old, absent])),
       useWorkspaces: hook(groups(['old', 'absent'])),
@@ -503,13 +468,11 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook({ ...groups(['old', 'blank']), state: 'loading' }),
     })
     expect(names()).toEqual([expect.stringContaining('新会话'), expect.stringContaining('old')])
-    expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(['blank', 'old', 'absent'])
 
     rerender(b, {
       useSessions: hook(sessionState([old, { ...blank, blank: false, updatedAt: 20 }], { main: blank.id })),
     })
     expect(names()).toEqual([expect.stringContaining('blank'), expect.stringContaining('old')])
-    expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(['blank', 'old', 'absent'])
 
     rerender(b, {
       useSessions: hook(sessionState([old, absent, { ...blank, blank: false, updatedAt: 20 }], { main: blank.id })),
@@ -518,15 +481,16 @@ describe('WorkspaceBrowser', () => {
     expect(names()).toEqual([
       expect.stringContaining('blank'), expect.stringContaining('old'), expect.stringContaining('absent'),
     ])
-    expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(['blank', 'old', 'absent'])
     rerender(b, {
       useSessions: hook(sessionState([old, { ...blank, blank: false, updatedAt: 20 }], { main: blank.id })),
       useWorkspaces: hook(groups(['old', 'blank'])),
     })
-    expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(['blank', 'old', 'absent'])
+    expect(names()).toEqual([
+      expect.stringContaining('blank'), expect.stringContaining('old'),
+    ])
   })
 
-  it('reconciles a late blank and its first prompt while the sidebar is collapsed', async () => {
+  it('reveals a late blank and its first prompt while the sidebar is collapsed', () => {
     const old = summary('old', 10)
     const blank = summary('blank', 1, { blank: true })
     const b = mount({
@@ -539,17 +503,9 @@ describe('WorkspaceBrowser', () => {
     rerender(b, {
       useSessions: hook(sessionState([old, blank], { main: blank.id })),
     })
-    await waitFor(() => {
-      expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['blank', 'old'])
-    })
-
     rerender(b, {
       useSessions: hook(sessionState([old, { ...blank, blank: false, updatedAt: 20 }], { main: blank.id })),
     })
-    await waitFor(() => {
-      expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['blank', 'old'])
-    })
-
     rerender(b, { wide: true })
     expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
       expect.stringContaining('blank'),
@@ -561,7 +517,6 @@ describe('WorkspaceBrowser', () => {
     localStorage.clear()
     localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({
       groupBy: 'workspace',
-      orderBy: 'manual',
       groupExpansion: {},
       sessionOrderByAccount: {},
       sessionUpdatedAtByAccount: { alpha: { old: 10 } },
@@ -578,7 +533,7 @@ describe('WorkspaceBrowser', () => {
     const previous = localStorage.getItem(key)
     try {
       localStorage.setItem(key, JSON.stringify({
-        groupBy: 'workspace', orderBy: 'manual', groupExpansion: { alpha: true }, sessionOrderByAccount: {},
+        groupBy: 'workspace', groupExpansion: { alpha: true }, sessionOrderByAccount: {},
       }))
       const b = mount({
         useSessions: hook(sessionState([summary('alive', 2), summary('gone', 1)])),
@@ -612,12 +567,12 @@ describe('WorkspaceBrowser', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
-    expect(screen.getAllByRole('separator')).toHaveLength(2)
+    expect(screen.getAllByRole('separator')).toHaveLength(1)
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
+      '按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: '手动排序' }).querySelector('svg')).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: '单列表' }).querySelector('svg')).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
     // Store-driven flip: rows flatten newest-first, headers gone — and the
     // header stays label-free.
@@ -630,7 +585,7 @@ describe('WorkspaceBrowser', () => {
 
     // Back to workspace grouping through the same menu.
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    expect(screen.getByRole('menuitem', { name: '手动排序' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('menuitem', { name: '隐藏已归档' }).hasAttribute('disabled')).toBe(false)
     fireEvent.click(screen.getByRole('menuitem', { name: '按工作区' }))
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
     expect(document.querySelector('[class*="projectRow"]')).not.toBeNull()
@@ -827,56 +782,6 @@ describe('WorkspaceBrowser', () => {
     choose('单列表')
     expect(screen.queryByText('Projects')).toBeNull()
     expect(screen.getByText('child-session')).toBeTruthy()
-  })
-
-  it('persists flat-list drag order locally and applies Last updated within that account', async () => {
-    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
-    const workspaces = workspaceState([
-      workspace('alpha', ['one']),
-      workspace('beta', ['two']),
-    ])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaces),
-    })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toBeUndefined()
-
-    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const three = screen.getByText('three').closest('[role="treeitem"]') as HTMLElement
-    three.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34,
-      x: 0, y: 150, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(three, 'drop', 180)
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY])
-      .toEqual(['two', 'three', 'one'])
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
-    await waitFor(() => {
-      expect(screen.getAllByRole('treeitem').map(row => row.textContent)).toEqual([
-        expect.stringContaining('one'), expect.stringContaining('two'), expect.stringContaining('three'),
-      ])
-      expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '手动排序' }))
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(three, 'drop', 180)
-    b.view.unmount()
-
-    const restored = mount({ useSessions: hook(sessions), useWorkspaces: hook(workspaces) })
-    expect(restored.store.getSnapshot().groupBy).toBe('flat')
-    expect(restored.store.getSnapshot().orderBy).toBe('manual')
-    expect(screen.getAllByRole('treeitem').map(row => row.textContent)).toEqual([
-      expect.stringContaining('two'),
-      expect.stringContaining('three'),
-      expect.stringContaining('one'),
-    ])
   })
 
   it('expands a group on click and opens a session row', () => {
@@ -1096,18 +1001,22 @@ describe('WorkspaceBrowser', () => {
       hook<SessionStatusSnapshot>(new Map([[sid(id), {
         running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false, ...value,
       }]]))
+    const titles = () => screen.getAllByRole('treeitem')
+      .map(row => row.querySelector('[class*="title"]')?.textContent)
     const expectVisible = (count: number) => {
       // The title cell, not the row text: every row also carries the group's
       // home label, which repeats the header's Workspace title.
-      expect(screen.getAllByRole('treeitem').map(row => row.querySelector('[class*="title"]')?.textContent))
-        .toEqual(['alpha', ...items.slice(0, count).map(item => item.displayTitle)])
+      expect(titles()).toEqual(['alpha', ...items.slice(0, count).map(item => item.displayTitle)])
     }
     fireEvent.click(screen.getByText('alpha'))
     expectVisible(5)
-    rerender(b, { useSessionStatus: status('session-9', { running: true }) })
+    // 四键: color rows already float into the window, so the raise trigger is
+    // the current gray row standing deep in the tail — its display index lifts
+    // the watermark without moving anything.
+    rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-9') })) })
     expectVisible(9)
     expect(screen.getByRole('button', { name: '展开其余 3 个会话' })).toBeTruthy()
-    rerender(b, { useSessionStatus: status('session-9', {}) })
+    rerender(b, { useSessions: hook(sessionState(items)) })
     expectVisible(9)
 
     fireEvent.click(groupHeaderTitle('alpha'))
@@ -1119,14 +1028,19 @@ describe('WorkspaceBrowser', () => {
     // queue-zone-1113: the awaiting-interaction row stays inside its group
     // and bands to its top (yellow ahead of the ordinary rows), so the list
     // reads header → queued band → the rows the watermark shows.
-    expect(screen.getAllByRole('treeitem').map(row => row.querySelector('[class*="title"]')?.textContent))
-      .toEqual(['alpha', 'session-7', ...items.slice(0, 4).map(item => item.displayTitle)])
+    expect(titles()).toEqual(['alpha', 'session-7', ...items.slice(0, 4).map(item => item.displayTitle)])
+    // 四键 绿 ＞ 灰: the unread completion floats into the five-row window at
+    // display index 1, so its attention needs no raise to stay reachable.
     rerender(b, { useSessionStatus: status('session-8', { completionUnread: true }) })
-    expectVisible(8)
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 4 个会话' }))
+    expect(titles()).toEqual(['alpha', 'session-8', ...items.slice(0, 4).map(item => item.displayTitle)])
+    rerender(b, { useSessionStatus: hook<SessionStatusSnapshot>(new Map()) })
+    expectVisible(5)
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 7 个会话' }))
+    expectVisible(10)
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
     expectVisible(12)
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    expectVisible(8)
+    expectVisible(5)
   })
 
   it('keeps the raised row count, not the Session, when a new Session pushes it down', () => {
@@ -1136,11 +1050,11 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
     fireEvent.click(screen.getByText('alpha'))
-    const running = (value: boolean) => hook<SessionStatusSnapshot>(new Map([[sid('session-9'), {
-      running: value, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
-    }]]))
-    rerender(b, { useSessionStatus: running(true) })
-    rerender(b, { useSessionStatus: running(false) })
+    // 四键 keeps color rows at the top, so the raise is driven by the current
+    // gray row's display index; clearing the current row ends the attention
+    // but the stored watermark stays where it landed.
+    rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-9') })) })
+    rerender(b, { useSessions: hook(sessionState(items)) })
     expect(screen.getByText('session-9')).toBeTruthy()
     const newest = summary('newest', 30)
     rerender(b, {
@@ -1159,30 +1073,21 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
     fireEvent.click(screen.getByText('alpha'))
-    const running = (...ids: string[]) => hook<SessionStatusSnapshot>(new Map(ids.map(id => [sid(id), {
-      running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
-    }])))
-    rerender(b, {
-      useSessions: hook(sessionState(items, { main: sid('session-53') })),
-      useSessionStatus: hook<SessionStatusSnapshot>(new Map([
-        [sid('session-55'), { running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false }],
-        [sid('session-56'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
-        [sid('session-57'), {
-          running: false, completionUnread: false, completionFailed: false,
-          pendingInteraction: { key: 'question:1', kind: 'question', sessionId: sid('session-57') } as SessionPendingInteraction,
-        }],
-      ])),
-    })
-    expect(screen.queryByText('session-6')).toBeNull()
-    for (const id of ['session-53', 'session-55', 'session-56']) expect(screen.queryByText(id)).toBeNull()
-    // queue-zone-1113: the awaiting-interaction row stays in the capped group
-    // and bands to its top, so it stays reachable even past the
-    // automatic-raise ceiling (the cap bites the rows behind the band).
-    expect(screen.getByText('session-57')).toBeTruthy()
-    rerender(b, { useSessionStatus: running('session-50', 'session-55') })
-    expect(screen.queryByText('session-57')).toBeNull()
+    // The current row at display index 50 raises the window to exactly the
+    // automatic maximum (all-gray four-key falls back to recency, so display
+    // index equals arrival order here).
+    rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-50') })) })
+    expect(screen.getByRole('button', { name: '展开其余 10 个会话' })).toBeTruthy()
     expect(screen.getByText('session-50')).toBeTruthy()
+    // A current row past the automatic maximum earns no raise: the cap keeps
+    // it folded while the stored watermark stays at 50.
+    rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-53') })) })
+    expect(screen.queryByText('session-53')).toBeNull()
     expect(screen.queryByText('session-51')).toBeNull()
+    expect(screen.getByText('session-50')).toBeTruthy()
+    expect(screen.getByText('session-6')).toBeTruthy()
+    // Show more continues past the cap: 50 + 5 lands on 55, then the final
+    // partial batch folds open completely.
     fireEvent.click(screen.getByRole('button', { name: '展开其余 10 个会话' }))
     expect(screen.getByText('session-55')).toBeTruthy()
     expect(screen.queryByText('session-56')).toBeNull()
@@ -1314,127 +1219,6 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
   })
 
-  it('pins the blank while collapsed drags keep an ordinary source visible', async () => {
-    const ordinary = Array.from({ length: 6 }, (_, index) => summary(`session-${index + 1}`, 6 - index))
-    const blank = summary('blank', 7, { blank: true })
-    const b = mount({
-      useSessions: hook(sessionState([blank, ...ordinary], { main: blank.id })),
-      useWorkspaces: hook(workspaceState([workspace('alpha', [blank.id, ...ordinary.map(item => item.id)])])),
-    })
-    await waitFor(() => {
-      expect(b.store.getSnapshot().sessionOrderByAccount.alpha)
-        .toEqual(['blank', 'session-1', 'session-2', 'session-3', 'session-4', 'session-5', 'session-6'])
-    })
-
-    const blankRow = screen.getByText('新会话').closest('[role="treeitem"]') as HTMLElement
-    expect(blankRow.draggable).toBe(false)
-    fireEvent.dragStart(blankRow, { dataTransfer: dragData() })
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha)
-      .toEqual(['blank', 'session-1', 'session-2', 'session-3', 'session-4', 'session-5', 'session-6'])
-
-    blankRow.getBoundingClientRect = () => ({
-      top: 200, bottom: 234, left: 0, right: 200, width: 200, height: 34,
-      x: 0, y: 200, toJSON: () => ({}),
-    })
-    const session5 = screen.getByText('session-5').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(session5, { dataTransfer: dragData() })
-    fireDrag(blankRow, 'drop', 205)
-    dragEnd(session5)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha)
-      .toEqual(['blank', 'session-5', 'session-1', 'session-2', 'session-3', 'session-4', 'session-6'])
-    expect(screen.getByText('session-5')).toBeTruthy()
-    expect(screen.queryByText('session-6')).toBeNull()
-  })
-
-  it('reorders a newly exposed batch row while preserving the blank and hidden tail', () => {
-    const ordinary = Array.from({ length: 12 }, (_, index) => summary(`session-${index + 1}`, 12 - index))
-    const blank = summary('blank', 13, { blank: true })
-    const b = mount({
-      useSessions: hook(sessionState([blank, ...ordinary], { main: blank.id })),
-      useWorkspaces: hook(workspaceState([workspace('alpha', [blank.id, ...ordinary.map(item => item.id)])])),
-    })
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 7 个会话' }))
-    const source = screen.getByText('session-10').closest('[role="treeitem"]') as HTMLElement
-    const target = screen.getByText('session-6').closest('[role="treeitem"]') as HTMLElement
-    target.getBoundingClientRect = () => ({
-      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34,
-      x: 0, y: 100, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(source, { dataTransfer: dragData() })
-    fireDrag(target, 'drop', 105)
-
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual([
-      'blank', 'session-1', 'session-2', 'session-3', 'session-4', 'session-5',
-      'session-10', 'session-6', 'session-7', 'session-8', 'session-9', 'session-11', 'session-12',
-    ])
-    expect(screen.getAllByRole('treeitem').slice(1).map(row => row.querySelector('[class*="title"]')?.textContent)).toEqual([
-      '新会话', 'session-1', 'session-2', 'session-3', 'session-4', 'session-5',
-      'session-10', 'session-6', 'session-7', 'session-8', 'session-9',
-    ])
-    expect(screen.queryByText('session-11')).toBeNull()
-    expect(screen.queryByText('session-12')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
-  })
-
-  it('discards manual positions on recency selection and switches to Manual on drag', async () => {
-    const initial = sessionState([summary('one', 3), summary('two', 2)])
-    const b = mount({
-      useSessions: hook(initial),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['two', 'one'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
-    await waitFor(() => {
-      const rows = screen.getAllByRole('treeitem').slice(1)
-      expect(rows[0]?.textContent).toContain('one')
-      expect(rows[1]?.textContent).toContain('two')
-    })
-
-    const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
-    two.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(one, 'drop', 180)
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(two, 'drop', 180)
-    expect(b.store.getSnapshot().orderBy).toBe('manual')
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '手动排序' }))
-    expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('two')
-
-    const updated = sessionState([summary('one', 4), summary('two', 2)])
-    rerender(b, { useSessions: hook(updated) })
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
-    expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('two')
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
-    await waitFor(() => {
-      expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
-      expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('one')
-    })
-
-    const promoted = sessionState([summary('one', 4), summary('two', 5)])
-    rerender(b, { useSessions: hook(promoted) })
-    await waitFor(() => {
-      expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
-      expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('two')
-    })
-
-    b.view.unmount()
-    const restored = mount({
-      useSessions: hook(promoted),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['two', 'one'])])),
-    })
-    expect(restored.store.getSnapshot().sessionOrderByAccount).toEqual({})
-    expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('two')
-  })
-
   it('hides archived rows in both modes once the archive set carries them', () => {
     const b = mount({
       useSessions: hook(sessionState([summary('kept-s', 2), summary('gone-s', 1)])),
@@ -1450,78 +1234,6 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
     expect(screen.getByText('kept-s')).toBeTruthy()
     expect(screen.queryByText('gone-s')).toBeNull()
-  })
-
-  it.each(['workspace', 'flat', 'ungrouped'] as const)(
-    'keeps complete %s order through archived filters and both drag partitions',
-    async (mode) => {
-      const account = mode === 'flat' ? FLAT_SESSION_ORDER_KEY : mode === 'ungrouped' ? UNGROUPED_KEY : 'alpha'
-      const saved = ['a', 'p', 'kept-archive', 'b', 'q', 'c']
-      const preferences = createWorkspaceViewStore().create()
-      preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
-      preferences.actions.setGroupExpanded(account, true)
-      preferences.actions.setSessionOrder(account, saved, {})
-      const items = ['a', 'p', 'kept-archive', 'b', 'q', 'c', 'missing-archive']
-        .map((id, index) => summary(id, 100 - index))
-      const b = mount({
-        useSessions: hook(sessionState(items)),
-        useWorkspaces: hook(workspaceState(
-          mode === 'ungrouped' ? [] : [workspace('alpha', items.map(item => item.id))],
-          [sid('kept-archive'), sid('missing-archive')],
-          [sid('p'), sid('q')],
-        )),
-      })
-      const names = () => screen.getAllByRole('treeitem')
-        .filter(row => row.getAttribute('aria-expanded') === null)
-        .map(row => row.querySelector('[class*="title"]')?.textContent)
-      expect(names()).toEqual(['p', 'q', 'a', 'b', 'c'])
-      expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(saved)
-
-      act(() => { b.store.actions.setArchivedFilter('only') })
-      await waitFor(() => { expect(names()).toEqual(['kept-archive', 'missing-archive']) })
-      expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(saved)
-      act(() => { b.store.actions.setArchivedFilter('default') })
-      await waitFor(() => { expect(names()).toEqual(['p', 'q', 'a', 'b', 'c']) })
-
-      const dragBefore = (sourceId: string, targetId: string): void => {
-        const source = screen.getByText(sourceId).closest('[role="treeitem"]') as HTMLElement
-        const target = screen.getByText(targetId).closest('[role="treeitem"]') as HTMLElement
-        target.getBoundingClientRect = () => ({
-          top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-        })
-        fireEvent.dragStart(source, { dataTransfer: dragData() })
-        fireDrag(target, 'drop', 105)
-      }
-      dragBefore('b', 'a')
-      expect(b.store.getSnapshot().sessionOrderByAccount[account])
-        .toEqual(['b', 'a', 'p', 'kept-archive', 'q', 'c', 'missing-archive'])
-      await waitFor(() => { expect(names()).toEqual(['p', 'q', 'b', 'a', 'c']) })
-      dragBefore('q', 'p')
-      expect(b.store.getSnapshot().sessionOrderByAccount[account])
-        .toEqual(['b', 'a', 'q', 'p', 'kept-archive', 'c', 'missing-archive'])
-      await waitFor(() => { expect(names()).toEqual(['q', 'p', 'b', 'a', 'c']) })
-      b.view.unmount()
-
-      const restored = mount({ useSessions: b.props.useSessions, useWorkspaces: b.props.useWorkspaces })
-      expect(names()).toEqual(['q', 'p', 'b', 'a', 'c'])
-      act(() => { restored.store.actions.setArchivedFilter('only') })
-      await waitFor(() => { expect(names()).toEqual(['kept-archive', 'missing-archive']) })
-    },
-  )
-
-  it('does not replace a saved flat order when the archived-only view is empty', () => {
-    const preferences = createWorkspaceViewStore().create()
-    preferences.actions.setGroupBy('flat')
-    preferences.actions.setSessionOrder(FLAT_SESSION_ORDER_KEY, ['c', 'a', 'b'], {})
-    const b = mount({
-      useSessions: hook(sessionState([summary('a', 3), summary('b', 2), summary('c', 1)])),
-    })
-    act(() => { b.store.actions.setArchivedFilter('only') })
-    expect(screen.queryByRole('treeitem')).toBeNull()
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toEqual(['c', 'a', 'b'])
-    act(() => { b.store.actions.setArchivedFilter('default') })
-    expect(screen.getAllByRole('treeitem').map(row => row.querySelector('[class*="title"]')?.textContent))
-      .toEqual(['c', 'a', 'b'])
   })
 
   it.each(['show', 'only'] as const)('does not open an archived row in the %s filter; it raises the not-openable notice instead', (filter) => {
@@ -1674,7 +1386,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.queryByText('新会话')).toBeNull()
   })
 
-  it.each(['workspace', 'flat', 'ungrouped'] as const)('keeps a new blank first across %s mode switches and enables drag after the first prompt', (mode) => {
+  it.each(['workspace', 'flat', 'ungrouped'] as const)('keeps a new blank first across %s mode switches', (mode) => {
     localStorage.clear()
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
@@ -1687,12 +1399,6 @@ describe('WorkspaceBrowser', () => {
     })
     const names = () => screen.getAllByRole('treeitem').filter(row => row.getAttribute('aria-expanded') === null)
       .map(row => row.querySelector('[class*="title"]')?.textContent)
-    const pick = (name: string) => {
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-      fireEvent.click(screen.getByRole('menuitem', { name }))
-    }
-    pick('手动排序')
-    pick('最近更新')
     rerender(b, {
       useSessions: hook(sessionState([
         summary('old', 100), summary('mid', 200), summary('blank', 1, { blank: true }),
@@ -1700,19 +1406,8 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: groups(['old', 'mid', 'blank']),
     })
     expect(names()).toEqual(['新会话', 'mid', 'old'])
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
-    pick('手动排序')
-    expect(names()).toEqual(['新会话', 'mid', 'old'])
-    pick('最近更新')
     const blank = screen.getByText('新会话').closest('[role="treeitem"]') as HTMLElement
     expect(blank.draggable).toBe(false)
-    const old = screen.getByText('old').closest('[role="treeitem"]') as HTMLElement
-    old.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(blank, { dataTransfer: dragData() })
-    fireDrag(old, 'drop', 180)
-    expect(names()).toEqual(['新会话', 'mid', 'old'])
     b.view.unmount()
     const restored = mount({ useSessions: b.props.useSessions, useWorkspaces: b.props.useWorkspaces })
     expect(names()).toEqual(['新会话', 'mid', 'old'])
@@ -1722,21 +1417,12 @@ describe('WorkspaceBrowser', () => {
     expect(names()).toEqual(['blank', 'mid', 'old'])
     const ordinaryBlank = screen.getByText('blank').closest('[role="treeitem"]') as HTMLElement
     expect(ordinaryBlank.draggable).toBe(true)
-    const restoredOld = screen.getByText('old').closest('[role="treeitem"]') as HTMLElement
-    restoredOld.getBoundingClientRect = () => old.getBoundingClientRect()
-    fireEvent.dragStart(ordinaryBlank, { dataTransfer: dragData() })
-    fireDrag(restoredOld, 'drop', 180)
-    expect(names()).toEqual(['mid', 'old', 'blank'])
     rerender(restored, {
       useSessions: hook(sessionState([
         summary('old', 100), summary('mid', 200), summary('blank', 300), summary('new-blank', 1, { blank: true }),
       ], { main: sid('new-blank') })),
       useWorkspaces: groups(['old', 'mid', 'blank', 'new-blank']),
     })
-    expect(names()).toEqual(['新会话', 'mid', 'old', 'blank'])
-    pick('最近更新')
-    expect(names()).toEqual(['新会话', 'blank', 'mid', 'old'])
-    pick('手动排序')
     expect(names()).toEqual(['新会话', 'blank', 'mid', 'old'])
   })
 
@@ -2518,332 +2204,6 @@ describe('WorkspaceBrowser', () => {
     expect(outsideDrop.defaultPrevented).toBe(true)
     dragEnd(source)
     expect(insertWorkspaceBefore).toHaveBeenCalledWith(wid('tail'), wid('beta'))
-  })
-
-  it('persists a grouped drag locally and skips no-op drops', () => {
-    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two', 'three'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const rows = screen.getAllByRole('treeitem').slice(1) // drop the group header
-    const [one, , three] = rows as [HTMLElement, HTMLElement, HTMLElement]
-    three.getBoundingClientRect = () => ({
-      top: 200, bottom: 234, left: 0, right: 200, width: 200, height: 34, x: 0, y: 200, toJSON: () => ({}),
-    })
-    const dataTransfer = dragData()
-    fireEvent.dragStart(one, { dataTransfer })
-    // Drop on the top half of "three": insert one before three.
-    fireDrag(three, 'dragOver', 205)
-    fireDrag(three, 'drop', 205)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one', 'three'])
-
-    // Dropping right back onto its own position is a no-op — top half
-    // (anchor = itself) and bottom half (anchor = the next root) alike.
-    fireEvent.dragStart(one, { dataTransfer })
-    one.getBoundingClientRect = () => ({
-      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-    })
-    fireDrag(one, 'dragOver', 105)
-    fireDrag(one, 'drop', 105)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one', 'three'])
-    fireEvent.dragStart(one, { dataTransfer })
-    fireDrag(one, 'drop', 130)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one', 'three'])
-  })
-
-  it('drags a pinned row by moving its position in the complete Session sequence', () => {
-    const sessions = sessionState([
-      summary('one', 4), summary('two', 3), summary('three', 2), summary('four', 1),
-    ])
-    createWorkspaceViewStore().create().actions.setSessionOrder('alpha', ['three', 'one', 'four', 'two'], {})
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState(
-        [workspace('alpha', ['one', 'two', 'three', 'four'])], [], [sid('one'), sid('two')],
-      )),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
-      expect.stringContaining('one'), expect.stringContaining('two'),
-      expect.stringContaining('three'), expect.stringContaining('four'),
-    ])
-    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    one.getBoundingClientRect = () => ({
-      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(two, { dataTransfer: dragData() })
-    fireDrag(one, 'dragOver', 105)
-    fireDrag(one, 'drop', 105)
-    dragEnd(two)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['three', 'two', 'one', 'four'])
-    expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
-      expect.stringContaining('two'), expect.stringContaining('one'),
-      expect.stringContaining('three'), expect.stringContaining('four'),
-    ])
-
-    // Dropping the trailing pinned row after the leading one restates the
-    // current block: a no-op that writes nothing.
-    const oneAgain = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const twoAgain = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    twoAgain.getBoundingClientRect = () => ({
-      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(oneAgain, { dataTransfer: dragData() })
-    fireDrag(twoAgain, 'drop', 130)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['three', 'two', 'one', 'four'])
-  })
-
-  it('keeps pinned and unpinned rows in separate drag domains', () => {
-    const sessions = sessionState([summary('one', 2), summary('two', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])], [], [sid('one')])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    for (const row of [one, two]) {
-      row.getBoundingClientRect = () => ({
-        top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-      })
-    }
-    const before = b.store.getSnapshot().sessionOrderByAccount.alpha
-
-    // A pinned source ignores unpinned targets…
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(two, 'dragOver', 105)
-    fireDrag(two, 'drop', 105)
-    dragEnd(one)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(before)
-
-    // …and an unpinned source ignores pinned targets.
-    fireEvent.dragStart(two, { dataTransfer: dragData() })
-    fireDrag(one, 'dragOver', 105)
-    fireDrag(one, 'drop', 105)
-    dragEnd(two)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(before)
-  })
-
-  it('ignores a pinned drop whose pin state moved in flight', () => {
-    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState(
-        [workspace('alpha', ['one', 'two', 'three'])], [], [sid('one'), sid('two')],
-      )),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const before = b.store.getSnapshot().sessionOrderByAccount.alpha
-    const markTarget = (): HTMLElement => {
-      const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-      two.getBoundingClientRect = () => ({
-        top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-      })
-      return two
-    }
-
-    // The target unpins in flight: its id left the pinned block.
-    let one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(markTarget(), 'dragOver', 105)
-    rerender(b, {
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two', 'three'])], [], [sid('one')])),
-    })
-    dragEnd(within(b.view.container).getByText('one').closest('[role="treeitem"]') as HTMLElement)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(before)
-
-    // The source unpins in flight.
-    rerender(b, {
-      useWorkspaces: hook(workspaceState(
-        [workspace('alpha', ['one', 'two', 'three'])], [], [sid('one'), sid('two')],
-      )),
-    })
-    one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(markTarget(), 'dragOver', 105)
-    rerender(b, {
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two', 'three'])], [], [sid('two')])),
-    })
-    dragEnd(within(b.view.container).getByText('one').closest('[role="treeitem"]') as HTMLElement)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(before)
-  })
-
-  it('drags pinned rows within the flat pinned block and keeps cross-block targets inert', () => {
-    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([], [], [sid('one'), sid('two')])),
-    })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toBeUndefined()
-    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    for (const row of [one, two]) {
-      row.getBoundingClientRect = () => ({
-        top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
-      })
-    }
-    fireEvent.dragStart(two, { dataTransfer: dragData() })
-    fireDrag(one, 'dragOver', 105)
-    fireDrag(one, 'drop', 105)
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY])
-      .toEqual(['two', 'one', 'three'])
-
-    // An unpinned source ignores pinned targets.
-    const three = screen.getByText('three').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(three, { dataTransfer: dragData() })
-    fireDrag(one, 'dragOver', 105)
-    fireDrag(one, 'drop', 105)
-    dragEnd(three)
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY])
-      .toEqual(['two', 'one', 'three'])
-  })
-
-  it('persists Ungrouped drag order in both modes', async () => {
-    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([])),
-    })
-    fireEvent.click(screen.getByText('未分组'))
-
-    const dragAfter = (sourceTitle: string, targetTitle: string): void => {
-      const source = screen.getByText(sourceTitle).closest('[role="treeitem"]') as HTMLElement
-      const target = screen.getByText(targetTitle).closest('[role="treeitem"]') as HTMLElement
-      target.getBoundingClientRect = () => ({
-        top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-      })
-      fireEvent.dragStart(source, { dataTransfer: dragData() })
-      fireDrag(target, 'drop', 180)
-      dragEnd(source)
-    }
-
-    dragAfter('one', 'three')
-    expect(b.store.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual(['two', 'three', 'one'])
-    dragAfter('two', 'one')
-    expect(b.store.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual(['three', 'one', 'two'])
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
-    await waitFor(() => {
-      expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
-        expect.stringContaining('one'), expect.stringContaining('two'), expect.stringContaining('three'),
-      ])
-      expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
-    })
-    dragAfter('one', 'three')
-    expect(b.store.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual(['two', 'three', 'one'])
-
-    b.view.unmount()
-    const restored = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([])),
-    })
-    expect(restored.store.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual(['two', 'three', 'one'])
-    expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
-      expect.stringContaining('two'),
-      expect.stringContaining('three'),
-      expect.stringContaining('one'),
-    ])
-  })
-
-  it('ignores a drag whose source left the group in flight', () => {
-    const sessions = sessionState([summary('one', 2), summary('two', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    // The host dropped "one" from the workspace account while the drag is in
-    // flight: the source index is gone but the drop still resolves its anchor.
-    rerender(b, { useWorkspaces: hook(workspaceState([workspace('alpha', ['two'])])) })
-    const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    two.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    fireDrag(two, 'drop', 155)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toBeUndefined()
-  })
-
-  it('drag end without a drop clears markers; bottom-half drop appends past the last row', () => {
-    const sessions = sessionState([summary('one', 2), summary('two', 1)])
-    const b = mount({
-      useSessions: hook(sessions),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
-    two.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    const dataTransfer = dragData()
-    fireEvent.dragStart(one, { dataTransfer })
-    dragEnd(one)
-    // The drag ended: rows no longer accept drops.
-    fireDrag(two, 'drop', 180)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toBeUndefined()
-
-    // Bottom half of the last row: append (anchor omitted).
-    fireEvent.dragStart(one, { dataTransfer })
-    fireDrag(two, 'dragOver', 180)
-    fireDrag(two, 'drop', 180)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
-  })
-
-  it('accepts a document-level drop and commits the last Session marker on drag end', () => {
-    const b = mount({
-      useSessions: hook(sessionState([summary('one', 2), summary('two', 1)])),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
-    two.getBoundingClientRect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(two, 'dragOver', 180)
-    const outsideDrop = createEvent.drop(document.body)
-    Object.defineProperty(outsideDrop, 'dataTransfer', { value: dragData() })
-    fireEvent(document.body, outsideDrop)
-    expect(outsideDrop.defaultPrevented).toBe(true)
-    dragEnd(one)
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
-  })
-
-  it('discards the last Session marker when another drop target claims the Session as a copy', () => {
-    const b = mount({
-      useSessions: hook(sessionState([summary('one', 2), summary('two', 1)])),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
-    })
-    fireEvent.click(screen.getByText('alpha'))
-    const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
-    const rect = () => ({
-      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
-    })
-    two.getBoundingClientRect = rect
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(two, 'dragOver', 180)
-    dragEnd(one, 'copy')
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toBeUndefined()
-
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
-    const flatOne = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
-    const flatTwo = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
-    flatTwo.getBoundingClientRect = rect
-    fireEvent.dragStart(flatOne, { dataTransfer: dragData() })
-    fireDrag(flatTwo, 'dragOver', 180)
-    dragEnd(flatOne, 'copy')
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toBeUndefined()
-    // The marker is gone: an ordinary drag end afterwards commits nothing.
-    dragEnd(flatOne)
-    expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toBeUndefined()
   })
 
   it('labels an unrenamed default Workspace in the reader’s language and every other title verbatim', () => {

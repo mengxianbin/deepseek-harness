@@ -36,6 +36,13 @@ export interface HeavyIoQueueEntry {
   readonly seq: number
   readonly registeredAt: string
   readonly command: string
+  /**
+   * Observation only (session-row-redesign-1202 §七): the DSH session that
+   * registered this waiter, copied from `DSH_SESSION_ID` at registration.
+   * Absent when the variable is unset (empty counts as unset) — fail-soft,
+   * and ⛔ never read by election, pruning or any queue decision.
+   */
+  readonly sessionId?: string
 }
 
 /**
@@ -104,6 +111,10 @@ export async function registerQueueEntry(
     await mkdir(directory, { recursive: true })
     const seq = Date.now()
     const entryId = `${String(process.pid)}-${seq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    // Pure observation (session-row-redesign-1202 §七): DSH_SESSION_ID read
+    // once here, written only — no queue decision ever reads it back, and an
+    // unset/empty variable just omits the field (只写不读).
+    const observedSessionId = process.env.DSH_SESSION_ID
     const entry: HeavyIoQueueEntry = {
       entryId,
       streamId: fields.streamId,
@@ -111,6 +122,7 @@ export async function registerQueueEntry(
       seq,
       registeredAt: new Date().toISOString(),
       command: fields.command,
+      ...(observedSessionId !== undefined && observedSessionId !== '' ? { sessionId: observedSessionId } : {}),
     }
     await writeFile(join(directory, `${entryId}.json`), JSON.stringify(entry))
     return entryId

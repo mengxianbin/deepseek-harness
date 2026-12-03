@@ -21,8 +21,21 @@
   }
 }
 
+/* Selected paints an inline blue frame on the row's EXISTING border-inline
+   paint slot (§五: 现成画笔位, 非底色), NOT a background fill: sharing the
+   hover fill var made selected and hover read as the same state
+   (session-row-redesign-1202 face①). Recoloring the transparent inset border
+   keeps the layout box untouched, so the five resting segments never shift. */
 .sessionRow.selected {
-  background-color: var(--dsw-alias-interactive-bg-hover);
+  border-inline-color: #58a2f2;
+}
+
+/* 底色·常态 = 可归档淡绿 (§五): the row's ONE interface signal — the C1
+   snapshot already threaded down as the `seals` prop — read as DONE. Sits
+   under the hover brightness layer and beside the selected frame (both
+   composite over it), and clears the padding box via background-clip. */
+.sessionRow.archivable {
+  background-color: color-mix(in srgb, #34c759 14%, transparent);
 }
 
 .dragPreview {
@@ -279,17 +292,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.pinIndicator {
-  display: inline-flex;
-  flex: none;
-  width: 16px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  margin-left: 6px;
-  color: var(--dsw-alias-label-caption);
-}
-
 /* Archived rows stay in place but read as inactive: titles drop to
    the caption label step (one step above dimmed, which reads as too faint
    over the sidebar fill). Archived search rows drop their meta line to the
@@ -349,8 +351,16 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.rowResting .pinIndicator {
-  margin-left: 0;
+/* The resident trailing tier control (session-row-redesign-1202 face①): a
+   fifth flex segment pinned at the row's end, OUTSIDE the hover-swapped
+   `.rowResting`/`.rowActions` pair so a hover never hides it. flex:none keeps
+   its box fixed; title flex:1 absorbs the time↔actions width swap, so the
+   control's column never moves (换内容不挪列). */
+.rowTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
 }
 
 /* The unclipped hover state drops the ellipsis, which would otherwise cover
@@ -358,8 +368,11 @@
    latches `:hover` on the row after the title has already returned: an
    unguarded rule would strand that row without its ellipsis. */
 @media (hover: hover) {
+  /* Hover is a brightness layer over whatever state the row already carries
+     (archivable / gate / selected frame), never a flat fill that would mask
+     the selected blue frame (session-row-redesign-1202 face①, §五). */
   .sessionRow:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
+    background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   }
 
   /* The managed档 menu (archive-managed-rowbtn-1129 Plan B) portals its list
@@ -396,17 +409,14 @@
     display: inline-flex;
   }
 
-  /* Only update timestamps disappear; pending-interaction labels remain visible. */
+  /* Only update timestamps disappear; pending-interaction labels remain visible.
+     The quick-action strip hides as a whole on touch: its unpin entry retired
+     with session-row-redesign-1202 face②, and the archive verb stays reachable
+     through the More menu (context-menus 'archive'). */
   .sessionRow .timestamp,
-  .sessionRow:has(.pinnedAction) .pinIndicator,
-  .sessionRow .rowQuickActions > :global([data-slot]) > :not(.pinnedAction),
+  .sessionRow .rowQuickActions,
   .projectRow[aria-expanded='false'] .rowActions {
     display: none;
-  }
-
-  .sessionRow .pinnedAction {
-    /* Keep More aligned across rows. Tab order remains More, then Unpin. */
-    order: -1;
   }
 }
 
@@ -589,17 +599,6 @@
     animation: none;
     transition: none;
   }
-}
-
-/* 已阅 check (collab step3 §四, q4-readmark): a secondary row-end receipt of
-   opening a row that showed signals. The signals stay lit (点名不改态); any new
-   event drops this mark, which stays muted so it never outshouts the dot. */
-.readMark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-label-caption);
 }
 
 /* 五态定稿 §二: the solid states render as a filled circle at the gray
@@ -795,100 +794,5 @@
   border-radius: 50%;
   corner-shape: round;
   border: 1px dashed var(--dsw-alias-state-warn-primary);
-  pointer-events: none;
-}
-
-/* The archive-seal row light (FORK archive-seal-light-1101, design §四 灯绿):
-   a lamp hung at the row's trailing edge, deliberately outside .rowResting —
-   that strip (and the trailing seat inside it) display:none while the row is
-   hovered, and this lamp's detail tooltip has to survive a hover to be read.
-   Deliberately not the leading cell either: StateDot owns that seat and the
-   lamp must read as its own channel — a bare 6px core at the row's head vs a
-   core inside a ring at the row's end. Lit green = save 收口完成 (DONE/N_A),
-   red = unsealed or unreadable (UNSEALED/UNKNOWN); NEUTRAL/LEGACY and a row
-   with no verdict render no lamp at all (fail-dark with the C1 channel). */
-.sealLight {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 20px;
-}
-
-/* The lamp's halo: present enough to read as lit, quiet enough to stay a
-   row-end badge rather than a second status dot. */
-.sealLight::before {
-  content: '';
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  corner-shape: round;
-  opacity: 0.45;
-}
-
-.sealLight::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: currentColor;
-}
-
-.sealLight[data-seal-tone='ready'] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.sealLight[data-seal-tone='blocked'] {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-/* 查失败可见 (seal-light-host-state-1109 ④): the amber dashed halo + hollow
-   core reads "this verdict could not be produced" — the staleRing vocabulary
-   (未知不吞已知) applied to the lamp, distinct from both the lit green and the
-   dark row that means 未收口. */
-.sealLight[data-seal-tone='unreadable'] {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.sealLight[data-seal-tone='unreadable']::before {
-  border-style: dashed;
-}
-
-.sealLight[data-seal-tone='unreadable']::after {
-  background: transparent;
-  border: 1.5px solid currentColor;
-}
-
-/* §5.1 预告横幅（freeze-reclaim 分期5）: a preview-announced row unfolds to
-   a two-line strip — line one stays the normal compact row, line two carries
-   the announcement. Only the previewing row pays the wrap; every other row
-   keeps the one-line 32px contract. */
-.sessionRow.previewing {
-  height: auto;
-  min-height: 32px;
-  flex-wrap: wrap;
-  align-content: center;
-  padding-block: 4px;
-}
-
-.freezePreviewBanner {
-  order: 9;
-  flex-basis: 100%;
-  box-sizing: border-box;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border-radius: var(--dsw-radius-sm);
-  padding: 1px 6px;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   pointer-events: none;
 }
