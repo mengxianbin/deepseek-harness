@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildGates, parseBuildArguments } from './build.ts'
-import { planWorkspaceBatches } from './tsdown-workspace-batches.ts'
+import { planWorkspaceBatches } from './workspace-batches.ts'
 
 const root = resolve(import.meta.dirname, '..')
 

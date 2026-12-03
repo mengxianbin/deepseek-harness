@@ -34,7 +34,7 @@ import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts
 import { runAggregate } from './run-gates.ts'
 import type { AggregateHooks, Gate } from './run-gates.ts'
 import { runSplitQuanta } from './typecheck-split.ts'
-import { planWorkspaceBatches } from './tsdown-workspace-batches.ts'
+import { planWorkspaceBatches } from './workspace-batches.ts'
 
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
