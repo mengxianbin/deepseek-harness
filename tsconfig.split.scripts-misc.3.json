@@ -71,7 +71,9 @@
     "scripts/repo-files.ts",
     "scripts/package-dependency-policy.ts",
     "scripts/package-source-uses.worker.ts",
-    "scripts/cordis-yaml.ts"
+    "scripts/cordis-yaml.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/workspace-package-globs.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

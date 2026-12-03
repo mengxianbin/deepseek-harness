@@ -1,6 +1,8 @@
 {
   "extends": "./tsconfig.client.json",
   "include": [
+    "packages/client/ui-approval/src/client/contract/slots.ts",
+    "packages/client/ui-user-questions/src/client/contract/slots.ts",
     "packages/client/ui-primitives/src/css-modules.d.ts",
     "packages/client/resources/src/client/contract.ts",
     "packages/client/ui-schedule/src/client/index.ts",
