@@ -30,9 +30,12 @@
  * 3. **Stability window then ONE gated build.** `stableMs` (default 15s) of
  *    unchanged judgment facts before dispatch — a source still being edited
  *    defers (`defer unstable`) instead of building a half-edited tree. The
- *    build is the package script `pnpm run build`, which the 30-key gate
- *    wrapping already serializes machine-wide; no lock pre-probe here — the
- *    gate's queue is the coordination (协调不重复造).
+ *    build is the two-leg command (`build:artifacts` then `build:check-split`):
+ *    artifacts first (stamps + bundles, gate-wrapped single quantum), then the
+ *    check face as the 32-quantum split driver under its own gate lease
+ *    (auto-build-check-split-1201) — each leg serializes machine-wide through
+ *    the gate; no lock pre-probe here — the gate's queue is the coordination
+ *    (协调不重复造).
  * 4. **Linked leg account follows execution authority** (裁决档 件①): the
  *    pre-claim (`outcome=failed` BEFORE the run — a killed build still lands
  *    in cooldown), the success/failure/stall updates and the four journal
@@ -99,8 +102,15 @@ const LINKED_CAPTURE_CAP_BYTES = 1024 * 1024
 /** Journal tail folded from a failed linked build (watchdog口径 verbatim). */
 const LINKED_JOURNAL_TAIL_CHARS = 1500
 
-/** Default build command: the gate-wrapped umbrella build (own tree). */
-const DEFAULT_BUILD_COMMAND = 'pnpm run build'
+/**
+ * Default build command: the gate-wrapped artifacts leg, then the split check
+ * face (`build.ts --scope check-split` — sink self-held, 32 quanta with
+ * yieldStage between them). Two gate invocations = two lock quanta groups, the
+ * same release/queue boundary the umbrella stage chain used; the check leg no
+ * longer runs host/client full aggregates in one long hold (that hold was the
+ * floor-tier kill loop, auto-build-check-split-1201).
+ */
+const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts && pnpm run build:check-split'
 
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000

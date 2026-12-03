@@ -775,7 +775,6 @@ describe('UiWorkspaceService', () => {
       workspaces: workspaceState([workspace(wid('a'), [sid('one'), sid('two'), sid('three')])]),
       sessions: sessionState([summary('one', { updatedAt: 3 }), summary('two', { updatedAt: 2 }), summary('three', { updatedAt: 1 })]),
     })
-    b.view.actions.setSessionOrder('a', ['one', 'two', 'three'], {})
     await b.uiWorkspace.pinSession(sid('three'))
     expect(b.workspaces.pinCalls).toEqual([sid('three')])
     expect(b.view.getSnapshot().sessionOrderByAccount).toMatchObject({
@@ -793,16 +792,22 @@ describe('UiWorkspaceService', () => {
   })
 
   it('keeps newer saved orders when a pending pin completes', async () => {
+    const sessions = sessionState([summary('one', { updatedAt: 3 }), summary('two', { updatedAt: 2 }), summary('three', { updatedAt: 1 })])
     const b = bench({
       workspaces: workspaceState([workspace('a', [sid('one'), sid('two'), sid('three')])]),
-      sessions: sessionState([summary('one', { updatedAt: 3 }), summary('two', { updatedAt: 2 }), summary('three', { updatedAt: 1 })]),
+      sessions,
     })
     const pending = Promise.withResolvers<undefined>()
     const hostPin = b.workspaces.onPin
     b.workspaces.onPin = async (sessionId) => { await pending.promise; await hostPin(sessionId) }
     const pin = b.uiWorkspace.pinSession(sid('three'))
-    b.view.actions.setSessionOrder('a', ['two', 'one', 'three'], {})
-    b.view.actions.setSessionOrder(FLAT_SESSION_ORDER_KEY, ['two', 'one', 'three'], {})
+    // The manual-position writer retired with §九①; the pin action's own store
+    // write seeds the saved order the late pin must reconcile against.
+    b.view.actions.pinSessionOrder(sid('two'), ['a', FLAT_SESSION_ORDER_KEY], {
+      members: { a: sessions.ids, [FLAT_SESSION_ORDER_KEY]: sessions.ids },
+      summaries: sessions.byId,
+      rowState: { pinnedSessionIds: [], archivedSessionIds: [] },
+    })
     pending.resolve(undefined)
     await pin
     expect(b.view.getSnapshot().sessionOrderByAccount).toMatchObject({
@@ -830,7 +835,7 @@ describe('UiWorkspaceService', () => {
     })
   })
 
-  it('keeps saved Workspace members whose summaries are temporarily missing when pinning in Last updated', async () => {
+  it('keeps saved Workspace members whose summaries are temporarily missing when pinning', async () => {
     const b = bench({
       workspaces: workspaceState([workspace('a', [sid('one'), sid('two'), sid('three')])]),
       sessions: sessionState([summary('one', { updatedAt: 3 }), summary('two', { updatedAt: 2 }), summary('three', { updatedAt: 1 })]),
@@ -839,7 +844,6 @@ describe('UiWorkspaceService', () => {
     expect(b.view.getSnapshot().sessionOrderByAccount.a).toEqual(['one', 'two', 'three'])
     b.sessions.list.set(sessionState([summary('one', { updatedAt: 3 }), summary('three', { updatedAt: 1 })]))
     await b.uiWorkspace.pinSession(sid('three'))
-    expect(b.view.getSnapshot().orderBy).toBe('updated')
     expect(b.view.getSnapshot().sessionOrderByAccount.a).toEqual(['three', 'one', 'two'])
   })
 

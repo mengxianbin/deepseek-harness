@@ -208,6 +208,14 @@ export interface HeavyIoLockOwner {
   readonly pid: number
   readonly startedAt: string
   readonly command: string
+  /**
+   * Observation only (session-row-redesign-1202 §七): the DSH session that
+   * held the lock, copied from `DSH_SESSION_ID` at acquire time. Absent when
+   * the variable is unset (empty counts as unset) — fail-soft, and ⛔ never
+   * read by any gate decision: lock, stale-break, nudge and queue paths all
+   * ignore it, so a missing field changes nothing.
+   */
+  readonly sessionId?: string
   /** True when a stage plan declared this job (staged or single-quantum). */
   readonly declared?: boolean
   /** True while the holder is executing a declared stage chain. */
@@ -259,10 +267,15 @@ export async function acquireHeavyIoLock(
   command: string,
   options: HeavyIoAcquireOptions = {},
 ): Promise<HeavyIoLockOwner | undefined> {
+  // Pure observation (session-row-redesign-1202 §七): read DSH_SESSION_ID
+  // straight from this process — missing/empty simply omits the field, and no
+  // judgment, lock or wait path ever reads it back (只写不读).
+  const observedSessionId = process.env.DSH_SESSION_ID
   const owner: HeavyIoLockOwner = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
     command: options.ownerCommand ?? command,
+    ...(observedSessionId !== undefined && observedSessionId !== '' ? { sessionId: observedSessionId } : {}),
     ...(options.declared === true ? { declared: true } : {}),
     ...(options.staged === true ? { staged: true } : {}),
   }

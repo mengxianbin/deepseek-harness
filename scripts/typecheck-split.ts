@@ -36,6 +36,10 @@
  * ——看门狗 `_tier_family` 据此判 `full-typecheck` 档（T_op 6476s）。若把
  * `typecheck:split` 本身写进 owner.json，带冒号形会落热档 T_hard=258s 被误杀
  * （build-watchdog.py `_tier_family` 注记的 2026-11-29 kill-audit 实证）。
+ *
+ * 消费侧（auto-build-check-split-1201，2026-12-02）：`runSplitQuanta(lease)` 导出
+ * ——`scripts/build.ts --scope check-split`（auto-build check 面）持自己的闸租约复用
+ * 同一套量子执行语义；本文件 main() 的直跑形态与 gate 命令串零改。
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -477,11 +481,62 @@ interface PeakRow {
   readonly peakPost: number
 }
 
-async function main(): Promise<number> {
+/**
+ * 跑完整的串行量子序列（**闸租约由调用方持有**——消费侧接线，auto-build-check-split-1201）：
+ * 逐量子 START/END 行 + 片间 `yieldStage`（释放 → 公平回队 → 再取）+ 收尾峰值表。
+ *
+ * `scripts/build.ts --scope check-split` 复用本跑器：build.ts 自己进闸拿 lease（sink
+ * 自持路径），量子间 yield 在该 lease 上做——与本文件 main() 的直跑形态同一套执行语义，
+ * 只是 owner/家族由调用方的入口命令决定。lease 为 undefined（透传/CI/`DSH_HEAVY_IO=0`）
+ * 时量子照跑但不回队，与既有直跑透传行为一致。
+ * @param lease - 调用方已持有的闸租约；undefined = 透传态（量子间不回队）。
+ * @returns 首个非零量子退出码；全部绿 = 0。
+ */
+export async function runSplitQuanta(lease: HeavyIoLease | undefined): Promise<number> {
   const quanta = buildQuanta(root)
   const rows: PeakRow[] = []
   let firstFailed = 0
+  const startedAt = Date.now()
+  let stop = false
+  let index = 0
+  for (const quantum of quanta) {
+    if (stop) break
+    index += 1
+    if (index > 1 && lease !== undefined) await lease.yieldStage(quantum.display)
+    const tag = `[typecheck:split] ${String(index)}/${String(quanta.length)} ${quantum.id}`
+    const stamp = (): string => new Date().toISOString()
+    console.log(`${tag} START ${stamp()} :: ${quantum.display}`)
+    let reading: PeakReading
+    try {
+      reading = await runPeakQuantum(quantum)
+    } catch (error) {
+      console.log(`${tag} END ${stamp()} :: runner-error ${(error as Error).message}`)
+      rows.push({ id: quantum.id, display: quantum.display, exitCode: 127, peakPoll: 0, peakPost: 0 })
+      if (!quantum.independent) stop = true
+      else if (firstFailed === 0) firstFailed = 127
+      continue
+    }
+    rows.push({
+      id: quantum.id,
+      display: quantum.display,
+      exitCode: reading.exitCode,
+      peakPoll: reading.peakPoll,
+      peakPost: reading.peakPost,
+    })
+    console.log(
+      `${tag} END ${stamp()} :: exit=${String(reading.exitCode)}`
+      + ` peakPoll=${formatMb(reading.peakPoll)} peakPost=${reading.peakPost === 0 ? '-' : formatMb(reading.peakPost)}`,
+    )
+    if (reading.exitCode !== 0) {
+      if (!quantum.independent) stop = true
+      else if (firstFailed === 0) firstFailed = reading.exitCode
+    }
+  }
+  printPeakTable(rows, startedAt)
+  return firstFailed
+}
 
+async function main(): Promise<number> {
   const lease: HeavyIoLease | undefined = await enterHeavyIoGate('pnpm run typecheck:split', process.env, {
     declared: true,
     staged: true,
@@ -498,52 +553,13 @@ async function main(): Promise<number> {
   }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
-
-  const startedAt = Date.now()
-  let stop = false
   try {
-    let index = 0
-    for (const quantum of quanta) {
-      if (stop) break
-      index += 1
-      if (index > 1 && lease !== undefined) await lease.yieldStage(quantum.display)
-      const tag = `[typecheck:split] ${String(index)}/${String(quanta.length)} ${quantum.id}`
-      const stamp = (): string => new Date().toISOString()
-      console.log(`${tag} START ${stamp()} :: ${quantum.display}`)
-      let reading: PeakReading
-      try {
-        reading = await runPeakQuantum(quantum)
-      } catch (error) {
-        console.log(`${tag} END ${stamp()} :: runner-error ${(error as Error).message}`)
-        rows.push({ id: quantum.id, display: quantum.display, exitCode: 127, peakPoll: 0, peakPost: 0 })
-        if (!quantum.independent) stop = true
-        else if (firstFailed === 0) firstFailed = 127
-        continue
-      }
-      rows.push({
-        id: quantum.id,
-        display: quantum.display,
-        exitCode: reading.exitCode,
-        peakPoll: reading.peakPoll,
-        peakPost: reading.peakPost,
-      })
-      console.log(
-        `${tag} END ${stamp()} :: exit=${String(reading.exitCode)}`
-        + ` peakPoll=${formatMb(reading.peakPoll)} peakPost=${reading.peakPost === 0 ? '-' : formatMb(reading.peakPost)}`,
-      )
-      if (reading.exitCode !== 0) {
-        if (!quantum.independent) stop = true
-        else if (firstFailed === 0) firstFailed = reading.exitCode
-      }
-    }
+    return await runSplitQuanta(lease)
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
     await lease?.release()
   }
-
-  printPeakTable(rows, startedAt)
-  return firstFailed
 }
 
 function formatMb(bytes: number): string {

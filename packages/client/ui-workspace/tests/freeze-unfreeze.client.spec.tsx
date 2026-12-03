@@ -12,6 +12,10 @@
  * 4. The badge renders only while frozen, carries the reason in its label,
  *    and its click posts the wake body WITHOUT letting the row's own click
  *    through (stopPropagation) — the wake is human-only, never row-wide.
+ * 5. 键② tier fold is dual-state per the A 案 知会 (freeze-gear-placement-1203,
+ *    2026-12-03): `file.sessionControls[sessionId].freezeControl` first, the
+ *    record field as pre-migration fallback — both readings valid before and
+ *    after the migration, and a session with no record still carries its tier.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -19,7 +23,7 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
 import { zh } from '../src/client/locales.ts'
 import {
-  frozenSnapshot, refreshFrozen, resetFrozenStore, useFrozenSession, wakeFrozen, wakeTrigger,
+  frozenSnapshot, refreshFrozen, resetFrozenStore, tiersSnapshot, useFrozenSession, wakeFrozen, wakeTrigger,
 } from '../src/client/session-actions/fsm-freeze.ts'
 import { SessionStatusDots } from '../src/client/rows/Rows.tsx'
 
@@ -125,6 +129,68 @@ describe('fsm-freeze store', () => {
     expect(wakeTrigger('排队位：等待开工核验')).toBe('quota-free')
     expect(wakeTrigger('内存地板：FreeMB 1474 < 地板 1611（mem-floor watcher）')).toBe('quota-free')
     expect(wakeTrigger('前置未终态：content/x.md#dep')).toBe('prereq-terminal')
+  })
+
+  it('键② pre-A案：无 sessionControls 时直读记录字段，缺省 auto（迁移前行为不回归）', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      ok: true,
+      file: {
+        tasks: {
+          'content/tech/ai/dsh/tasks.md#thaw': {
+            session: { id: 'sess-thaw', mode: 'active', reason: '' },
+            freezeControl: 'human-thaw',
+          },
+          'content/tech/ai/dsh/tasks.md#plain': { session: { id: 'sess-plain', mode: 'active', reason: '' } },
+          'content/tech/ai/dsh/tasks.md#sessionless': {},
+        },
+      },
+    })))
+
+    await refreshFrozen()
+
+    const tiers = tiersSnapshot()
+    expect(tiers.get('sess-thaw')).toBe('human-thaw')
+    expect(tiers.get('sess-plain')).toBe('auto')
+    expect(tiers.has('sess-sessionless')).toBe(false)
+  })
+
+  it('键② 双态：sessionControls 优先（A 案知会）、记录字段兜底、无记录会话也拿档位', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      ok: true,
+      file: {
+        tasks: {
+          // Pre-migration record field only (their landing has not touched it).
+          'content/tech/ai/dsh/tasks.md#pre': {
+            session: { id: 'sess-pre', mode: 'active', reason: '' },
+            freezeControl: 'human-thaw',
+          },
+          // Post-migration: record field cleared, control lives on the session key.
+          'content/tech/ai/dsh/tasks.md#post': { session: { id: 'sess-post', mode: 'active', reason: '' } },
+          // Mid-transition conflict: the session key wins (知会 precedence).
+          'content/tech/ai/dsh/tasks.md#conflict': {
+            session: { id: 'sess-conflict', mode: 'active', reason: '' },
+            freezeControl: 'human-thaw',
+          },
+          // No control anywhere → schema default.
+          'content/tech/ai/dsh/tasks.md#none': { session: { id: 'sess-none', mode: 'active', reason: '' } },
+        },
+        sessionControls: {
+          'sess-post': { freezeControl: 'human-freeze' },
+          'sess-conflict': { freezeControl: 'human-freeze' },
+          // A session with NO record at all still carries its tier (A 案 goal).
+          'sess-ctlonly': { freezeControl: 'human-thaw' },
+        },
+      },
+    })))
+
+    await refreshFrozen()
+
+    const tiers = tiersSnapshot()
+    expect(tiers.get('sess-pre')).toBe('human-thaw')
+    expect(tiers.get('sess-post')).toBe('human-freeze')
+    expect(tiers.get('sess-conflict')).toBe('human-freeze')
+    expect(tiers.get('sess-none')).toBe('auto')
+    expect(tiers.get('sess-ctlonly')).toBe('human-thaw')
   })
 
   it('posts {taskRef, trigger} on wake and re-reads the released map', async () => {

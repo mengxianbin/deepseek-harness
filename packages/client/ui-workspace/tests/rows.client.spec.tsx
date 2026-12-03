@@ -714,16 +714,20 @@ describe('workspace browser rows', () => {
     failed.unmount()
   })
 
-  it('shows the row-end 已阅 check while the mark stands (点名不改态, q4-readmark)', () => {
+  it('keeps the done dot lit whatever the read mark, with no row-end check (点名不改态, q4-readmark + 已阅视觉退役 1202)', () => {
     const marked = renderStatusRow({ completed: true, readMarked: true })
     let row = screen.getByRole('treeitem')
-    // The signal dot keeps its cell; the check rides the row end.
+    // The signal dot keeps its cell; opening the row never clears it.
     expect(row.querySelector('[data-state="done"]')).not.toBeNull()
-    expect(screen.getByLabelText('已读')).toBeTruthy()
+    // session-row-redesign-1202 ②#1: the row-end ✓ visual retired — the
+    // readMark data field still flows (completionUnread / acknowledge
+    // untouched), it just paints nothing on the row anymore.
+    expect(screen.queryByLabelText('已读')).toBeNull()
     marked.unmount()
 
     const fresh = renderStatusRow({ completed: true })
     row = screen.getByRole('treeitem')
+    expect(row.querySelector('[data-state="done"]')).not.toBeNull()
     expect(screen.queryByLabelText('已读')).toBeNull()
     fresh.unmount()
   })
@@ -1626,7 +1630,7 @@ describe('workspace browser rows', () => {
     expect(screen.getByRole('treeitem').className).toMatch(/dropAfter/)
   })
 
-  it('marks a pinned row and keeps it draggable', () => {
+  it('keeps a pinned row draggable with no row-end pin marker (置顶标记随 1202 面①退役)', () => {
     const node: SessionNode = {
       id: sid('s1'), title: 'Pinned', blank: false, running: false,
       runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: true, archived: false,
@@ -1636,7 +1640,9 @@ describe('workspace browser rows', () => {
     const row = screen.getByRole('treeitem')
     // Reorderable within the pinned block; the browser gates the targets.
     expect(row.getAttribute('draggable')).toBe('true')
-    expect(screen.getByRole('img', { name: '已置顶' })).toBeTruthy()
+    // The row-end 📌 marker retired with session-row-redesign-1202 face①:
+    // the pin verb keeps only its context-menu seat, the row paints no marker.
+    expect(screen.queryByRole('img', { name: '已置顶' })).toBeNull()
 
     view.rerender(<SessionNodeItem node={{ ...node, pinned: false }} currentId={undefined} now={0} onOpen={vi.fn()}
       drag={dragProps()} t={t} />)
@@ -1762,17 +1768,65 @@ describe('session row decoration seats', () => {
       renderSlot={renderSlot} t={t} />)
   }
 
-  it.each([false, true])('offers trailing icons after the time label on archived=%s rows', (archived) => {
+  it.each([false, true])('offers a resident trailing seat after the action strip on archived=%s rows', (archived) => {
     const renderSlot = seatSpy()
     const view = renderRow({ ...idle, archived, pinned: !archived }, renderSlot)
     const icon = view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')!
     expect(renderSlot).toHaveBeenCalledWith('sidebar.session.row.trailing', { sessionId: idle.id })
-    expect(icon.previousElementSibling?.textContent).toBe('刚刚')
-    expect(icon.parentElement?.className).toContain('rowResting')
-    expect(icon.nextElementSibling?.getAttribute('aria-label') ?? null).toBe(archived ? null : '已置顶')
+    // The seat rides its own fifth segment: a sibling AFTER the action strip
+    // and outside the hover-swapped `.rowResting`, so a hover that hides the
+    // time strip never hides it (换内容不挪列).
+    expect(icon.parentElement?.className).toContain('rowTrailing')
+    expect(icon.parentElement?.previousElementSibling?.className).toContain('rowActions')
+    // The time stays in the resting strip ahead of the swap pair…
+    expect(view.container.querySelector('[class*="rowResting"] [class*="time"]')?.textContent).toBe('刚刚')
+    // …and no row-end pin marker follows the seat anymore (retired, face①).
+    expect(screen.queryByRole('img', { name: '已置顶' })).toBeNull()
     view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
     expect(view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')).toBeNull()
+  })
+
+  it('holds the resting row to a constant segment list with one resident trailing seat (五段恒定, session-row-redesign-1202 ②)', () => {
+    const renderSlot = seatSpy()
+    const SEGMENTS = ['slot', 'title', 'homeLabel', 'rowResting', 'rowActions', 'rowTrailing']
+    const segmentsOf = (container: HTMLElement): string[] => {
+      const row = container.querySelector('[role="treeitem"]')!
+      return [...row.children].map((child) => {
+        const cls = child.className
+        return SEGMENTS.find(name => cls.includes(name)) ?? cls
+      })
+    }
+    // The resting row is always: leading cell · title · home · time strip ·
+    // action strip · resident trailing seat. The retired riders (✓ read mark,
+    // 📌 pin marker, archive lamp, preview banner) used to graft conditional
+    // children onto the strip — flipping every one of those flags must leave
+    // the segment list byte-identical.
+    const view = renderRow(idle, renderSlot)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    view.rerender(<SessionNodeItem node={{ ...idle, readMarked: true, pinned: true }}
+      currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    view.rerender(<SessionNodeItem node={{ ...idle, readMarked: true, pinned: true, archived: true }}
+      currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    // The resting strip's only child is the time cell — no empty or half-empty
+    // conditional slot survives inside the swap pair.
+    const resting = view.container.querySelector('[class*="rowResting"]')!
+    expect(resting.children).toHaveLength(1)
+    expect(String(resting.firstElementChild?.className)).toContain('time')
+    // The seat lives in the trailing segment, never inside the swapped pair…
+    const seat = view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')!
+    expect(seat.parentElement?.className).toContain('rowTrailing')
+    expect(seat.closest('[class*="rowResting"]')).toBeNull()
+    expect(seat.closest('[class*="rowActions"]')).toBeNull()
+    // …and a blank placeholder drops the content segments outright rather
+    // than rendering any of them empty (无空槽: absent, not blank-boxed).
+    view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
+      onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(['slot', 'title', 'rowActions'])
+    expect(view.container.querySelector('[class*="rowResting"]')).toBeNull()
+    expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
   })
 
   it('opens a focused row with Enter or Space without handling its action buttons', () => {
