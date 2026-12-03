@@ -19,8 +19,13 @@
  * 30s poll shared by every mounted row, started with the first subscriber
  * and stopped with the last (E1 freezes land without any page event, so a
  * mounted badge re-reads on its own cadence; a wake refreshes immediately).
+ *
+ * The SAME fetch also folds the per-record `freezeControl` into a tier map
+ * (键② 档位, session-row-redesign-1202 §一): one request, two snapshots, zero
+ * extra polling — the four-key sort reads it through `tiersSnapshot()`.
  */
 import { useSyncExternalStore } from 'react'
+import type { SortTier } from '../tree.ts'
 
 /** Same-origin FSM routes; the server fences them to loopback. */
 const FSM_STATE_ROUTE = '/api/task-fsm/state'
@@ -44,39 +49,53 @@ export interface FrozenSessionView {
 /** sessionId → frozen view; session-less records never appear (no row to badge). */
 export type FrozenMap = ReadonlyMap<string, FrozenSessionView>
 
+/** sessionId → 档位 (FSM `freezeControl`, absent record = `auto`); 键② sort source. */
+export type TierMap = ReadonlyMap<string, SortTier>
+
 export type WakeResult = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
 let snapshot: FrozenMap = new Map()
+let tierSnapshot: TierMap = new Map()
 const listeners = new Set<() => void>()
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let inflight: Promise<void> | undefined
 
-function publish(next: FrozenMap): void {
+function publish(next: FrozenMap, tiers: TierMap): void {
   snapshot = next
+  tierSnapshot = tiers
   for (const listener of listeners) listener()
 }
 
 /**
- * Fold the state route's answer into the badge map.
- * @param payload - the route's JSON; shape drift answers an empty map.
- * @returns sessionId → frozen view, skipping active and session-less records.
+ * Fold the state route's answer into the badge map AND the tier map.
+ * @param payload - the route's JSON; shape drift answers two empty maps.
+ * @returns the frozen view by Session (frozen/locked records only) and the
+ *   档位 by Session (every session-bound record, `freezeControl ?? 'auto'`).
  */
-function parseFrozen(payload: unknown): FrozenMap {
+function parseFrozen(payload: unknown): { frozen: FrozenMap; tiers: TierMap } {
   const tasks = (payload as { file?: { tasks?: Record<string, unknown> | null } } | null | undefined)?.file?.tasks
-  if (tasks === undefined || tasks === null) return new Map()
+  if (tasks === undefined || tasks === null) return { frozen: new Map(), tiers: new Map() }
   const map = new Map<string, FrozenSessionView>()
+  const tiers = new Map<string, SortTier>()
   for (const [taskRef, raw] of Object.entries(tasks)) {
-    const session = (raw as { session?: { id?: unknown; mode?: unknown; reason?: unknown } } | undefined)?.session
+    const record = raw as {
+      session?: { id?: unknown; mode?: unknown; reason?: unknown }
+      freezeControl?: unknown
+    }
+    const session = record.session
     if (session === undefined) continue
-    if (session.mode !== 'frozen' && session.mode !== 'locked') continue
     if (typeof session.id !== 'string' || session.id === '') continue
+    // 键②: every session-bound record carries a tier (schema default 'auto').
+    const control = record.freezeControl
+    tiers.set(session.id, control === 'human-thaw' || control === 'human-freeze' ? control : 'auto')
+    if (session.mode !== 'frozen' && session.mode !== 'locked') continue
     map.set(session.id, {
       taskRef,
       mode: session.mode,
       reason: typeof session.reason === 'string' ? session.reason : '',
     })
   }
-  return map
+  return { frozen: map, tiers }
 }
 
 /**
@@ -90,7 +109,10 @@ export function refreshFrozen(): Promise<void> {
     const timer = setTimeout(() => { controller.abort() }, FSM_TIMEOUT_MS)
     try {
       const response = await fetch(FSM_STATE_ROUTE, { signal: controller.signal })
-      if (response.ok) publish(parseFrozen(await response.json()))
+      if (response.ok) {
+        const { frozen, tiers } = parseFrozen(await response.json())
+        publish(frozen, tiers)
+      }
     } catch {
       /* fail-open: keep the previous map — no badge beats a broken row. */
     } finally {
@@ -147,6 +169,11 @@ export function frozenSnapshot(): FrozenMap {
   return snapshot
 }
 
+/** The current 档位 map (键②, same fetch + poll as the frozen map). */
+export function tiersSnapshot(): TierMap {
+  return tierSnapshot
+}
+
 /**
  * Subscribe to the frozen map; the first subscriber starts the fetch + poll,
  * the last unsubscriber stops them.
@@ -187,7 +214,7 @@ export function resetFrozenStore(): void {
     clearInterval(pollTimer)
     pollTimer = undefined
   }
-  publish(new Map())
+  publish(new Map(), new Map())
 }
 
 // ——— §5.1 预告（freeze-reclaim-design-1127 分期5）———

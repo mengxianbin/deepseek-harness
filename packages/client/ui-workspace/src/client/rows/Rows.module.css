@@ -355,12 +355,18 @@
    fifth flex segment pinned at the row's end, OUTSIDE the hover-swapped
    `.rowResting`/`.rowActions` pair so a hover never hides it. flex:none keeps
    its box fixed; title flex:1 absorbs the time↔actions width swap, so the
-   control's column never moves (换内容不挪列). */
+   control's column never moves (换内容不挪列).
+   The 6px start padding is the seat's breathing room against the resting time
+   cell: `.time` keeps its legacy `margin-inline-end: -1px` optical pair (it
+   used to butt against the retired row-end control's own 6px lead), so
+   without this padding the net gap is -1px and the button's border eats the
+   time's last glyph (实测 2026-12-03 用户截图: "1d"/"17h"/"now" 尾字被盖). */
 .rowTrailing {
   flex: none;
   display: inline-flex;
   align-items: center;
   margin-inline-start: auto;
+  padding-inline-start: 6px;
 }
 
 /* The unclipped hover state drops the ellipsis, which would otherwise cover
