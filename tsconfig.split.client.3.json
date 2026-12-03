@@ -1,14 +1,13 @@
 {
   "extends": "./tsconfig.client.json",
   "include": [
-    "packages/core/tool-executor-ptc/src/types.ts",
-    "packages/client/ui-sidebar-documentpreview/tests/**/*.ts",
-    "packages/client/ui-conversation/tests/**/*.ts",
-    "packages/*/*/tests/**/*.client.ts",
-    "packages/client/ui-conversation/tests/**/*.client.spec.ts",
-    "packages/client/ui-sidebar-documentpreview/tests/**/*.client.spec.ts",
-    "packages/client/ui-session-status/tests/**/*.client.spec.ts",
-    "packages/client/ui-session-status/tests/**/*.ts"
+    "packages/client/ui-primitives/src/css-modules.d.ts",
+    "packages/client/ui-primitives/tests/**/*.tsx",
+    "packages/client/ui-primitives/tests/**/*.client.spec.tsx",
+    "packages/client/ui-primitives/tests/**/*.ts",
+    "packages/client/ui-primitives/tests/**/*.client.spec.ts",
+    "packages/client/ui-plugin-manager/tests/**/*.client.spec.ts",
+    "packages/client/ui-plugin-manager/tests/**/*.ts"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",
