@@ -358,46 +358,6 @@ function sectionMembers(
   return [...placeholders, ...leading, ...rest]
 }
 
-/**
- * Group member order after the 2026-11-13 ruling (queue-zone-1113): no global
- * segment exists, so queued rows stay inside their group and lead it — red
- * (tier p1) band first, yellow (tier p0) band after, each band newest first —
- * then the ordinary {@link sectionMembers} order (blank placeholder, pinned,
- * state rank, recency). A pinned+queued row appears once, in its queued band
- * (queued beats pinned, mirroring the old 队列段恒在置顶之前 placement).
- * @param members - the group's visible members in caller order.
- * @param queued - queued Session id → tier from {@link deriveQueue}.
- * @param pinned - registry-global pin set.
- * @param archived - registry-global archive set.
- * @returns members in render order.
- */
-function queueBandedMembers(
-  members: readonly SessionSummary[],
-  queued: ReadonlyMap<SessionId, QueueTierId>,
-  pinned: ReadonlySet<SessionId>,
-  archived: ReadonlySet<SessionId>,
-  frozen?: ReadonlySet<string>,
-): SessionSummary[] {
-  if (queued.size === 0) return sectionMembers(members, pinned, archived, frozen)
-  const red: SessionSummary[] = []
-  const yellow: SessionSummary[] = []
-  const rest: SessionSummary[] = []
-  for (const member of members) {
-    // 键① 沉底压过队列段 (design §一 「被冻的红黄…位置报处置（你按住了，沉底）」,
-    // 2026-12-02 — 比 queue-zone-1113 新): a frozen row never enters the lifted
-    // red/yellow bands; it keeps the caller's four-key order (already sunk) and
-    // rides `rest` to the group's bottom even while queued.
-    const tier = queued.get(member.id)
-    const sunk = frozen?.has(member.id) ?? false
-    if (!sunk && tier === 'p1') red.push(member)
-    else if (!sunk && tier === 'p0') yellow.push(member)
-    else rest.push(member)
-  }
-  const byRecency = (left: SessionSummary, right: SessionSummary): number => right.updatedAt - left.updatedAt
-  red.sort(byRecency)
-  yellow.sort(byRecency)
-  return [...red, ...yellow, ...sectionMembers(rest, pinned, archived, frozen)]
-}
 
 /**
  * A blank session is the selected Workspace's provisional New Session row;
@@ -587,12 +547,14 @@ function sessionNode(
  * archived sessions keep their slots and appear per the archived filter.
  * Content search lives outside this derivation (see {@link deriveSearchResults}).
  *
- * Queue bands (queue-zone-1113, 2026-11-13 ruling): there is no global
- * 「要我拿主意」 segment anymore — queued rows never leave their group. Inside an
- * expanded group they lead it, red (p1) first and yellow (p0) after, each band
- * newest first, ahead of the ordinary section (blank placeholder, pinned, state
- * rank, recency); a pinned+queued row shows once, in its queued band. Folded
- * groups keep their `queuedRed`/`queuedYellow` counts for the header badge.
+ * Queue classification (queue-zone-1113 归类义, 2026-12-03 对齐四键): there is no
+ * global 「要我拿主意」 segment, and no queued band lifts above the sort either —
+ * `queued` is a pure classifier whose only product here is the header badge.
+ * Every row (queued or not) keeps its caller-supplied four-key order
+ * (设计 session-row-redesign-1202 §一 + ask `four-key-adoption`「改为四维模型后，
+ * 没有【红黄压过档位】的案例了吧？」): the queue zone's cross-tier lift retired with
+ * 四键唯一公式 (§九①). Folded groups keep their `queuedRed`/`queuedYellow` counts
+ * for the header badge.
  * @param list - sessions list snapshot (`mainView` retention feeds containsCurrent).
  * @param workspaces - real Workspaces in Host group order with caller-projected Session order.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
@@ -641,7 +603,7 @@ export function deriveGroups(
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? queueBandedMembers(members, queued, pinned, archived, frozen)
+        ? sectionMembers(members, pinned, archived, frozen)
           .map(session => sessionNode(session, list, statuses, pinned, archived, g.label))
         : [],
     })
@@ -708,40 +670,6 @@ export function deriveFlat(
     .map(session => sessionNode(session, list, statuses, pinned, archived, homeLabels.get(session.id) ?? ''))
 }
 
-/**
- * Flat-list queue lift (queue-zone-1113, 2026-11-13 ruling): queued rows leave
- * their supplied position and lead the list — the red band (tier p1) first,
- * the yellow band (tier p0) after, each band newest first — while every other
- * row keeps its supplied order untouched. Returns `rows` itself when nothing
- * queued is present, so memo identities stay stable.
- * @param rows - flat rows in the browser's selected order.
- * @param queued - queued Session id → tier from {@link deriveQueue}.
- * @returns rows with the queued bands lifted to the top.
- */
-export function liftQueuedRows(
-  rows: readonly SessionNode[],
-  queued: ReadonlyMap<SessionId, QueueTierId>,
-  frozen?: ReadonlySet<string>,
-): readonly SessionNode[] {
-  if (queued.size === 0) return rows
-  const red: SessionNode[] = []
-  const yellow: SessionNode[] = []
-  const rest: SessionNode[] = []
-  for (const row of rows) {
-    // 键① 沉底压过队列段 (design §一,同 queueBandedMembers): frozen rows keep
-    // their supplied four-key position (the end) instead of lifting.
-    const tier = queued.get(row.id)
-    const sunk = frozen?.has(row.id) ?? false
-    if (!sunk && tier === 'p1') red.push(row)
-    else if (!sunk && tier === 'p0') yellow.push(row)
-    else rest.push(row)
-  }
-  if (red.length === 0 && yellow.length === 0) return rows
-  const byRecency = (left: SessionNode, right: SessionNode): number => right.updatedAt - left.updatedAt
-  red.sort(byRecency)
-  yellow.sort(byRecency)
-  return [...red, ...yellow, ...rest]
-}
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */
 function workspaceLabels(workspaces: readonly WorkspaceView[]): (summary: SessionSummary) => string {
@@ -922,15 +850,15 @@ export type QueueTierId = 'p0' | 'p1'
 /** The queue classification: populated tiers plus every queued id with its tier. */
 export interface QueueSegment {
   /**
-   * Populated tiers in internal tier order (P0 before P1). Since
-   * queue-zone-1113 no surface renders them directly — the group bands and
-   * the flat lift read `queued` and always paint red before yellow.
+   * Populated tiers in internal tier order (P0 before P1). No surface renders
+   * them directly — the group header badge reads `queued` (red before yellow);
+   * placement belongs to the four-key order (queue lift retired 2026-12-03).
    */
   tiers: readonly QueueTier[]
   /**
    * Every queued Session id → its tier. Queued rows never leave their
-   * Workspace group (queue-zone-1113); this map is what orders them to the
-   * group's top and what the group header badge counts.
+   * Workspace group and keep their four-key position (queue-zone-1113 归类义,
+   * 2026-12-03 对齐四键); this map is what the group header badge counts.
    */
   queued: ReadonlyMap<SessionId, QueueTierId>
 }
@@ -949,11 +877,11 @@ export interface QueueSegment {
  * Subagent rows never queue either — same rule as `sessionVisible`: they
  * surface through their parent's catalog, never as standalone rows.
  *
- * queue-zone-1113 (2026-11-13 ruling): this is a pure classifier, not a
- * placement. There is no global segment, count bar, or fold — every queued
- * row renders inside its Workspace group, red band first, yellow band after
- * ({@link deriveGroups}), or lifted to the top of the flat list
- * ({@link liftQueuedRows}).
+ * queue-zone-1113 (2026-11-13 ruling) · 2026-12-03 对齐四键: this is a pure
+ * classifier, not a placement. There is no global segment, count bar, or fold —
+ * every queued row renders at its four-key position inside its group (or in the
+ * flat list's four-key order); the queue's cross-tier lift retired with 四键
+ * 唯一公式 (设计 session-row-redesign-1202 §九①, ask `four-key-adoption`).
  * @param list - sessions list snapshot.
  * @param statuses - unified UI status by Session.
  * @param archivedIds - registry-global archive set.
@@ -1059,11 +987,12 @@ export function restingStateOf(
 }
 
 /**
- * Ordering of the rows a group band does not lift (collab step3 §6.2 q6-attr,
- * revised by 拍板账⑧): `f(置顶过渡优先, 状态序[已完成 > 静默 > 运行中], 最后活跃时间)`.
- * Since queue-zone-1113 the queued red/yellow bands sit above whatever this
- * comparator orders (see {@link queueBandedMembers}); the comparator still
- * fixes the order of everything else, queued rows included upstream.
+ * Ordering of the rows the caller hands over (collab step3 §6.2 q6-attr,
+ * revised by 拍板账⑧): `f(置顶过渡优先, 状态序[已完成 > 静默 > 运行中], 最近活跃时间)`.
+ * Nothing sits above this comparator anymore — the queued red/yellow bands that
+ * used to lift over it (queue-zone-1113) retired on 2026-12-03 with 四键唯一公式
+ * (设计 session-row-redesign-1202 §九①), so queued rows rank here like every
+ * other row. The comparator still fixes the order of everything else.
  * Pure: the caller feeds the row facts and holds no second state. The
  * attribute plane is out of the sort key as of 拍板账⑧ — 优先级 no longer
  * ranks anything here; the 属性缺省 hover hint in `rows/Rows.tsx` keeps naming

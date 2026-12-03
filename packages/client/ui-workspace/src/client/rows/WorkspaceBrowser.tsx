@@ -40,7 +40,7 @@ import { mergeHostSeals } from '../session-actions/seal-light.ts'
 import { frozenSnapshot, subscribeFrozen, tiersSnapshot } from '../session-actions/fsm-freeze.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
 import {
-  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows, orderByResting, owningGroupKey,
+  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
   owningParentFolder, pinCurrentBlank, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
@@ -270,7 +270,7 @@ type SessionTreeProps = Pick<
   workspaces: readonly WorkspaceView[]
   /** Browser-projected order for Sessions outside every Workspace. */
   ungroupedSessionIds: readonly SessionId[]
-  /** FSM-frozen Sessions (键①): queue bands and pins never lift them. */
+  /** FSM-frozen Sessions (键①): the pin band never lifts them (queue lift retired 2026-12-03). */
   frozenIds: ReadonlySet<string>
   /** Whether the current Workspace stream has a complete Host baseline. */
   workspaceReady: boolean
@@ -295,10 +295,12 @@ type SessionTreeProps = Pick<
 }
 
 /**
- * queue-zone-1113 (2026-11-13 ruling): the global 「要我拿主意」 segment is gone —
- * no segment, no count bar, no fold, no 「无待办」 line. Queued red/yellow rows
- * live inside their Workspace group (red band first, yellow band after —
- * `deriveGroups`), and the flat list lifts the same bands to its top.
+ * queue-zone-1113 (2026-11-13 ruling) · 归类义 2026-12-03 对齐四键: the global
+ * 「要我拿主意」 segment is gone — no segment, no count bar, no fold, no
+ * 「无待办」 line, and no queued band lifts above the sort either. Both list
+ * bodies order every row by the four-key formula (设计 session-row-redesign-1202
+ * §一, ask `four-key-adoption`「改为四维模型后，没有【红黄压过档位】的案例了吧？」);
+ * the queue survives only as the group header's badge counts.
  *
  * 2026-11-26: the 安康位 alarm line that used to lead BOTH list bodies is
  * removed too (对账 / duty / stale / autoRoute / revive — all five verdicts).
@@ -445,9 +447,9 @@ function SessionTree({
     return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
       .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
   }, [groupExpansion, parents, workspaces])
-  // queue-zone-1113: no global segment owns these rows — the queue is a pure
-  // classification, and `deriveGroups` keeps every queued row inside its
-  // Workspace group, banded to the top (red p1 first, yellow p0 after).
+  // queue-zone-1113 归类义 (2026-12-03 对齐四键): no global segment owns these
+  // rows and no band lifts — `deriveGroups` keeps every queued row at its
+  // four-key position inside its Workspace group; `queued` feeds badge counts.
   const queue = useMemo(
     () => deriveQueue(list, statuses, rowState.archivedSessionIds, workspaces),
     [list, statuses, rowState.archivedSessionIds, workspaces],
@@ -696,9 +698,10 @@ function SessionTree({
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)} containerRef={treeBodyRef}>
-      {/* queue-zone-1113: no segment leads the list — queued rows live banded
-          inside their groups below. The list-start drop marker follows it: a
-          workspace drop lands before the first workspace. */}
+      {/* queue-zone-1113 归类义 (2026-12-03 对齐四键): no segment and no band
+          leads the list — queued rows live at their four-key position below.
+          The list-start drop marker follows it: a workspace drop lands before
+          the first workspace. */}
       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
       <AnimatedRows
         className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
@@ -722,7 +725,7 @@ function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
-  watchSessionJobs, seals, sealRows, workspaces, frozenIds,
+  watchSessionJobs, seals, sealRows, workspaces,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -744,38 +747,27 @@ function FlatList({
   | 'seals'
   | 'sealRows'
   | 'workspaces'
-  | 'frozenIds'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  // queue-zone-1113: the flat view carries no segment — the queue is a pure
-  // classification whose rows stay in the flow, lifted to its top below.
-  const queue = useMemo(
-    () => deriveQueue(list, statuses, rowState.archivedSessionIds, workspaces),
-    [list, statuses, rowState.archivedSessionIds, workspaces],
-  )
   const allRows = useMemo(
     () => deriveFlat(list, sessionIds, rowState, statuses, workspaces),
     [list, sessionIds, rowState, statuses, workspaces],
   )
-  const rows = useMemo(
-    // queue-zone-1113: queued rows never leave the flow — they lift to the
-    // list's top (red band first, yellow band after, recency inside each)
-    // while every other row keeps its selected order.
-    () => liftQueuedRows(allRows, queue.queued, frozenIds),
-    [allRows, queue.queued, frozenIds],
-  )
+  // queue-zone-1113 归类义 (2026-12-03 对齐四键): no queued band lifts — the
+  // flat list renders its four-key order as-is.
+  const rows = allRows
   const currentId = panelActive
     ? undefined
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
   const now = Date.now()
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
-      {/* queue-zone-1113: no segment leads the flat body — queued rows are
-          lifted to the top of the flow below. */}
+      {/* queue-zone-1113 归类义 (2026-12-03 对齐四键): no segment and no queued
+          band leads the flat body — four-key order all the way down. */}
       <AnimatedRows
         className={clsx(css.list, css.flatList)}
         role="tree"
@@ -1502,7 +1494,6 @@ export function WorkspaceBrowser({
                   seals={seals}
                   sealRows={sealRows}
                   workspaces={orderedWorkspaces}
-                  frozenIds={frozenIds}
                   t={t}
                 />
               )

@@ -1025,9 +1025,9 @@ describe('WorkspaceBrowser', () => {
     rerender(b, { useSessionStatus: status('session-7', {
       pendingInteraction: { key: 'question:1', kind: 'plan-review', sessionId: sid('session-7') } as SessionPendingInteraction,
     }) })
-    // queue-zone-1113: the awaiting-interaction row stays inside its group
-    // and bands to its top (yellow ahead of the ordinary rows), so the list
-    // reads header → queued band → the rows the watermark shows.
+    // queue-zone-1113 归类义 (2026-12-03 对齐四键): the awaiting-interaction row
+    // stays inside its group and leads it by the color key (同档内黄 > 灰) —
+    // the list reads header → the yellow row → the rows the watermark shows.
     expect(titles()).toEqual(['alpha', 'session-7', ...items.slice(0, 4).map(item => item.displayTitle)])
     // 四键 绿 ＞ 灰: the unread completion floats into the five-row window at
     // display index 1, so its attention needs no raise to stay reachable.
@@ -2671,14 +2671,15 @@ describe('Workspace tree grouping', () => {
       .toEqual(['alpha', 'session-7', 'session-8'])
   })
 
-  it('bands queued rows to the top of their group: red then yellow, then pinned, then the rest (queue-zone-1113)', () => {
+  it('keeps queued rows at their four-key position — pin still leads its section, the queue no longer bands (2026-12-03 对齐四键)', () => {
     const items = [
       summary('failed-new', 50), summary('failed-old', 45), summary('ask-new', 44), summary('ask-old', 40),
       summary('pinned-mid', 30), summary('rest-b', 20), summary('rest-a', 10),
     ]
     mount({
       useSessions: hook(sessionState(items)),
-      // failed-new is pinned AND queued: it must show once, in its red band.
+      // failed-new is pinned AND queued: queued no longer lifts (2026-12-03
+      // 对齐四键) — it shows once, at the pin-led head of its section.
       useWorkspaces: hook(workspaceState(
         [workspace('alpha', items.map(item => item.id))], [], ['failed-new', 'pinned-mid'].map(sid),
       )),
@@ -2698,13 +2699,14 @@ describe('Workspace tree grouping', () => {
     fireEvent.click(groupHeaderTitle('alpha'))
     const titles = () => screen.getAllByRole('treeitem')
       .map(row => row.querySelector('[class*="title"]')?.textContent)
-    // The bands lead; the watermark still caps the ordinary rows behind them.
-    expect(titles()).toEqual(['alpha', 'failed-new', 'failed-old', 'ask-new', 'ask-old', 'pinned-mid'])
+    // 四键序按部就班：红 → 黄 → 灰，pin 拉出置顶段（queued 不再进红/黄段抬顶）；
+    // watermark 仍只截普通行之后的尾部。
+    expect(titles()).toEqual(['alpha', 'failed-new', 'pinned-mid', 'failed-old', 'ask-new', 'ask-old'])
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
     expect(titles()).toEqual([
-      'alpha', 'failed-new', 'failed-old', 'ask-new', 'ask-old', 'pinned-mid', 'rest-b', 'rest-a',
+      'alpha', 'failed-new', 'pinned-mid', 'failed-old', 'ask-new', 'ask-old', 'rest-b', 'rest-a',
     ])
-    // A pinned+queued row appears exactly once, in its queued band.
+    // A pinned+queued row appears exactly once (no band extraction).
     expect(titles().filter(title => title === 'failed-new')).toHaveLength(1)
   })
 
@@ -2736,7 +2738,7 @@ describe('Workspace tree grouping', () => {
     expect(badge()).toBeTruthy()
   })
 
-  it('lifts queued rows to the top of the flat list: red band then yellow band (queue-zone-1113)', () => {
+  it('keeps the flat list in its four-key order — the queue classifies but never lifts (2026-12-03 对齐四键)', () => {
     localStorage.clear()
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy('flat')
@@ -2763,8 +2765,8 @@ describe('Workspace tree grouping', () => {
     })
     expect(document.querySelector('[data-row-key="queue"]')).toBeNull()
     expect(screen.queryByRole('tree', { name: '要我拿主意' })).toBeNull()
-    // Bands lift to the top (red first, recency inside each); the rest of the
-    // flow keeps the order the browser selected for it.
+    // 四键裸排（无段可抬）：红 → 黄 → 灰按新旧 —— 这几行红黄恰好居前是键③
+    // 色序的结果，不是 queue-zone-1113 的抬顶；其余行保持浏览器选定序。
     expect(screen.getAllByRole('treeitem').map(row => row.querySelector('[class*="title"]')?.textContent))
       .toEqual(['failed-new', 'failed-old', 'ask-new', 'ask-old', 'rest-b', 'rest-a'])
   })
