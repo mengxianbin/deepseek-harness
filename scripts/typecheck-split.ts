@@ -64,11 +64,16 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  * 文件粒度对半拆出 pkg.26-35 / misc.6-8 / client.15，33 绿片零接触
  * （拆法 = scripts/split-over.ts：gen 表种子+非 tests 字面共用，glob 展开逐文件装箱）；
  * 语义残余靠 AUGMENTATION_SEEDS 补种 + absorb 连跑收敛（见 spec 文件级断言）。
+ * → 同日四轮：用户裁「按1150全压」——r3 冷峰 ≥1150 的 35 片再对半 →
+ * 96 片（web-e2e×5 / pkg-tests×59 / scripts-misc×15 + client×17；工作线 1150 =
+ * 1200 目标 − ±10 实测波动 − ~50 升级增长余量；方差实测 9/9 片内极差 max 19.1MB）。
  */
 export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.web-e2e.1.json',
   'tsconfig.split.web-e2e.2.json',
   'tsconfig.split.web-e2e.3.json',
+  'tsconfig.split.web-e2e.4.json',
+  'tsconfig.split.web-e2e.5.json',
   'tsconfig.split.pkg-tests.1.json',
   'tsconfig.split.pkg-tests.2.json',
   'tsconfig.split.pkg-tests.3.json',
@@ -104,6 +109,30 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.pkg-tests.33.json',
   'tsconfig.split.pkg-tests.34.json',
   'tsconfig.split.pkg-tests.35.json',
+  'tsconfig.split.pkg-tests.36.json',
+  'tsconfig.split.pkg-tests.37.json',
+  'tsconfig.split.pkg-tests.38.json',
+  'tsconfig.split.pkg-tests.39.json',
+  'tsconfig.split.pkg-tests.40.json',
+  'tsconfig.split.pkg-tests.41.json',
+  'tsconfig.split.pkg-tests.42.json',
+  'tsconfig.split.pkg-tests.43.json',
+  'tsconfig.split.pkg-tests.44.json',
+  'tsconfig.split.pkg-tests.45.json',
+  'tsconfig.split.pkg-tests.46.json',
+  'tsconfig.split.pkg-tests.47.json',
+  'tsconfig.split.pkg-tests.48.json',
+  'tsconfig.split.pkg-tests.49.json',
+  'tsconfig.split.pkg-tests.50.json',
+  'tsconfig.split.pkg-tests.51.json',
+  'tsconfig.split.pkg-tests.52.json',
+  'tsconfig.split.pkg-tests.53.json',
+  'tsconfig.split.pkg-tests.54.json',
+  'tsconfig.split.pkg-tests.55.json',
+  'tsconfig.split.pkg-tests.56.json',
+  'tsconfig.split.pkg-tests.57.json',
+  'tsconfig.split.pkg-tests.58.json',
+  'tsconfig.split.pkg-tests.59.json',
   'tsconfig.split.scripts-misc.1.json',
   'tsconfig.split.scripts-misc.2.json',
   'tsconfig.split.scripts-misc.3.json',
@@ -112,9 +141,16 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.scripts-misc.6.json',
   'tsconfig.split.scripts-misc.7.json',
   'tsconfig.split.scripts-misc.8.json',
+  'tsconfig.split.scripts-misc.9.json',
+  'tsconfig.split.scripts-misc.10.json',
+  'tsconfig.split.scripts-misc.11.json',
+  'tsconfig.split.scripts-misc.12.json',
+  'tsconfig.split.scripts-misc.13.json',
+  'tsconfig.split.scripts-misc.14.json',
+  'tsconfig.split.scripts-misc.15.json',
 ] as const
 
-/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×15（2026-12-03 B 案二轮 14 → 三轮局部细化 +client.15）。 */
+/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×17（二轮 14 → 三轮 +client.15 → 四轮 +client.16-17）。 */
 export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.1.json',
   'tsconfig.split.client.2.json',
@@ -131,6 +167,8 @@ export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.13.json',
   'tsconfig.split.client.14.json',
   'tsconfig.split.client.15.json',
+  'tsconfig.split.client.16.json',
+  'tsconfig.split.client.17.json',
 ] as const
 
 /** 盘面 `tsconfig.split.*.json` 应有的全集（spec 孤儿断言 = 盘面 == 本列表）。 */

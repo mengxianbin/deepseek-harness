@@ -63,7 +63,9 @@
     "scripts/type-equiv-prefilter.ts",
     "scripts/release/process.ts",
     "scripts/test-fixture-cleanup.ts",
-    "scripts/typert-workspace.fixture.ts"
+    "scripts/typert-workspace.fixture.ts",
+    "scripts/absorb.ts",
+    "scripts/split-over.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
