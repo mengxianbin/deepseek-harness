@@ -326,7 +326,12 @@ function sessionVisible(
 
 /** Registry-global row state consumed by every tree derivation. */
 export interface SessionRowState {
-  /** Registry-global pin ids; pinned rows lead their section in the local order. */
+  /**
+   * Registry-global pin ids. Pin no longer bands the display order — the
+   * four-key formula is the sole order (置顶分区退役, sort-tier-diverge-1204);
+   * the set still feeds each row's pin flag and the pin write's own
+   * reconciliation (stores `pinSessionOrder`).
+   */
   pinnedSessionIds: readonly SessionId[]
   /** Archive set; members keep their slots and show grayed while visible. */
   archivedSessionIds: readonly SessionId[]
@@ -335,27 +340,26 @@ export interface SessionRowState {
 }
 
 /**
- * Keep the visible New Session placeholder first, then partition pinned and
- * ordinary rows without changing either partition's caller order.
+ * Keep the visible New Session placeholder first; every other row keeps the
+ * caller's order untouched.
+ *
+ * 置顶分区退役 (sort-tier-diverge-1204): the pinned band that used to front
+ * pinned rows here cut **across 档位** — an unpinned 人解 row sank below a
+ * pinned 托管 row, so 「人解置顶」 (session-row-redesign-1202 §一 键表 逐字)
+ * failed on the production UI whenever a pin existed. The four-key order the
+ * caller hands in (§九① 四键唯一公式) is the only order; pin is absorbed into
+ * 人解 (§设想10) and keeps no display segment of its own.
+ * @param members - section rows already in the caller's four-key order.
+ * @returns blank placeholder first, then every row in that same order.
  */
-function sectionMembers(
-  members: readonly SessionSummary[],
-  pinned: ReadonlySet<SessionId>,
-  archived: ReadonlySet<SessionId>,
-  frozen?: ReadonlySet<string>,
-): SessionSummary[] {
+function sectionMembers(members: readonly SessionSummary[]): SessionSummary[] {
   const placeholders: SessionSummary[] = []
-  const leading: SessionSummary[] = []
   const rest: SessionSummary[] = []
   for (const member of members) {
-    // 键① 冻结沉底压过置顶 (session-row-redesign-1202 §一): a frozen row never
-    // rises into the pinned band — 处置 > everything, including an old pin.
-    const sunk = frozen?.has(member.id) ?? false
     if (member.blank) placeholders.push(member)
-    else if (!sunk && !archived.has(member.id) && pinned.has(member.id)) leading.push(member)
     else rest.push(member)
   }
-  return [...placeholders, ...leading, ...rest]
+  return [...placeholders, ...rest]
 }
 
 
@@ -541,8 +545,9 @@ function sessionNode(
  * Derive the workspace browser groups with every session as a top-level row.
  *
  * Every group shows, except that the archived-only filter drops groups
- * without visible members; sessions populate under expanded groups with
- * pinned rows leading in the selected local order. Blank sessions stay
+ * without visible members; sessions populate under expanded groups in the
+ * caller's four-key order (置顶分区退役, sort-tier-diverge-1204). Blank
+ * sessions stay
  * visible (the selected provisional New Session row leads its section);
  * archived sessions keep their slots and appear per the archived filter.
  * Content search lives outside this derivation (see {@link deriveSearchResults}).
@@ -571,7 +576,6 @@ export function deriveGroups(
   statuses: SessionStatuses,
   view: TreeView,
   queued: ReadonlyMap<SessionId, QueueTierId> = new Map(),
-  frozen?: ReadonlySet<string>,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -603,7 +607,7 @@ export function deriveGroups(
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? sectionMembers(members, pinned, archived, frozen)
+        ? sectionMembers(members)
           .map(session => sessionNode(session, list, statuses, pinned, archived, g.label))
         : [],
     })
@@ -640,15 +644,16 @@ export function visibleSessionIds(
 }
 
 /**
- * Derive flat rows from the browser's complete ordered Session ids, with
- * pinned rows fronted ahead of the supplied order.
+ * Derive flat rows from the browser's complete ordered Session ids: the blank
+ * placeholder leads and every other row keeps the supplied order (置顶分区
+ * 退役, sort-tier-diverge-1204).
  * @param list - sessions list snapshot used to select the ids.
  * @param sessionIds - complete account members in the selected order, including hidden archives.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
  * @param workspaces - Workspace membership for each row's home label (collab step3
  *   §6.1 归宿短标); empty in compositions without the Workspace baseline.
- * @returns flat rows in sectioned order with current status indicators.
+ * @returns flat rows in the supplied order with current status indicators.
  */
 export function deriveFlat(
   list: SessionListState,
@@ -666,7 +671,7 @@ export function deriveFlat(
       ? [session]
       : []
   })
-  return sectionMembers(members, pinned, archived)
+  return sectionMembers(members)
     .map(session => sessionNode(session, list, statuses, pinned, archived, homeLabels.get(session.id) ?? ''))
 }
 
