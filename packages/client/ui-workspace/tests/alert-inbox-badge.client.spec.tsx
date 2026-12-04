@@ -437,11 +437,12 @@ describe('AlertInboxBadge 改判 G 行内详情展开', () => {
       ? [...new Set(((JSON.parse(readFileSync(livePath, 'utf8')) as { entries?: { cause?: unknown }[] }).entries ?? [])
         .map(entry => String(entry.cause)))]
       : []
-    // 静态清单 = 写侧全集 (V2FailureForm ∪ stopped ∪ 信源 ∪ 探针 ∪ unknown).
+    // 静态清单 = 写侧全集 (V2FailureForm ∪ stopped ∪ 信源 ∪ 修复工单信封 ∪ 探针 ∪ unknown).
     const allCauses = [...new Set([
       'zero-token', 'spend-no-progress', 'spend-progress',
       'zero-cost-3strike', 'relay-recidive', 'progress-retry-failed',
       'restart-storm', 'restart-no-reason', 'host-death-unknown',
+      'build-repair-repairing', 'build-repair-queued', 'build-repair-unmanaged',
       'probe-red-alarm', 'unknown',
       ...liveCauses,
     ])]

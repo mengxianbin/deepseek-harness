@@ -80,6 +80,23 @@ describe('foldRepairSignals (facts in, three counters + oldest age out)', () => 
       queued: 1,
       unmanaged: 0,
       oldestMin: 60,
+      // 盾逐行 (期3): the SAME read carries one row per identified signal,
+      // ledger order, demoted state applied (触发/携带 readings live here).
+      entries: [
+        {
+          source: 'watchdog:linked-drift',
+          state: 'repairing',
+          alarm: 'linked-drift repo=dsh-web',
+          sessionId: 'session-abc',
+          lastSeen: NOW,
+        },
+        {
+          source: 'watchdog:kick-failed',
+          state: 'queued',
+          alarm: 'kick-failed error=...',
+          lastSeen: NOW - 5 * 60_000,
+        },
+      ],
     })
   })
 
@@ -116,6 +133,7 @@ describe('foldRepairSignals (facts in, three counters + oldest age out)', () => 
       queued: 0,
       unmanaged: 0,
       oldestMin: 0,
+      entries: [],
     })
   })
 
@@ -136,6 +154,21 @@ describe('readRepairSignals (presence/parse — read-time demotion, no mtime)', 
       queued: 1,
       unmanaged: 0,
       oldestMin: 60,
+      entries: [
+        {
+          source: 'watchdog:linked-drift',
+          state: 'repairing',
+          alarm: 'linked-drift repo=dsh-web',
+          sessionId: 'session-abc',
+          lastSeen: NOW,
+        },
+        {
+          source: 'watchdog:kick-failed',
+          state: 'queued',
+          alarm: 'kick-failed error=...',
+          lastSeen: NOW - 5 * 60_000,
+        },
+      ],
     })
   })
 
@@ -153,6 +186,8 @@ describe('readRepairSignals (presence/parse — read-time demotion, no mtime)', 
       queued: 0,
       unmanaged: 2,
       oldestMin: 90,
+      // Both signals lack a `source`: they COUNT but carry no nameless row.
+      entries: [],
     })
   })
 
@@ -170,5 +205,62 @@ describe('readRepairSignals (presence/parse — read-time demotion, no mtime)', 
     const path = join(ledgerDir(), REPAIR_SIGNAL_LEDGER_FILE)
     writeFileSync(path, JSON.stringify({ version: 1, signals: { bad: true } }))
     expect(readRepairSignals(NOW, path)).toBeUndefined()
+  })
+})
+
+describe('盾逐行三要素 (期3): 触发 / 携带 / 出清', () => {
+  it('触发: one ledger signal → one wire row the shield detail can render', () => {
+    const report = foldRepairSignals({
+      signals: [{
+        id: 't',
+        source: 'linked-build:dsh-web:env/abc123',
+        state: 'repairing',
+        sessionId: 'session-repair-1',
+        alarm: 'env is not recognized',
+        firstSeen: minutesAgo(4),
+        lastSeen: minutesAgo(1),
+      }],
+    }, NOW)
+    expect(report?.entries).toHaveLength(1)
+    expect(report?.entries[0]).toEqual({
+      source: 'linked-build:dsh-web:env/abc123',
+      state: 'repairing',
+      alarm: 'env is not recognized',
+      sessionId: 'session-repair-1',
+      lastSeen: NOW - 60_000,
+    })
+  })
+
+  it('携带: source/state/alarm/sessionId/lastSeen ride the row — and the read-time demotion reaches it', () => {
+    const report = foldRepairSignals({
+      signals: [{
+        id: 'q',
+        source: 'linked-build:dsh-web:code/def456',
+        state: 'queued',
+        enqueuedAt: minutesAgo(45),
+        firstSeen: minutesAgo(45),
+        lastSeen: minutesAgo(30),
+        alarm: 'error ts 2304',
+      }],
+    }, NOW)
+    // Same demotion rule as the counters — the row never contradicts the line.
+    expect(report).toMatchObject({ queued: 0, unmanaged: 1 })
+    expect(report?.entries).toEqual([{
+      source: 'linked-build:dsh-web:code/def456',
+      state: 'unmanaged',
+      alarm: 'error ts 2304',
+      lastSeen: NOW - 30 * 60_000,
+    }])
+  })
+
+  it('出清: the ledger published without the signal folds zero rows (the reader-side clear reading)', () => {
+    const withSignal = foldRepairSignals({
+      signals: [{ id: 'x', source: 'linked-build:dsh-web:env/abc123', state: 'repairing', firstSeen: minutesAgo(2), lastSeen: minutesAgo(1) }],
+    }, NOW)
+    expect(withSignal?.entries).toHaveLength(1)
+    // m-note 出清转移② removed the signal from the SAME ledger — the next
+    // read carries no row and all-zero counters (nothing else changed).
+    const cleared = foldRepairSignals({ signals: [] }, NOW)
+    expect(cleared).toEqual({ repairing: 0, queued: 0, unmanaged: 0, oldestMin: 0, entries: [] })
   })
 })

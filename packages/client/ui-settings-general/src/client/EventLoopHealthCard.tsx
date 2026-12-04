@@ -71,7 +71,7 @@ function formatClock(at: number): string {
 }
 
 /** The latency sparkline: p99 polyline over the bounded history, spike dots, two dashed thresholds. */
-function Sparkline({ history }: { history: EventLoopStateView['history'] }) {
+function Sparkline({ history, label }: { history: EventLoopStateView['history']; label: string }) {
   if (history.length < 2) return null
   const points = history.slice(-60)
   // 无数据窗（p99/max null）不进序列：⛔ 不折 0 假读数；x 仍按原 index 算，
@@ -93,7 +93,7 @@ function Sparkline({ history }: { history: EventLoopStateView['history'] }) {
   return (
     <svg
       className={css.spark} viewBox={`0 0 ${String(SPARK_WIDTH)} ${String(SPARK_HEIGHT)}`}
-      role="img" aria-label="event loop delay"
+      role="img" aria-label={label}
     >
       <line className={css.threshold} x1="0" x2={String(SPARK_WIDTH)} y1={y(P99_WARN_MS)} y2={y(P99_WARN_MS)} />
       <line className={css.threshold} x1="0" x2={String(SPARK_WIDTH)} y1={y(MAX_BAD_MS)} y2={y(MAX_BAD_MS)} />
@@ -177,13 +177,13 @@ export function EventLoopHealthCard({ t }: EventLoopHealthCardProps) {
         <>
           {/* Block 1: now-stuck numbers plus the curve with both thresholds. */}
           <div className={css.metrics}>
-            <span className={css.metric}><b>{formatDelay(loop.p50)}</b> p50</span>
-            <span className={css.metric}><b>{formatDelay(loop.p99)}</b> p99</span>
-            <span className={css.metric}><b>{formatDelay(loop.max)}</b> max</span>
+            <span className={css.metric}><b>{formatDelay(loop.p50)}</b> {t('eventLoop.p50')}</span>
+            <span className={css.metric}><b>{formatDelay(loop.p99)}</b> {t('eventLoop.p99')}</span>
+            <span className={css.metric}><b>{formatDelay(loop.max)}</b> {t('eventLoop.max')}</span>
             <span className={css.metric}><b>{String(Math.round(loop.elu * 100))}%</b> {t('eventLoop.elu')}</span>
             <span className={css.metric}><b>{String(loop.overWindows)}</b> {t('eventLoop.overWindows')}</span>
           </div>
-          <Sparkline history={loop.history} />
+          <Sparkline history={loop.history} label={t('eventLoop.spark')} />
 
           {/* Block 2: the light gauge with the written rules (design: 规则写死在旁边). */}
           <div className={css.gauge}>

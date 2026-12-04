@@ -5,8 +5,9 @@
  * 值守清单 (the duty ledger's rows) above 自动路由 (the controller's meter-
  * poll verdict, 2026-11-04 ruling) above 复活机制 (the selflearn revival
  * mechanism's five-fact verdict, 拍板⑭⑮) above 修复信号 (the m-note
- * repair-signal mirror line, 三态账 + 盾挂 segment 4 — read-only counts,
- * never an alarm). Shared verbatim by the header
+ * repair-signal mirror line, 三态账 + 盾挂 segment 4 — read-only counts, and
+ * since 期3 (auto-repair-impl-1202) one rendered row per ledger signal with
+ * 无人管 rows lit 「需人工」, never an alarm). Shared verbatim by the header
  * shield popover and the queue alarm row, so both entrances expand the same
  * segments (step3 §3.3/§5.2 duty extension).
  *
@@ -19,7 +20,8 @@
  * error and streak age, a red revive bundle with its raw fact tokens — the
  * detail is the on-demand investigation surface, so even a transient miss
  * shows here even though it never sets any ambient alarm. The repairSignals
- * mirror reddens its own line when 无人管 > 0 and NOTHING else: it is
+ * mirror reddens its own line when 无人管 > 0 — and since 期3 each 无人管
+ * ROW lights red with its 「需人工」tag — and NOTHING else: it is
  * display-only and feeds no broken verdict anywhere.
  */
 import type { SessionHealthState } from '@deepseek-ai/dsh-client-ui-session/client'
@@ -40,6 +42,13 @@ const INVARIANT_KEYS = {
   unclassified: 'health.invariant.unclassified',
   unreadable: 'health.invariant.unreadable',
 } as const satisfies Record<HealthInvariant, WorkspaceKey>
+
+/** The repair-signal state labels this surface's language table carries (盾逐行三态, 期3). */
+const REPAIR_STATE_KEYS = {
+  repairing: 'health.repairSignals.state.repairing',
+  queued: 'health.repairSignals.state.queued',
+  unmanaged: 'health.repairSignals.state.unmanaged',
+} as const satisfies Record<'repairing' | 'queued' | 'unmanaged', WorkspaceKey>
 
 /**
  * Render the five-section detail over one wire report.
@@ -180,17 +189,49 @@ export function HealthDetail({ report, t }: { report: HealthReport; t: DetailTra
         {repairSignals === undefined
           ? <div className={css.quiet}>{t('health.repairSignals.unwired')}</div>
           : (
-            <div
-              className={repairSignals.unmanaged > 0 ? css.dutyUntrusted : css.dutySummary}
-              data-repair-signals={repairSignals.unmanaged > 0 ? 'unmanaged' : 'ok'}
-            >
-              {t('health.repairSignals.line', {
-                repairing: repairSignals.repairing,
-                queued: repairSignals.queued,
-                unmanaged: repairSignals.unmanaged,
-                oldest: repairSignals.oldestMin,
-              })}
-            </div>
+            <>
+              <div
+                className={repairSignals.unmanaged > 0 ? css.dutyUntrusted : css.dutySummary}
+                data-repair-signals={repairSignals.unmanaged > 0 ? 'unmanaged' : 'ok'}
+              >
+                {t('health.repairSignals.line', {
+                  repairing: repairSignals.repairing,
+                  queued: repairSignals.queued,
+                  unmanaged: repairSignals.unmanaged,
+                  oldest: repairSignals.oldestMin,
+                })}
+              </div>
+              {/* 盾逐行三态 (期3, auto-repair-impl-1201): one row per ledger
+                  signal — state label localized, source/alarm/sessionId raw
+                  (collector language, untranslated by policy like duty
+                  reasons), age from the wire's lastSeen. 无人管 rows reuse
+                  the single red notice class + 「需人工」tag; this section is
+                  still display-only and feeds no broken verdict. */}
+              {repairSignals.entries.map((entry, index) => (
+                <div
+                  key={`${entry.source}-${index}`}
+                  className={entry.state === 'unmanaged' ? css.dutyUntrusted : css.dutySummary}
+                  data-repair-signal={entry.state}
+                >
+                  <span className={css.dutyItemName}>{t(REPAIR_STATE_KEYS[entry.state])}</span>
+                  {entry.state === 'unmanaged' && (
+                    <span className={css.dutyItemTag}>{t('health.repairSignals.needsHuman')}</span>
+                  )}
+                  <span className={css.dutyItemReasons}>{entry.source}</span>
+                  {entry.alarm !== undefined && (
+                    <span className={css.dutyItemReasons}>{entry.alarm}</span>
+                  )}
+                  {entry.sessionId !== undefined && (
+                    <span className={css.dutyItemCadence}>{entry.sessionId}</span>
+                  )}
+                  {entry.lastSeen !== undefined && (
+                    <span className={css.dutyItemCadence}>
+                      {formatAgeSec((Date.now() - entry.lastSeen) / 1000)}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </>
           )}
       </section>
     </>

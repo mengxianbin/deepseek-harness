@@ -76,7 +76,18 @@ const repairSignalsMirror: SessionHealthState = {
     total: 1,
     counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
     issues: [],
-    repairSignals: { repairing: 2, queued: 1, unmanaged: 0, oldestMin: 47 },
+    repairSignals: {
+      repairing: 2,
+      queued: 1,
+      unmanaged: 0,
+      oldestMin: 47,
+      // 盾逐行 (期3): one row per identified signal, counters stay in sync.
+      entries: [
+        { source: 'linked-build:dsh-web:env/abc123', state: 'repairing', sessionId: 'session-repair-1', alarm: 'env is not recognized', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:deepseek-harness:code/def456', state: 'repairing', sessionId: 'session-repair-2', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:dsh-web:oom/789', state: 'queued', lastSeen: 1_700_000_000_000 },
+      ],
+    },
   },
 }
 
@@ -87,7 +98,28 @@ const repairSignalsUnmanaged: SessionHealthState = {
     total: 1,
     counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
     issues: [],
-    repairSignals: { repairing: 0, queued: 0, unmanaged: 3, oldestMin: 95 },
+    repairSignals: {
+      repairing: 0,
+      queued: 0,
+      unmanaged: 3,
+      oldestMin: 95,
+      entries: [
+        { source: 'linked-build:dsh-web:env/abc123', state: 'unmanaged', alarm: 'env is not recognized', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:deepseek-harness:code/def456', state: 'unmanaged', sessionId: 'session-repair-2', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:dsh-web:oom/789', state: 'unmanaged', lastSeen: 1_700_000_000_000 },
+      ],
+    },
+  },
+}
+
+/** Balanced books + a wired ledger that holds no signal (出清后的账). */
+const repairSignalsCleared: SessionHealthState = {
+  report: {
+    ok: true,
+    total: 1,
+    counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
+    issues: [],
+    repairSignals: { repairing: 0, queued: 0, unmanaged: 0, oldestMin: 0, entries: [] },
   },
 }
 
@@ -319,5 +351,54 @@ describe('HealthShield', () => {
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
     expect(detail.querySelector('[data-health-section="repairSignals"]')?.textContent).toContain('修复信号账未接入')
+  })
+
+  // 盾逐行三态 (期3, auto-repair-impl-1201): the mirror carries one rendered
+  // row per ledger signal — state label localized, source raw, and a 无人管
+  // row lights red with its 「需人工」tag (display-only, shield verdict untouched).
+  it('renders one row per ledger signal under the counts line (盾逐行三态)', () => {
+    render(<HealthShield useSessionHealth={selector => selector(repairSignalsMirror)} t={t} />)
+    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
+    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
+    const rows = section.querySelectorAll('[data-repair-signal]')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]?.getAttribute('data-repair-signal')).toBe('repairing')
+    expect(rows[0]?.textContent).toContain('在修')
+    expect(rows[0]?.textContent).toContain('linked-build:dsh-web:env/abc123')
+    expect(rows[0]?.textContent).toContain('session-repair-1')
+    expect(rows[0]?.textContent).toContain('env is not recognized')
+    expect(rows[0]?.className).not.toContain('dutyUntrusted')
+    expect(rows[2]?.getAttribute('data-repair-signal')).toBe('queued')
+    expect(rows[2]?.textContent).toContain('排队')
+    // The counts line keeps its own summary (in sync with the rows).
+    expect(section.querySelector('[data-repair-signals]')?.textContent).toContain('在修 2 · 排队 1 · 无人管 0 · 最老 47min')
+  })
+
+  it('lights every 无人管 row red with its 「需人工」tag — and the shield stays green (逐行高亮用例)', () => {
+    render(<HealthShield useSessionHealth={selector => selector(repairSignalsUnmanaged)} t={t} />)
+    const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
+    expect(shield.getAttribute('data-health-state')).toBe('ok')
+
+    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
+    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
+    const rows = section.querySelectorAll('[data-repair-signal]')
+    expect(rows).toHaveLength(3)
+    for (const row of rows) {
+      expect(row.getAttribute('data-repair-signal')).toBe('unmanaged')
+      expect(row.className).toContain('dutyUntrusted')
+      expect(row.textContent).toContain('无人管')
+      expect(row.textContent).toContain('需人工')
+    }
+    // The counts line reddens too (existing summary behavior, unchanged).
+    expect(section.querySelector('[data-repair-signals]')?.getAttribute('data-repair-signals')).toBe('unmanaged')
+  })
+
+  it('renders no rows after 出清 — only the zeroed counts line remains', () => {
+    render(<HealthShield useSessionHealth={selector => selector(repairSignalsCleared)} t={t} />)
+    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
+    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
+    expect(section.querySelectorAll('[data-repair-signal]')).toHaveLength(0)
+    expect(section.querySelector('[data-repair-signals]')?.textContent).toContain('在修 0 · 排队 0 · 无人管 0 · 最老 0min')
+    expect(section.querySelector('[data-repair-signals]')?.getAttribute('data-repair-signals')).toBe('ok')
   })
 })
