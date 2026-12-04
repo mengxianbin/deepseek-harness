@@ -136,6 +136,23 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
 }
 
 /**
+ * Recover the model's own argument text from pi-ai's `argumentsError`.
+ *
+ * pi-ai formats the failure as `<parse error>\n\nReceived arguments:\n<raw json>`
+ * (see its `parseToolCallArguments`), so the exact bytes the model sent survive
+ * the failed parse. Splitting on the first marker is safe: the parse-error half
+ * never contains it, and the raw half is what follows.
+ * @param argumentsError - pi-ai's diagnostic for one completed tool call.
+ * @returns the raw argument JSON the model sent; the whole diagnostic when the
+ *   marker is absent (still not executable — the harness rejects it in-band).
+ */
+function receivedArguments(argumentsError: string): string {
+  const marker = '\n\nReceived arguments:\n'
+  const at = argumentsError.indexOf(marker)
+  return at === -1 ? argumentsError : argumentsError.slice(at + marker.length)
+}
+
+/**
  * Translate the pi-ai event stream into StreamChunks. pi-ai never throws
  * mid-stream — failures arrive as `error` events, which become error/aborted
  * `finish` chunks (the harness protocol's other error-delivery style).
@@ -146,9 +163,12 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
  * @param requestedModel - request model identity recorded for durable replay.
  * @param prefixDigest - request-context digest recorded for durable replay.
  * @returns the harness chunks, ending with `usage` then `finish`; throws
- *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event, or
- *   `MALFORMED_RESPONSE` when completed tool arguments are invalid. Length-limited
- *   output retains its terminal reason so the assembler can discard incomplete calls.
+ *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event.
+ *   Completed tool calls whose arguments the provider rejected are released as
+ *   ordinary tool-call blocks carrying the model's raw text, so the harness's
+ *   own argument validation reports the failure in-band instead of failing the
+ *   attempt; length-limited output retains its terminal reason and prunes those
+ *   incomplete calls instead.
  */
 export async function* toStreamChunks(
   events: AsyncIterable<AssistantMessageEvent>,
@@ -160,7 +180,10 @@ export async function* toStreamChunks(
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
   const toolIds = new Map<number, { id: string; name: string }>()
-  let argumentsError: string | undefined
+  // Completed-but-invalid calls are held here instead of failing the attempt:
+  // their block close waits for `done`, where the stop reason decides whether
+  // the call may be released to the harness at all (see the `length` guard).
+  const heldCalls: StreamChunk[] = []
 
   for await (const event of events) {
     switch (event.type) {
@@ -206,7 +229,23 @@ export async function* toStreamChunks(
       }
       case 'toolcall_end':
         if (event.toolCall.argumentsError !== undefined) {
-          argumentsError ??= `Tool call "${event.toolCall.name}": ${event.toolCall.argumentsError}`
+          // The provider rejected this completed call's arguments. Hold its
+          // block close rather than failing the attempt: `done` releases it
+          // (with the model's authoritative raw text) or drops it, depending
+          // on the stop reason. Releasing lets the harness's own argument
+          // validation report the failure back to the model in-band — the
+          // turn survives and the model can resend — and that validation runs
+          // before any tool body, so a bad call can never execute.
+          heldCalls.push({
+            type: 'block-end',
+            index: event.contentIndex,
+            block: {
+              type: 'tool-call',
+              id: brandString<ToolCallId>(event.toolCall.id),
+              name: event.toolCall.name,
+              arguments: receivedArguments(event.toolCall.argumentsError),
+            },
+          })
           break
         }
         yield {
@@ -223,10 +262,10 @@ export async function* toStreamChunks(
         }
         break
       case 'done':
+        // `length` keeps its exception: a truncated stream's incomplete call
+        // is pruned instead of released, so it never reaches dispatch.
+        if (event.message.stopReason !== 'length') yield* heldCalls
         yield { type: 'usage', usage: mapUsage(event.message.usage) }
-        if (argumentsError !== undefined && event.message.stopReason !== 'length') {
-          throw new LlmError(argumentsError, 'MALFORMED_RESPONSE')
-        }
         yield {
           type: 'finish',
           reason: mapStopReason(event.message, contextWindow),
