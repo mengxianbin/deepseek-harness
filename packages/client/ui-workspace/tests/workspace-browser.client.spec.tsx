@@ -2671,7 +2671,7 @@ describe('Workspace tree grouping', () => {
       .toEqual(['alpha', 'session-7', 'session-8'])
   })
 
-  it('keeps queued rows at their four-key position — pin still leads its section, the queue no longer bands (2026-12-03 对齐四键)', () => {
+  it('keeps queued rows at their four-key position — pin no longer leads a band (sort-tier-diverge-1204)', () => {
     const items = [
       summary('failed-new', 50), summary('failed-old', 45), summary('ask-new', 44), summary('ask-old', 40),
       summary('pinned-mid', 30), summary('rest-b', 20), summary('rest-a', 10),
@@ -2679,7 +2679,8 @@ describe('Workspace tree grouping', () => {
     mount({
       useSessions: hook(sessionState(items)),
       // failed-new is pinned AND queued: queued no longer lifts (2026-12-03
-      // 对齐四键) — it shows once, at the pin-led head of its section.
+      // 对齐四键) — and pin no longer fronts a band (sort-tier-diverge-1204),
+      // so it shows at its four-key position like every other row.
       useWorkspaces: hook(workspaceState(
         [workspace('alpha', items.map(item => item.id))], [], ['failed-new', 'pinned-mid'].map(sid),
       )),
@@ -2699,12 +2700,12 @@ describe('Workspace tree grouping', () => {
     fireEvent.click(groupHeaderTitle('alpha'))
     const titles = () => screen.getAllByRole('treeitem')
       .map(row => row.querySelector('[class*="title"]')?.textContent)
-    // 四键序按部就班：红 → 黄 → 灰，pin 拉出置顶段（queued 不再进红/黄段抬顶）；
+    // 四键序按部就班：红 → 黄 → 灰，pin 不再拉出置顶段（queued 不抬顶、pin 不越档）；
     // watermark 仍只截普通行之后的尾部。
-    expect(titles()).toEqual(['alpha', 'failed-new', 'pinned-mid', 'failed-old', 'ask-new', 'ask-old'])
+    expect(titles()).toEqual(['alpha', 'failed-new', 'failed-old', 'ask-new', 'ask-old', 'pinned-mid'])
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
     expect(titles()).toEqual([
-      'alpha', 'failed-new', 'pinned-mid', 'failed-old', 'ask-new', 'ask-old', 'rest-b', 'rest-a',
+      'alpha', 'failed-new', 'failed-old', 'ask-new', 'ask-old', 'pinned-mid', 'rest-b', 'rest-a',
     ])
     // A pinned+queued row appears exactly once (no band extraction).
     expect(titles().filter(title => title === 'failed-new')).toHaveLength(1)

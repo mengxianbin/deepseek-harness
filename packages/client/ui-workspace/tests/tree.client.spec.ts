@@ -183,7 +183,7 @@ describe('Session ordering', () => {
     )).toEqual([sid('tie-a'), sid('tie-b'), sid('older')])
   })
 
-  it('orders each partition strictly by Session recency, independent of pin-array order', () => {
+  it('keeps the supplied recency order untouched — the pin array no longer reorders rows (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('stale-pin', 10), summary('fresh-pin', 30), summary('plain', 20))
     const state = {
       ...noRows,
@@ -193,8 +193,10 @@ describe('Session ordering', () => {
       ],
     }
     const order = orderByRecency(sessions.ids, sessions.byId)
-    expect(deriveFlat(sessions, order, state, noAttention).map(row => row.id))
-      .toEqual([sid('fresh-pin'), sid('stale-pin'), sid('plain')])
+    // 置顶分区退役: deriveFlat no longer fronts a pinned band — the caller's
+    // (four-key / recency) order is the only order; pin flags still ride along.
+    expect(deriveFlat(sessions, order, state, noAttention).map(row => [row.id, row.pinned]))
+      .toEqual([[sid('fresh-pin'), true], [sid('plain'), false], [sid('stale-pin'), true]])
   })
 
   it('reconciles retained manual slots and appends newly known members by recency', () => {
@@ -322,7 +324,7 @@ describe('deriveGroups', () => {
       attention,
       view(['proj']),
       queue.queued,
-      new Set([sid('failed-frozen')]),
+      // 键① 沉底的排序已上移 orderByResting（WorkspaceBrowser 接线），deriveGroups 只保序分组（sort-tier-diverge-1204）
     )
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([
       sid('failed-live'), // 未冻红行：四键同段色序居首（红 > 灰）
@@ -621,19 +623,20 @@ describe('deriveGroups', () => {
     ])
   })
 
-  it('leads expanded groups with pinned rows in the supplied order', () => {
+  it('keeps the supplied order with no pinned band — the four-key order is the only order (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('a', 4), summary('b', 3), summary('c', 2), summary('d', 1))
     const groups = deriveGroups(
       sessions, [workspace('first', ['a', 'c', 'b', 'd'])],
       rowState({ pinned: ['c', 'b'] }),
       noAttention, view(['first']),
     )
-    // c precedes b per the supplied order even though b updated more recently:
-    // the pinned block never re-sorts, so manual pinned-to-pinned drags hold.
+    // 置顶分区退役 (sort-tier-diverge-1204): pinned rows keep their caller
+    // (four-key) position instead of jumping into a leading band — the old
+    // band cut across 档位, so an unpinned 人解 row sank under a pinned 托管 row.
     expect(groups[0]!.sessions.map(node => [node.id, node.pinned])).toEqual([
+      [sid('a'), false],
       [sid('c'), true],
       [sid('b'), true],
-      [sid('a'), false],
       [sid('d'), false],
     ])
   })
@@ -755,13 +758,14 @@ describe('deriveFlat', () => {
     expect(visibleSessionIds(list(kept, gone), archived('gone'), 'only')).toEqual([gone.id])
   })
 
-  it('leads the flat list with pinned rows in the supplied order', () => {
+  it('keeps the flat list in the supplied order — pin flags survive, the pinned band does not (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('a', 2), summary('b', 2), summary('c', 2), summary('d', 3))
     const rows = deriveFlat(
-      sessions, [sid('b'), sid('a'), sid('c'), sid('d')], rowState({ pinned: ['c', 'b', 'a'] }), noAttention,
+      sessions, [sid('b'), sid('a'), sid('c'), sid('d')], rowState({ pinned: ['c'] }), noAttention,
     )
+    // The old band would have fronted c (a single pinned row) above b/a.
     expect(rows.map(row => [row.id, row.pinned])).toEqual([
-      [sid('b'), true], [sid('a'), true], [sid('c'), true], [sid('d'), false],
+      [sid('b'), false], [sid('a'), false], [sid('c'), true], [sid('d'), false],
     ])
   })
 })
@@ -1244,8 +1248,9 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     const members = ['resting-new', 'pinned-old', 'failed-old', 'ask-new', 'failed-new', 'ask-old']
     const queue = deriveQueue(sessions, statuses, [])
     // 2026-12-03 队列段对齐四键 (ask `four-key-adoption`): queued rows never
-    // leave the caller's four-key order — the pin still leads its section, and
-    // failed-new shows once, at its supplied position (no red band).
+    // leave the caller's four-key order — and pin no longer leads a band
+    // (sort-tier-diverge-1204); failed-new shows once, at its supplied
+    // position (no red band, no pin band).
     const rows = rowState({ pinned: ['pinned-old', 'failed-new'] })
     const group = deriveGroups(
       sessions, [workspace('project', members)], rows, statuses, view(['project']), queue.queued,
@@ -1255,8 +1260,8 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(group.sessionCount).toBe(6)
     expect([group.queuedRed, group.queuedYellow]).toEqual([2, 2])
     expect(group.sessions.map(node => node.id)).toEqual([
-      sid('pinned-old'), sid('failed-new'),
-      sid('resting-new'), sid('failed-old'), sid('ask-new'), sid('ask-old'),
+      sid('resting-new'), sid('pinned-old'), sid('failed-old'),
+      sid('ask-new'), sid('failed-new'), sid('ask-old'),
     ])
     // A folded group keeps its counts for the badge while showing no rows.
     const folded = deriveGroups(
@@ -1581,7 +1586,7 @@ describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键
       fixture.statuses,
       view(['mnote']),
       queue.queued,
-      frozen,
+      // frozen 形参已随 sort-tier-diverge-1204 移除：键① 沉底由上游 orderByResting 完成，此处只保序分组
     )
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([
       sid('r05'), // 键② 人解档抬顶 (截图行5)
