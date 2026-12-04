@@ -496,9 +496,19 @@ function presentationPosition(
     return { anchor: node.anchorSeq, rank: 0, originalAnchor: node.anchorSeq }
   }
   const openingInputAnchor = presentation.openingInputAnchor
+  // History boundary markers keep their host position unconditionally
+  // (msg-order-render-1204): the compact marker's seq is its meaning — rows
+  // above it are shadowed history, rows below it are visible — so it must
+  // never lift above an earlier-positioned later message (or sink below the
+  // opening input) just because it precedes that input in the same Turn.
+  // Every other row keeps the existing presentation design: injected notices
+  // and process candidates follow the opening input (README: the Turn control
+  // follows all its opening inputs).
   if (openingInputAnchor !== undefined
     && node.anchorSeq < openingInputAnchor
-    && !isAtOrOutside(node, 'turn')) {
+    && !isAtOrOutside(node, 'turn')
+    && node.kind !== 'compaction'
+    && node.kind !== 'manual-compaction') {
     return { anchor: openingInputAnchor, rank: 2, originalAnchor: node.anchorSeq }
   }
   if (presentation.control !== undefined && node.key === presentation.control.key) {
