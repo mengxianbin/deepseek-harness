@@ -1,5 +1,5 @@
 /**
- * 车引文件（vehicle imports，mainline-split-1130）——由 `.tmp/gen-vehicle.ts`
+ * 车引文件（vehicle imports，mainline-split-1130）——由 `scripts/gen-vehicle.ts`
  * 自动生成，请勿手改。
  *
  * 用途：三份分片配置 `tsconfig.split.*.json` 的 include 都带上本文件，经
@@ -15,7 +15,7 @@
  * 且 `packages/client/<pkg>/src/**` 在 host exclude 里，include 它永不生效
  * （TS6307 死循环，实证 2026-12-01）。
  *
- * 再生成：`pnpm exec tsx .tmp/gen-vehicle.ts`（取 paths 具体键、剔 client 面、
+ * 再生成：`pnpm exec tsx scripts/gen-vehicle.ts`（取 paths 具体键、剔 client 面、
  * 剔目标不存在的 stale 键，跳过清单见生成日志）。
  * 纯副作用 import —— 不触发 noUnusedLocals。
  */

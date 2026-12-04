@@ -1,69 +1,100 @@
 /**
  * The manual unfreeze entry (freeze-reclaim-1127 §6.2 解冻永可用 + the
- * freeze-bind read side): one same-origin view of every FSM-frozen Session,
+ * freeze-bind read side): one same-origin view of every frozen Session,
  * so a row can wear the ❄️/🔒 badge §2.1 defines and release it in one click.
  *
- * Two loopback-fenced routes, both read straight off the dsh-web host:
- * GET `/api/task-fsm/state` answers the whole map in one request (rows would
- * otherwise fan out one request per row), POST `/api/task-fsm/wake` releases
- * one record. The wake trigger follows the record's own reason — E1's queue
- * position (排队位) releases through `quota-free` (E4), a前置 block through
- * `prereq-terminal` (E6) — the wake route's existing axis, never a new event.
+ * Data source — §6.7.1 B2 读面 (freeze-exit-fsm-1203 分期3): both maps fold
+ * from the harness session list's own summary projections —
+ * `SessionSummary.projectionValues['frozen']` ({mode, reason}) for键① and
+ * `['freezeControl']` for键② — the same `session/list` channel every other
+ * row fact rides. The read is a structural re-read of the projection keys
+ * (precedent = dsh-web `SessionClassLine.tsx:55-58`), so this package keeps
+ * zero type coupling to the host plugins that register them.
+ * `bindFreezeSummary` (wired once from this plugin's apply) subscribes the
+ * list snapshot store; every list change re-folds both maps and raises the
+ * listeners. Zero timers and zero read-face fetches: change propagation
+ * rides the existing push (host append → projection fold → summary frame →
+ * store rebuild), so the old 30s FSM state-route poll and its dual-state
+ * `sessionControls` fold are retired — the A 案过渡态 head note
+ * that described them went with them (§6.7.1 轮询退役 = 净减一).
  *
- * Fail-open by design: a host without the FSM, a fetch error, a shape drift,
- * or a session-less record all answer "nothing frozen", which is exactly the
- * pre-badge world — the dot keeps painting and the human simply has no
- * button. The badge must never block a row or crash a render.
+ * Fail-open by design: no bound source, a list that never arrives, a summary
+ * without the projection keys, or a shape drift all answer "nothing frozen",
+ * which is exactly the pre-badge world — the dot keeps painting and the human
+ * simply has no button. The badge must never block a row or crash a render.
  *
- * The store is module-level with `useSyncExternalStore`: one fetch + one
- * 30s poll shared by every mounted row, started with the first subscriber
- * and stopped with the last (E1 freezes land without any page event, so a
- * mounted badge re-reads on its own cadence; a wake refreshes immediately).
+ * 缺省单源一条规则 (§6.2, ask `birth-gear-default`, 2026-12-04 归人核): a
+ * missing `freezeControl` (null / key absent / unreadable) falls back BY
+ * SESSION CLASS — human (or unknown) → 'human-thaw', bot → 'auto' — and says
+ * so with ONE console.warn (never one per row). A missing `frozen` reads as
+ * not frozen (未冻).
  *
- * The SAME fetch also folds `freezeControl` into a tier map (键② 档位,
- * session-row-redesign-1202 §一): one request, two snapshots, zero extra
- * polling — the four-key sort reads it through `tiersSnapshot()`. The fold
- * is dual-state per the A 案 知会 (freeze-gear-placement-1203, notified
- * 2026-12-03): `file.sessionControls[sessionId].freezeControl` first (the
- * post-migration single source, which also carries tiers for sessions with
- * no record at all), the record's own `freezeControl` as the pre-migration
- * fallback — both readings stay valid before and after that landing.
+ * Wake keeps its route (`FSM_WAKE_ROUTE`: the write face is not a poll) and
+ * its `{ taskRef, trigger }` body; the fold puts the SESSION ID in `taskRef`
+ * — the wake route's key = session id (the server parses both forms, a
+ * record taskRef stays compatible), so a session with no FSM record can be
+ * woken too (裁定 B, 2026-12-04). The trigger follows the record's own
+ * reason — E1's queue position (排队位) releases through `quota-free` (E4),
+ * a 前置 block through `prereq-terminal` (E6) — the wake route's existing
+ * axis, never a new event.
+ *
+ * The store is module-level with `useSyncExternalStore`: one fold shared by
+ * every mounted row; the snapshot already holds the current value at bind
+ * time, so the first subscriber reads it synchronously. After a wake the
+ * store asks the source for ONE list refresh so the badge clears without a
+ * page event — event-driven (§6.7.1 推送 + 列表刷新), never on a timer.
  */
 import { useSyncExternalStore } from 'react'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SortTier } from '../tree.ts'
 
-/** Same-origin FSM routes; the server fences them to loopback. */
-const FSM_STATE_ROUTE = '/api/task-fsm/state'
+/** The wake route (kept: the write face is not a poll); the server fences it to loopback. */
 const FSM_WAKE_ROUTE = '/api/task-fsm/wake'
 
-/** Request ceiling: the state file is tiny and local; five seconds is a wedged host. */
+/** Request ceiling for the wake POST: local and tiny; five seconds is a wedged host. */
 const FSM_TIMEOUT_MS = 5_000
-
-/** Re-read cadence while at least one badge is mounted. */
-const FSM_POLL_MS = 30_000
 
 /** One frozen (or locked) record as a row badge sees it. */
 export interface FrozenSessionView {
-  /** The FSM record this badge releases — the wake route's key. */
+  /**
+   * The wake route's key: the Session id (裁定 B, 2026-12-04 — the server
+   * parses both forms, a record taskRef stays compatible).
+   */
   readonly taskRef: string
   readonly mode: 'frozen' | 'locked'
-  /** The record's own reason, shown in the badge's hover text. */
+  /** The frozen reason, shown in the badge's hover text. */
   readonly reason: string
 }
 
-/** sessionId → frozen view; session-less records never appear (no row to badge). */
+/** sessionId → frozen view; summaries without a `frozen` projection never appear (no row to badge). */
 export type FrozenMap = ReadonlyMap<string, FrozenSessionView>
 
-/** sessionId → 档位 (FSM `freezeControl`, absent record = `auto`); 键② sort source. */
+/** sessionId → 档位 (summary `freezeControl`, 缺省按会话类分档); 键② sort source. */
 export type TierMap = ReadonlyMap<string, SortTier>
 
 export type WakeResult = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
+/**
+ * The list read face this fold rides (structural, `freeze-block.ts` 同形): the
+ * session list SnapshotStore plus ONE post-wake refresh — never a timer.
+ */
+export interface FreezeSummarySource {
+  /** The session list store whose rows carry the freeze/class projection keys. */
+  readonly list: {
+    getSnapshot(): SessionListState
+    subscribe(listener: () => void): () => void
+  }
+  /** One-shot list re-pull after a wake (§6.7.1 推送 + 列表刷新). */
+  refresh?(): Promise<unknown>
+}
+
 let snapshot: FrozenMap = new Map()
 let tierSnapshot: TierMap = new Map()
 const listeners = new Set<() => void>()
-let pollTimer: ReturnType<typeof setInterval> | undefined
-let inflight: Promise<void> | undefined
+let source: FreezeSummarySource | undefined
+let unsubscribeSource: (() => void) | undefined
+/** 缺省响亮报 (§6.2): one console.warn per reset — never one per row. */
+let missingControlReported = false
 
 function publish(next: FrozenMap, tiers: TierMap): void {
   snapshot = next
@@ -71,83 +102,108 @@ function publish(next: FrozenMap, tiers: TierMap): void {
   for (const listener of listeners) listener()
 }
 
-/** Normalize a raw `freezeControl` into the sort tier (schema default `auto`). */
-function tierOfControl(control: unknown): SortTier {
-  return control === 'human-thaw' || control === 'human-freeze' ? control : 'auto'
+/**
+ * The 缺省单源一条规则 (§6.2 / ask `birth-gear-default`, 2026-12-04 归人核):
+ * a `freezeControl` that is not one of the three stored values — null, key
+ * absent, or a drifted read — falls back BY SESSION CLASS: human (or
+ * unknown) → `human-thaw` (宁保守不误冻, same side as `managed-store.ts`
+ * `defaultManagedMode`), bot → `auto`. The first miss says so once; a store
+ * of rows without the key never floods the console.
+ * @param control - the summary's `freezeControl` projection value.
+ * @param sessionClass - the summary's `sessionClass` projection value (triclass, structural read).
+ * @param sessionId - the row being folded; the one-shot warning's example.
+ * @returns the sort tier (键②).
+ */
+function tierOfControl(control: unknown, sessionClass: unknown, sessionId: string): SortTier {
+  if (control === 'human-thaw' || control === 'human-freeze' || control === 'auto') return control
+  if (!missingControlReported) {
+    missingControlReported = true
+    console.warn(
+      `freezeControl projection missing for session ${sessionId} (null/key absent/unreadable) — `
+      + 'falling back by session class: human·unknown → human-thaw, bot → auto (freeze-reclaim §6.2)',
+    )
+  }
+  return sessionClass === 'bot-boss' || sessionClass === 'bot-worker' ? 'auto' : 'human-thaw'
 }
 
 /**
- * Fold the state route's answer into the badge map AND the tier map.
- * @param payload - the route's JSON; shape drift answers two empty maps.
- * @returns the frozen view by Session (frozen/locked records only) and the
- *   档位 by Session — `sessionControls` first (A 案, covers record-less
- *   sessions), the record field as pre-migration fallback, `?? 'auto'`.
+ * Fold one summary's `frozen` projection into a badge view.
+ * @param sessionId - the row's Session id; the wake route's key (裁定 B).
+ * @param value - the projection value; shape drift answers "not frozen".
+ * @returns the view, or undefined while the Session is not frozen.
  */
-function parseFrozen(payload: unknown): { frozen: FrozenMap; tiers: TierMap } {
-  const file = (payload as {
-    file?: { tasks?: Record<string, unknown> | null; sessionControls?: Record<string, unknown> | null }
-  } | null | undefined)?.file
-  if (file === undefined || file.tasks === undefined || file.tasks === null) {
-    return { frozen: new Map(), tiers: new Map() }
-  }
-  const tasks = file.tasks
-  /** A 案 (freeze-gear-placement-1203): session-level controls; absent pre-migration. */
-  const sessionControls = file.sessionControls ?? undefined
+function frozenViewOf(sessionId: string, value: unknown): FrozenSessionView | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { mode, reason } = value as { mode?: unknown; reason?: unknown }
+  if (mode !== 'frozen' && mode !== 'locked') return undefined
+  return { taskRef: sessionId, mode, reason: typeof reason === 'string' ? reason : '' }
+}
+
+/**
+ * Fold the list snapshot into the badge map AND the tier map — one pass over
+ * `byId` (the channel every row fact rides; read precedent = dsh-web
+ * `SessionClassLine.tsx:55-58`, structural, zero type coupling).
+ * @param state - the session list snapshot.
+ * @returns frozen views (frozen/locked summaries only) and键② tiers for
+ *   every row — an absent control falls back by session class.
+ */
+function foldSummaries(state: SessionListState): { frozen: FrozenMap; tiers: TierMap } {
   const map = new Map<string, FrozenSessionView>()
   const tiers = new Map<string, SortTier>()
-  if (sessionControls !== undefined) {
-    // Session keys first: they carry tiers even for sessions with no record.
-    for (const [sessionId, raw] of Object.entries(sessionControls)) {
-      tiers.set(sessionId, tierOfControl((raw as { freezeControl?: unknown } | null | undefined)?.freezeControl))
-    }
-  }
-  for (const [taskRef, raw] of Object.entries(tasks)) {
-    const record = raw as {
-      session?: { id?: unknown; mode?: unknown; reason?: unknown }
-      freezeControl?: unknown
-    }
-    const session = record.session
-    if (session === undefined) continue
-    if (typeof session.id !== 'string' || session.id === '') continue
-    // 键② dual-state: sessionControls wins (post-migration single source),
-    // the record field fills pre-migration; neither answers = 'auto'.
-    const fromSession = sessionControls === undefined
-      ? undefined
-      : (sessionControls[session.id] as { freezeControl?: unknown } | null | undefined)?.freezeControl
-    tiers.set(session.id, tierOfControl(fromSession ?? record.freezeControl))
-    if (session.mode !== 'frozen' && session.mode !== 'locked') continue
-    map.set(session.id, {
-      taskRef,
-      mode: session.mode,
-      reason: typeof session.reason === 'string' ? session.reason : '',
-    })
+  for (const [sessionId, summary] of Object.entries(state.byId)) {
+    // Structural re-read: these keys are registered by the host freeze/class
+    // projections; this package declares no type coupling to them.
+    const values = summary.projectionValues as Readonly<Record<string, unknown>> | undefined
+    tiers.set(sessionId, tierOfControl(values?.['freezeControl'], values?.['sessionClass'], sessionId))
+    const view = frozenViewOf(sessionId, values?.['frozen'])
+    if (view !== undefined) map.set(sessionId, view)
   }
   return { frozen: map, tiers }
 }
 
+/** True when two badge maps carry the same views (identity-stable snapshots). */
+function sameFrozen(a: FrozenMap, b: FrozenMap): boolean {
+  if (a.size !== b.size) return false
+  for (const [id, view] of b) {
+    const prev = a.get(id)
+    if (prev === undefined || prev.taskRef !== view.taskRef || prev.mode !== view.mode || prev.reason !== view.reason) return false
+  }
+  return true
+}
+
+/** True when two tier maps carry the same tiers (identity-stable snapshots). */
+function sameTiers(a: TierMap, b: TierMap): boolean {
+  if (a.size !== b.size) return false
+  for (const [id, tier] of b) if (a.get(id) !== tier) return false
+  return true
+}
+
+/** Re-fold one list snapshot; publish only when a fact actually moved. */
+function foldAndPublish(state: SessionListState): void {
+  const { frozen, tiers } = foldSummaries(state)
+  if (sameFrozen(snapshot, frozen) && sameTiers(tierSnapshot, tiers)) return
+  publish(frozen, tiers)
+}
+
 /**
- * Re-read the frozen map (coalesced: concurrent callers share one request).
- * Never rejects; a failed read keeps the last map (empty at first load).
+ * Bind the session list snapshot store as this module's single read source
+ * (wired from the plugin's apply; tests bind a fake). The current snapshot
+ * folds synchronously — a subscriber that mounts afterwards reads it at once
+ * (约束②) — and later list changes re-fold through the store's own push.
+ * @param next - the list store plus the one-shot post-wake refresh.
+ * @returns the unbind (plugin disposal; a newer bind supersedes it).
  */
-export function refreshFrozen(): Promise<void> {
-  if (inflight !== undefined) return inflight
-  inflight = (async () => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => { controller.abort() }, FSM_TIMEOUT_MS)
-    try {
-      const response = await fetch(FSM_STATE_ROUTE, { signal: controller.signal })
-      if (response.ok) {
-        const { frozen, tiers } = parseFrozen(await response.json())
-        publish(frozen, tiers)
-      }
-    } catch {
-      /* fail-open: keep the previous map — no badge beats a broken row. */
-    } finally {
-      clearTimeout(timer)
-      inflight = undefined
-    }
-  })()
-  return inflight
+export function bindFreezeSummary(next: FreezeSummarySource): () => void {
+  unsubscribeSource?.()
+  source = next
+  foldAndPublish(next.list.getSnapshot())
+  unsubscribeSource = next.list.subscribe(() => { foldAndPublish(next.list.getSnapshot()) })
+  return () => {
+    if (source !== next) return
+    unsubscribeSource?.()
+    unsubscribeSource = undefined
+    source = undefined
+  }
 }
 
 /**
@@ -155,7 +211,7 @@ export function refreshFrozen(): Promise<void> {
  * prereq-terminal (E6, which reads the checkbox mechanically); every other
  * freeze family — E1's queue position, E7's mem floor, quota — releases
  * through quota-free (E4), the generic wake proven on both families.
- * @param reason - the record's frozen reason.
+ * @param reason - the frozen reason the badge carries.
  * @returns which wake trigger releases this record.
  */
 export function wakeTrigger(reason: string): 'quota-free' | 'prereq-terminal' {
@@ -163,9 +219,9 @@ export function wakeTrigger(reason: string): 'quota-free' | 'prereq-terminal' {
 }
 
 /**
- * Release one frozen record through the wake route, then re-read the map so
- * the badge disappears without a page event.
- * @param view - the badge's record.
+ * Release one frozen Session through the wake route, then ask the source for
+ * ONE list refresh so the badge disappears without a page event.
+ * @param view - the badge's record (its `taskRef` is the Session id).
  * @returns success, or the server's own error message; never rejects.
  */
 export async function wakeFrozen(view: FrozenSessionView): Promise<WakeResult> {
@@ -182,7 +238,13 @@ export async function wakeFrozen(view: FrozenSessionView): Promise<WakeResult> {
       const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
       return { ok: false, message: body?.error ?? String(response.status) }
     }
-    await refreshFrozen()
+    // Event-driven re-pull (§6.7.1 推送 + 列表刷新), never a timer; a failed
+    // pull leaves the badge to the host push — fail-open either way.
+    try {
+      await source?.refresh?.()
+    } catch {
+      /* fail-open: the push still lands the release. */
+    }
     return { ok: true }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
@@ -196,30 +258,21 @@ export function frozenSnapshot(): FrozenMap {
   return snapshot
 }
 
-/** The current 档位 map (键②, same fetch + poll as the frozen map). */
+/** The current 档位 map (键②, the same summary fold as the frozen map). */
 export function tiersSnapshot(): TierMap {
   return tierSnapshot
 }
 
 /**
- * Subscribe to the frozen map; the first subscriber starts the fetch + poll,
- * the last unsubscriber stops them.
+ * Subscribe to the frozen map. The fold itself belongs to the source bind —
+ * no fetch and no poll starts or stops with the listener count (§6.7.1
+ * 轮询退役); the first subscriber simply reads the bound snapshot.
  * @param listener - change callback.
  * @returns the unsubscribe function.
  */
 export function subscribeFrozen(listener: () => void): () => void {
   listeners.add(listener)
-  if (listeners.size === 1) {
-    void refreshFrozen()
-    pollTimer = setInterval(() => { void refreshFrozen() }, FSM_POLL_MS)
-  }
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0 && pollTimer !== undefined) {
-      clearInterval(pollTimer)
-      pollTimer = undefined
-    }
-  }
+  return () => { listeners.delete(listener) }
 }
 
 /**
@@ -233,14 +286,14 @@ export function useFrozenSession(sessionId: string): FrozenSessionView | undefin
 }
 
 /**
- * Test-only: drop the map and stop the poll so cases start from the
- * pre-badge world. Never called by production code.
+ * Test-only: unbind the source, drop both maps and the one-shot warning so
+ * cases start from the pre-badge world. Never called by production code.
  */
 export function resetFrozenStore(): void {
-  if (pollTimer !== undefined) {
-    clearInterval(pollTimer)
-    pollTimer = undefined
-  }
+  unsubscribeSource?.()
+  unsubscribeSource = undefined
+  source = undefined
+  missingControlReported = false
   publish(new Map(), new Map())
 }
 
