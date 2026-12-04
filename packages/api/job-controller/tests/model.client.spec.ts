@@ -327,7 +327,7 @@ describe('ClientJobs roster streams', () => {
 
   it('drops the roster on a terminal stream failure', async () => {
     const { model, jobs, streams } = bench()
-    jobs.watchRows(S1)
+    const stop = jobs.watchRows(S1)
     const { stream } = streams[0]!
     stream.push({ type: 'rows', jobs: [view()] })
     await tick()
@@ -335,6 +335,110 @@ describe('ClientJobs roster streams', () => {
     stream.poison(new Error('frame decode broke'))
     await tick()
     expect(S1 in model.getSnapshot().rows).toBe(false)
+    // Release so the pending reopen is cancelled instead of outliving the test.
+    stop()
+  })
+
+  it('reopens the roster for its watchers after a terminal stream failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const { model, jobs, streams } = bench()
+      const stop = jobs.watchRows(S1)
+      const first = streams[0]!.stream
+      first.push({ type: 'rows', jobs: [view()] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(model.getSnapshot().rows[S1]).toEqual([view()])
+
+      first.poison(new Error('host went away'))
+      await vi.advanceTimersByTimeAsync(0)
+      // The dead generation's stale set leaves the screen at once...
+      expect(S1 in model.getSnapshot().rows).toBe(false)
+      expect(streams).toHaveLength(1)
+
+      // ...and the still-watched roster reopens on the backoff.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(2)
+      streams[1]!.stream.push({ type: 'rows', jobs: [view({ label: 'healed' })] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(model.getSnapshot().rows[S1]?.[0]?.label).toBe('healed')
+
+      stop()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(streams[1]!.stream.disposed).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('backs off consecutive roster failures until a frame lands', async () => {
+    vi.useFakeTimers()
+    try {
+      const { jobs, streams } = bench()
+      const stop = jobs.watchRows(S1)
+      streams[0]!.stream.poison(new Error('one'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(streams).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(2)
+
+      // A second failure before any frame doubles the window.
+      streams[1]!.stream.poison(new Error('two'))
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(3)
+
+      // One frame resets the backoff for the next failure.
+      streams[2]!.stream.push({ type: 'rows', jobs: [view()] })
+      await vi.advanceTimersByTimeAsync(0)
+      streams[2]!.stream.poison(new Error('three'))
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(4)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending reopen when the last watcher releases', async () => {
+    vi.useFakeTimers()
+    try {
+      const { jobs, streams } = bench()
+      const stop = jobs.watchRows(S1)
+      streams[0]!.stream.poison(new Error('gone'))
+      await vi.advanceTimersByTimeAsync(0)
+      // A watcher arriving during the backoff shares the dying entry instead
+      // of minting a second stream.
+      const second = jobs.watchRows(S1)
+      expect(streams).toHaveLength(1)
+      stop()
+      second()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(streams).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reopens when a watched generation ends without a failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const { jobs, streams } = bench()
+      const stop = jobs.watchRows(S1)
+      // A watched roster has no natural end: closing the carrier behind the
+      // entry's back still counts as a death the supervisor reopens.
+      await streams[0]!.stream.dispose()
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(streams).toHaveLength(2)
+      stop()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(streams[1]!.stream.disposed).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('stays silent when the carrier teardown itself throws after the last release', async () => {
