@@ -232,10 +232,12 @@ const MIMO_ROUTE_ID = 'mimo'
  * @param balance - one mimo balance fact.
  * @returns the figure string.
  */
-export function formatBalanceFigure(balance: BalanceView): string {
+export function formatBalanceFigure(balance: BalanceView, cnyUnit: string): string {
   const total = balance.totalBalance
   if (total === undefined || total === '') return '—'
-  return balance.currency === 'CNY' ? `${total}R` : total
+  // The suffix is caller-owned copy (locale key), not an embedded literal —
+  // verify-client-ui-i18n owns every product string (2026-12-04 修复).
+  return balance.currency === 'CNY' ? `${total}${cnyUnit}` : total
 }
 
 /** One quota window as the host normalizes it. */
@@ -827,7 +829,7 @@ export function UsageGlance({ t }: UsageGlanceProps): ReactNode {
   const mimoStale = state?.mimoBalanceStale === true && mimoBalance !== undefined
   const mimoFigure = mimoBalance === undefined
     ? '—'
-    : `${formatBalanceFigure(mimoBalance)}${mimoStale ? '*' : ''}`
+    : `${formatBalanceFigure(mimoBalance, t('glance.mimoBalance.rmb'))}${mimoStale ? '*' : ''}`
   // The re-login CTA moved to the footer ⋯ menu (2026-10-30 用户指示, see the
   // module header); the stats column is readings-only again.
   // Exception-only source indication, v3 (2026-11-04 用户裁定 双点完全下岗):

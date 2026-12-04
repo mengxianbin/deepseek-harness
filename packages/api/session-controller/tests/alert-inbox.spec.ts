@@ -27,6 +27,7 @@ import {
   type AlertInboxDocument,
   type ReviveV2StateDocument,
 } from '../src/alert-inbox.ts'
+import type { RepairSignalReport, RepairSignalWireEntry } from '../src/types.ts'
 
 const stateOf = (sessions: Record<string, unknown>): ReviveV2StateDocument => ({ at: 1, sessions })
 
@@ -450,5 +451,165 @@ describe('信源接入 (改判 D, restart-alert-source) + 人工两动作 (改�
       expect(slid?.unread).toBe(0)
       expect((slid?.entries ?? []).map(entry => entry.cause)).not.toContain('host-death-unknown')
     }
+  })
+})
+
+// --- 修复工单信封 (期3, auto-repair-impl-1201): the repair-signal ledger
+// rides the fold as its fifth input — 触发 (signal → open entry), 携带
+// (count/last-hit refresh, change-only), 出清 (a PRESENT ledger without the
+// signal → auto-file, 客观恢复自动消 — the scoped 改判 C/D exception).
+describe('修复工单信封 (期3): ledger-backed entries + 客观恢复自动消', () => {
+  const NOW = 1_700_000_000_000
+
+  /** A repair report over the given rows (counters derived, like the real fold). */
+  const repairReport = (rows: readonly RepairSignalWireEntry[]): RepairSignalReport => ({
+    repairing: rows.filter(row => row.state === 'repairing').length,
+    queued: rows.filter(row => row.state === 'queued').length,
+    unmanaged: rows.filter(row => row.state === 'unmanaged').length,
+    oldestMin: 0,
+    entries: rows,
+  })
+
+  const repairingRow: RepairSignalWireEntry = {
+    source: 'linked-build:dsh-web:env/abc123',
+    state: 'repairing',
+    alarm: 'env is not recognized',
+    sessionId: 'session-repair-1',
+    lastSeen: NOW - 60_000,
+  }
+
+  it('触发: a live signal opens ONE delivered unread category entry (attempts = 类内计数)', () => {
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([
+      repairingRow,
+      { ...repairingRow, source: 'linked-build:deepseek-harness:code/def456' },
+    ]))
+    expect(result).toBeDefined()
+    expect(result?.changed).toBe(true)
+    expect(result?.doc.entries).toHaveLength(1)
+    const entry = result?.doc.entries[0]
+    expect(entry?.cause).toBe('build-repair-repairing')
+    expect(entry?.unread).toBe(true)
+    expect(entry?.archived).toBe(false)
+    expect(entry?.deliveredAt).toBe(NOW)
+    expect(entry?.attempts).toBe(2)
+    // Empty on purpose: a condition row, never a session family (no cross-talk
+    // with deliverFamily's session lookup).
+    expect(entry?.sessionIds).toEqual([])
+    expect(entry?.lastAt).toBe(NOW - 60_000)
+  })
+
+  it('携带: re-observation refreshes lastAt/attempts in place; an identical tick writes nothing (change-only)', () => {
+    const first = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    const again = foldAlertInbox(undefined, first, NOW + 15_000, undefined, repairReport([repairingRow]))
+    expect(again?.changed).toBe(false)
+    const newer = foldAlertInbox(undefined, first, NOW + 30_000, undefined, repairReport([
+      { ...repairingRow, lastSeen: NOW - 30_000 },
+    ]))
+    expect(newer?.changed).toBe(true)
+    expect(newer?.doc.entries[0]?.lastAt).toBe(NOW - 30_000)
+    expect(newer?.doc.entries[0]?.attempts).toBe(1)
+  })
+
+  it('出清: a PRESENT ledger without the signal auto-files the entry (客观恢复自动消, heal=auto)', () => {
+    const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    expect(open?.entries[0]?.archived).toBe(false)
+    const cleared = foldAlertInbox(undefined, open, NOW + 60_000, undefined, repairReport([]))
+    expect(cleared?.changed).toBe(true)
+    const filed = cleared?.doc.entries[0]
+    expect(filed?.archived).toBe(true)
+    expect(filed?.unread).toBe(false) // leaves the badge count
+    expect(filed?.heal).toBe('auto')
+    expect(filed?.endedAt).toBe(NOW + 60_000)
+    expect(filed?.cause).toBe('build-repair-repairing')
+    // Idempotent: the next tick over the same still-empty ledger writes nothing.
+    const stable = foldAlertInbox(undefined, cleared?.doc, NOW + 75_000, undefined, repairReport([]))
+    expect(stable?.changed).toBe(false)
+  })
+
+  it('面消失 ≠ 面变坏: an absent ledger (fifth input undefined) never clears an open entry', () => {
+    const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    const missing = foldAlertInbox(undefined, open, NOW + 60_000)
+    expect(missing?.changed).toBe(false)
+    expect(missing?.doc.entries[0]?.archived).toBe(false)
+    expect(missing?.doc.entries[0]?.unread).toBe(true)
+  })
+
+  it('复发再红: a machine-filed entry re-arms when the signal returns (the exception\'s other direction)', () => {
+    const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    const cleared = foldAlertInbox(undefined, open, NOW + 60_000, undefined, repairReport([]))?.doc
+    expect(cleared?.entries[0]?.heal).toBe('auto')
+    const back = foldAlertInbox(undefined, cleared, NOW + 120_000, undefined, repairReport([repairingRow]))
+    const entry = back?.doc.entries[0]
+    expect(entry?.archived).toBe(false)
+    expect(entry?.unread).toBe(true)
+    expect(entry?.heal).toBeNull()
+    expect(entry?.endedAt).toBeNull()
+    expect(entry?.resolution).toBeNull()
+  })
+
+  it('人工已读不复活: a human-filed entry (heal=manual) stays filed even while the signal lives (改判 D)', () => {
+    const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    expect(open).toBeDefined()
+    // The exact shape acknowledgeAlert leaves behind (human read → filed manual).
+    const read: AlertInboxDocument = {
+      at: open?.at ?? 0,
+      seen: open?.seen ?? {},
+      entries: (open?.entries ?? []).map(entry => ({
+        ...entry,
+        unread: false,
+        archived: true,
+        endedAt: NOW + 1_000,
+        heal: 'manual',
+      })),
+    }
+    const withSignal = foldAlertInbox(undefined, read, NOW + 60_000, undefined, repairReport([
+      { ...repairingRow, lastSeen: NOW },
+    ]))
+    const entry = withSignal?.doc.entries[0]
+    expect(entry?.archived).toBe(true)
+    expect(entry?.unread).toBe(false)
+    expect(entry?.heal).toBe('manual') // re-occurrence never flips a human's read
+    expect(entry?.attempts).toBe(1) // …but the body still refreshes
+  })
+
+  it('态随账走: the cause follows the READ-time state — a demoted row files under unmanaged', () => {
+    const queued = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([
+      { source: 'linked-build:dsh-web:code/def456', state: 'queued', lastSeen: NOW - 60_000 },
+    ]))
+    expect(queued?.doc.entries[0]?.cause).toBe('build-repair-queued')
+    // Next read demotes it (30-min timeout): queued files out, unmanaged files in.
+    const demoted = foldAlertInbox(undefined, queued?.doc, NOW + 60_000, undefined, repairReport([
+      { source: 'linked-build:dsh-web:code/def456', state: 'unmanaged', lastSeen: NOW },
+    ]))
+    const marks = demoted?.doc.entries.map(entry => `${entry.cause}:${entry.archived}:${entry.unread}`) ?? []
+    expect(marks).toContain('build-repair-queued:true:false')
+    expect(marks).toContain('build-repair-unmanaged:false:true')
+  })
+
+  it('同步腿: the sweep reads the SAME ledger and delivers the envelope (single writer: this fold only)', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-'))
+    vi.stubEnv('DSH_HOME', home)
+    writeFileSync(join(home, 'repair-signal-ledger.json'), JSON.stringify({
+      version: 1,
+      signals: [{
+        id: 's1',
+        source: 'linked-build:dsh-web:env/abc123',
+        state: 'repairing',
+        firstSeen: new Date(NOW - 60_000).toISOString(),
+        lastSeen: new Date(NOW).toISOString(),
+        alarm: 'env is not recognized',
+      }],
+    }), 'utf8')
+    const report = syncAlertInbox(NOW)
+    expect(report?.unread).toBe(1)
+    expect(readInbox().entries[0]?.cause).toBe('build-repair-repairing')
+    expect(readInbox().entries[0]?.unread).toBe(true)
+    // 出清: m-note removed the signal from the SAME ledger — the next tick
+    // auto-files the envelope entry (the box's only writer is this fold).
+    writeFileSync(join(home, 'repair-signal-ledger.json'), JSON.stringify({ version: 1, signals: [] }), 'utf8')
+    const after = syncAlertInbox(NOW + 60_000)
+    expect(after?.unread).toBe(0)
+    expect(readInbox().entries[0]?.archived).toBe(true)
+    expect(readInbox().entries[0]?.heal).toBe('auto')
   })
 })

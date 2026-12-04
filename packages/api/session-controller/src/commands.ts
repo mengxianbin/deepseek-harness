@@ -57,6 +57,7 @@ import type {
   SessionUpdateQueueValue,
   SessionRequestId,
 } from './types.ts'
+import { unsettledQuestion } from './user-question-gate.ts'
 
 /** One fork-audit ledger row: everything needed to answer "when, from which
  * parent, through which entry, from which client" without re-reading logs.
@@ -534,7 +535,16 @@ export class SessionCommandController {
         }
         throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) })
       }
-      return { accepted: true }
+      // session-send-park-visibility-1201: the fresh-admission receipt runs
+      // the gate's own sync projection read before the driver's preStep can
+      // park — an unsettled ask card means this message waits in the durable
+      // inbox, so the sender sees `parked` instead of a bare `accepted`.
+      // Per-admission, never stored; absent field = the historical receipt
+      // byte for byte. The settling reply never reaches this path (`answer()`
+      // steers directly), so a reply receipt can never be mislabelled.
+      return unsettledQuestion(this.ctx, agent)
+        ? { accepted: true, parked: 'user-question' }
+        : { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
   }

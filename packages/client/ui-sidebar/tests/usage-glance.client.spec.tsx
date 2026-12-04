@@ -362,7 +362,7 @@ describe('formatBalanceFigure', () => {
     [{ currency: 'CNY' }, '—'],
     [{}, '—'],
   ] as const)('formats %o as %s', (balance, expected) => {
-    expect(formatBalanceFigure(balance)).toBe(expected)
+    expect(formatBalanceFigure(balance, 'R')).toBe(expected)
   })
 })
 

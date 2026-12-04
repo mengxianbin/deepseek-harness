@@ -28,6 +28,20 @@
  *   (`restart-alert-source.json`, writer = `scripts/dsh/restart-alert-source.py`)
  *   is folded here as category entries — sources deliver, only this module
  *   reads-modifies-writes the box.
+ * - **修复工单信封 (期3, auto-repair-impl-1201)**: the m-note repair-signal
+ *   ledger rides the SAME 15s tick as a fifth input (read through
+ *   repair-signals.ts `readRepairSignals` — the ledger keeps its single
+ *   reader; this module never parses it): one OPEN category entry per
+ *   state-class (`build-repair-repairing` / `-queued` / `-unmanaged`,
+ *   `attempts` = class count, `sessionIds` = [] so the delivery family
+ *   machinery never cross-talks with repair rows). The fold then carries the
+ *   ONE scoped exception to 改判 C/D: while the ledger holds no signal for a
+ *   cause, that open repair entry auto-files itself (`heal='auto'`,
+ *   「客观恢复自动消」, keyed to 出清转移② — a PRESENT ledger that no longer
+ *   holds the signal, never an absent one: 面消失 ≠ 面变坏). A machine-cleared
+ *   entry may re-arm when the fault recurs; an entry a human read
+ *   (`heal='manual'`) never re-arms, and no other cause class gains any
+ *   auto channel.
  *
  * File-name twins (keep in sync): `session-revive-v2-state.json` with the
  * sibling task's writer (设计档 §七 接口契约) and `alert-inbox.json` with m-note
@@ -36,7 +50,8 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import type { AlertInboxReport } from './types.ts'
+import { readRepairSignals } from './repair-signals.ts'
+import type { AlertInboxReport, RepairSignalReport } from './types.ts'
 
 /** The inbox document filename under the DSH home (twin: m-note duty-inventory.py). */
 export const ALERT_INBOX_FILE = 'alert-inbox.json'
@@ -57,6 +72,21 @@ export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
 
 /** The probe-alarm event cause (§五: 探针持续红 → 清单「可能探针自己坏了」). */
 export const PROBE_RED_CAUSE = 'probe-red-alarm'
+
+/**
+ * The repair-envelope causes (信封词表 build/repair 类, 期3): one open entry
+ * per ledger STATE-CLASS — the cause string carries the read-time state, so
+ * the shield row and the envelope entry for one signal always name the same
+ * state (a demoted queued signal files under `-unmanaged` on both surfaces).
+ */
+export const REPAIR_CAUSES = {
+  repairing: 'build-repair-repairing',
+  queued: 'build-repair-queued',
+  unmanaged: 'build-repair-unmanaged',
+} as const
+
+/** The repair cause set — the only causes this fold may ever auto-file. */
+const REPAIR_CAUSE_SET: ReadonlySet<string> = new Set(Object.values(REPAIR_CAUSES))
 
 /** 结论回填 (§七 行动面回路): the investigation's conclusion pointer, written by the action face. */
 export interface AlertInboxResolution {
@@ -483,6 +513,124 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
   return out
 }
 
+/** One repair state-class fact derived from the shield fold's per-signal rows. */
+interface RepairCauseFact {
+  readonly cause: string
+  /** Signals in this read-time state (类内计数 = 本窗读数). */
+  readonly count: number
+  /** Newest `lastSeen` across the class (0 when no row carries a parseable one). */
+  readonly lastAt: number
+}
+
+/**
+ * Group the shield fold's rows into state-class facts (期3): the cause key is
+ * the READ-time state — the demotion already happened in the repair fold, so
+ * the envelope and the shield row for one signal always name the same state.
+ * A row without a parseable `lastSeen` contributes its count with `lastAt` 0
+ * (the writer stamps it; 0 only ever means unparseable).
+ */
+function readRepairCauses(report: RepairSignalReport): RepairCauseFact[] {
+  const byCause = new Map<string, RepairCauseFact>()
+  for (const row of report.entries) {
+    const cause = REPAIR_CAUSES[row.state]
+    const lastAt = row.lastSeen ?? 0
+    const existing = byCause.get(cause)
+    byCause.set(cause, existing === undefined
+      ? { cause, count: 1, lastAt }
+      : { cause, count: existing.count + 1, lastAt: Math.max(existing.lastAt, lastAt) })
+  }
+  return [...byCause.values()].sort((left, right) => left.cause.localeCompare(right.cause))
+}
+
+/** Refresh an existing entry's body in place (stable bytes while nothing flips). */
+function refreshRepairBody(entry: AlertInboxEntry, fact: RepairCauseFact, now: number): AlertInboxEntry {
+  return {
+    ...entry,
+    startedAt: Math.min(entry.startedAt, fact.lastAt > 0 ? fact.lastAt : now),
+    lastAt: Math.max(entry.lastAt, fact.lastAt),
+    // 类内计数 = 本窗读数, refresh not accumulate (same rule as source facts).
+    attempts: fact.count,
+  }
+}
+
+/** Create the state-class's first entry — born delivered + unread (like source facts). */
+function makeRepairEntry(entries: readonly AlertInboxEntry[], fact: RepairCauseFact, now: number): AlertInboxEntry {
+  const at = fact.lastAt > 0 ? fact.lastAt : now
+  return {
+    id: uniqueId(entries, at, fact.cause),
+    cause: fact.cause,
+    startedAt: at,
+    lastAt: at,
+    endedAt: null,
+    deliveredAt: now,
+    // Empty on purpose: a repair envelope entry is a condition row, not a
+    // session family — the delivery machinery must never cross into it.
+    sessionIds: [],
+    attempts: fact.count,
+    tokens: 0,
+    heal: null,
+    investigationSessionId: null,
+    unread: true,
+    archived: false,
+    escalated: false,
+    resolution: null,
+  }
+}
+
+/** One live class opens or refreshes its single entry (one entry per cause, ever). */
+function upsertRepairCause(
+  entries: readonly AlertInboxEntry[],
+  fact: RepairCauseFact,
+  now: number,
+): readonly AlertInboxEntry[] {
+  const sameCause = entries.filter(entry => entry.cause === fact.cause)
+  const open = sameCause.filter(entry => !entry.archived)
+    .sort((left, right) => right.lastAt - left.lastAt)[0]
+  if (open !== undefined) {
+    return entries.map(entry => (entry === open ? refreshRepairBody(entry, fact, now) : entry))
+  }
+  const closed = [...sameCause].sort((left, right) => right.lastAt - left.lastAt)[0]
+  if (closed !== undefined) {
+    // The scoped exception's other direction (改判 C/D 例外, 期3): an entry the
+    // MACHINE filed (`heal='auto'`) re-arms when the fault recurs; an entry a
+    // HUMAN read (`heal='manual'`) stays filed — re-occurrence only refreshes
+    // its body, never its red (改判 D intact).
+    if (closed.heal === 'auto') {
+      return entries.map(entry => (entry === closed
+        ? { ...refreshRepairBody(entry, fact, now), unread: true, archived: false, endedAt: null, heal: null }
+        : entry))
+    }
+    return entries.map(entry => (entry === closed ? refreshRepairBody(entry, fact, now) : entry))
+  }
+  return [...entries, makeRepairEntry(entries, fact, now)]
+}
+
+/**
+ * Fold the repair-signal report into envelope entries (期3): every live
+ * state-class carries ONE open category entry (触发), its count and last-hit
+ * refresh in place (携带), and a state-class the ledger PRESENTLY no longer
+ * holds auto-files its open entry (出清 / 客观恢复自动消 — the scoped 改判 C/D
+ * exception in the module head, keyed to 出清转移②). Input `undefined` (ledger
+ * not wired) skips entirely: absence is 面消失, never a clear.
+ */
+function deliverRepairSignals(
+  entries: readonly AlertInboxEntry[],
+  report: RepairSignalReport | undefined,
+  now: number,
+): readonly AlertInboxEntry[] {
+  if (report === undefined) return entries
+  const facts = readRepairCauses(report)
+  const live = new Set(facts.map(fact => fact.cause))
+  // ① 出清: file the open entries whose signal is gone — once (archived
+  //    entries are skipped, so the next tick is byte-stable).
+  let next: readonly AlertInboxEntry[] = entries.map(entry => (entry.archived || !REPAIR_CAUSE_SET.has(entry.cause) || live.has(entry.cause)
+    ? entry
+    : { ...entry, unread: false, archived: true, endedAt: now, heal: 'auto' as const }))
+  // ② 触发/携带: each live class opens or refreshes its entry.
+  for (const fact of facts) next = upsertRepairCause(next, fact, now)
+  return next
+}
+
 /**
  * Pure fold of one state export against the current document.
  * @param state - the parsed `session-revive-v2-state.json`, or `undefined` when
@@ -491,6 +639,10 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
  * @param now - fold clock (injectable for tests).
  * @param source - the parsed `restart-alert-source.json` (pull 型信源, 改判 D),
  *   or `undefined` when absent — quiet, never broken.
+ * @param repairSignals - the shield fold's repair-signal report (期3 第五输入,
+ *   read from `<dsh-home>/repair-signal-ledger.json` by repair-signals.ts), or
+ *   `undefined` when the ledger is not wired — then the envelope skips the
+ *   repair plane entirely (absence = 面消失, never a clear).
  * @returns the next document, or `undefined` when no input exists (the
  *   plane is not attached — quiet, never broken).
  */
@@ -499,8 +651,9 @@ export function foldAlertInbox(
   base: AlertInboxDocument | undefined,
   now: number,
   source?: RestartAlertSourceDocument,
+  repairSignals?: RepairSignalReport,
 ): AlertInboxFoldResult | undefined {
-  if (state === undefined && base === undefined && source === undefined) return undefined
+  if (state === undefined && base === undefined && source === undefined && repairSignals === undefined) return undefined
   let entries: readonly AlertInboxEntry[] = base?.entries ?? []
   let seen: Record<string, SeenFact> = { ...(base?.seen ?? {}) }
 
@@ -562,6 +715,11 @@ export function foldAlertInbox(
       entries = deliverSourceFact(entries, cause, fact.lastAt, fact.count, now)
     }
   }
+
+  // --- 修复工单信封 (期3): ledger-backed state-class entries with the scoped
+  // 客观恢复自动消 (module head). A PRESENT ledger without the signal clears;
+  // an absent one never does.
+  entries = deliverRepairSignals(entries, repairSignals, now)
 
   // 超时升级 **retired (改判 C)**: no entry ever flips on its own; the red
   // clears through 已读 only and re-arms through 恢复.
@@ -677,8 +835,12 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
   } catch {
     source = undefined
   }
+  // 修复工单信面 (期3): the SAME tick's repair-signal fold — the ledger keeps
+  // its single reader (repair-signals.ts) and its quiet detach; an unwired
+  // ledger skips the repair plane (面消失 ≠ 面变坏, never an auto-clear).
+  const repairSignals = readRepairSignals(now)
 
-  const result = foldAlertInbox(state, base, now, source)
+  const result = foldAlertInbox(state, base, now, source, repairSignals)
   if (result === undefined) return undefined
   if (result.changed) {
     try {

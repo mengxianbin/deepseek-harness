@@ -106,7 +106,7 @@ it('renders both probe halves: metrics, gauge, attribution, timeline, queue cont
   expect(screen.getByText('超阈窗')).toBeTruthy()
 
   // The sparkline carries the bounded history with both thresholds.
-  expect(screen.getByRole('img', { name: 'event loop delay' })).toBeTruthy()
+  expect(screen.getByRole('img', { name: zh['eventLoop.spark'] })).toBeTruthy()
 
   // Block 2: yellow gauge with the streak and the written rules.
   expect(screen.getByText('注意')).toBeTruthy()
@@ -145,7 +145,7 @@ it('shows the quiet unavailable line when both probes refuse (fence answers 403)
   expect(unavailable).toHaveLength(2)
   // No metrics face at all.
   expect(screen.queryByText('超阈窗')).toBeNull()
-  expect(screen.queryByRole('img', { name: 'event loop delay' })).toBeNull()
+  expect(screen.queryByRole('img', { name: zh['eventLoop.spark'] })).toBeNull()
 })
 
 it('keeps the loop half rendered when only the scheduler probe is absent', async () => {
@@ -201,5 +201,5 @@ it('renders the gray no-data face when the loop half reports dataMs null', async
   // Timeline unavailable 分支出词。
   expect(screen.getByText('读不到数据')).toBeTruthy()
   // 全灰历史：sparkline 无线可画 → 不渲染（⛔ 不画 0 假线）。
-  expect(screen.queryByRole('img', { name: 'event loop delay' })).toBeNull()
+  expect(screen.queryByRole('img', { name: zh['eventLoop.spark'] })).toBeNull()
 })

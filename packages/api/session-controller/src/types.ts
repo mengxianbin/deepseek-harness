@@ -443,6 +443,16 @@ export interface SessionPromptRequest {
 /** Receipt after one prompt enters the target Agent inbox. */
 export interface SessionPromptValue {
   readonly accepted: true
+  /**
+   * Admission pre-check (session-send-park-visibility-1201): set when the
+   * target Session still projects an unsettled ask card, so the A+ gate will
+   * park this message in the durable inbox instead of claiming it — the
+   * sender sees "queued but held" instead of a bare `accepted`. Absent (the
+   * historical shape) when no card is provable: byte-identical to the
+   * pre-field receipt, so old clients read no change. A per-admission read,
+   * never stored: nothing here can stay lit past the card settling.
+   */
+  readonly parked?: 'user-question'
 }
 
 /** Durable image read request. */
@@ -902,6 +912,26 @@ export interface SessionHealthReport {
 }
 
 /**
+ * One repair-signal row as the shield detail renders it (盾逐行三态,
+ * auto-repair-impl-1202 期3): the SAME read that folds the counters carries
+ * the per-signal facts — zero new ledger, zero new timer. `state` is the
+ * read-time view (a `queued` signal past the 30-minute timeout arrives here
+ * demoted to `unmanaged`, exactly as the counter counts it).
+ */
+export interface RepairSignalWireEntry {
+  /** The writer's source fingerprint (`linked-build:<repo>:<failClass>/<head>`), raw. */
+  readonly source: string
+  /** The read-time state: `repairing` / fresh `queued` / `unmanaged` (incl. demoted). */
+  readonly state: 'repairing' | 'queued' | 'unmanaged'
+  /** The collector's alarm text (collector language, untranslated by policy). */
+  readonly alarm?: string
+  /** The repair session currently working the signal, when one is attached. */
+  readonly sessionId?: string
+  /** Epoch ms of the writer's last observation (`lastSeen`), when parseable. */
+  readonly lastSeen?: number
+}
+
+/**
  * The repair-signal counters the sweep published (三态账 + 盾挂, segment 4).
  * Computed at READ time from the m-note ledger — no writer-side timer: the
  * queued→unmanaged demotion is the fold's own age judgment on the existing
@@ -920,6 +950,12 @@ export interface RepairSignalReport {
   readonly unmanaged: number
   /** Whole minutes since the oldest `firstSeen` across all signals; 0 with no signals. */
   readonly oldestMin: number
+  /**
+   * Per-signal rows for the shield detail (盾逐行三态, 期3) — ledger order,
+   * one entry per signal the fold could identify (a signal without a string
+   * `source` still counts above but carries no row: a row needs its identity).
+   */
+  readonly entries: readonly RepairSignalWireEntry[]
 }
 
 /** One 值守总账 item exactly as the collector wrote it (清单档 §6.3 三态语义). */
