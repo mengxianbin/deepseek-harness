@@ -1027,12 +1027,12 @@ export function WorkspaceBrowser({
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
   const groupBy = useStore(s => s.groupBy)
   // 键① 冻结态 (session-row-redesign-1202 §一): the four-key sort sinks
-  // FSM-frozen rows, read from the same badge map the rows' ❄/🔒 wears —
-  // one shared store, one fetch + poll for the whole browser.
+  // frozen rows, read from the same badge map the rows' ❄/🔒 wears —
+  // one shared store, one summary fold for the whole browser.
   const frozen = useSyncExternalStore(subscribeFrozen, frozenSnapshot, frozenSnapshot)
   const frozenIds = useMemo(() => new Set(frozen.keys()), [frozen])
-  // 键② 档位 (session-row-redesign-1202 §一): the freezeControl snapshot from
-  // the SAME state fetch as the badge — one poll serves both, no new traffic.
+  // 键② 档位 (session-row-redesign-1202 §一): the freezeControl fold from
+  // the SAME summary projection as the badge — one fold serves both, no new traffic.
   const tiers = useSyncExternalStore(subscribeFrozen, tiersSnapshot, tiersSnapshot)
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.

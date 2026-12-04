@@ -1244,15 +1244,12 @@ export function sortColorOf(
  *
  * Rows without a summary are omitted until it arrives.
  *
- * 施工缺口 (reported, not guessed): 键② 档位 reads the FSM `freezeControl`
- * field (`auto | human-freeze | human-thaw`), which this package's client
- * never parses — `/api/task-fsm/state` carries it on the wire, but
- * `session-actions/fsm-freeze.ts` folds only `session.{id,mode,reason}` and
- * drops every record that is not currently frozen. The row facts handed here
- * therefore carry no tier, and every row ranks at the FSM schema default
- * `auto` (absent control = 自动托管) until the freeze-tier channel lands.
- * 键① by contrast is wired: it reads the caller's frozen-id set (the same
- * badge map the ❄/🔒 row badge paints).
+ * 数据源 (freeze-exit-fsm-1203 分期3, §6.7.1 B2): 键② 档位 reads the
+ * caller's tier map — the fold of `SessionSummary.projectionValues
+ * ['freezeControl']` in `session-actions/fsm-freeze.ts` (an absent control
+ * falls back by session class, §6.2 缺省单源一条规则), so every known row
+ * carries a tier. 键① reads the caller's frozen-id set (the same summary
+ * fold the ❄/🔒 row badge paints).
  * @param sessionIds - authoritative account membership.
  * @param list - current Session list state; `byId` feeds the summary facts,
  *   `projectionsBySession` feeds the running-subagent count the color reads.
@@ -1276,7 +1273,7 @@ export function orderByResting(
       id,
       facts: {
         frozen: frozenIds?.has(id) ?? false,
-        // 键② tier: the FSM freezeControl snapshot (fsm-freeze tier map);
+        // 键② tier: the summary freezeControl fold (fsm-freeze tier map);
         // absent = schema default 'auto'.
         tier: tiers?.get(id) ?? 'auto',
         color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),
