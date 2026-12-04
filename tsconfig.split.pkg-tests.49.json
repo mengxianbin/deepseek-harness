@@ -36,7 +36,19 @@
     "packages/session/message-quotes/src/index.ts",
     "packages/acp/acp/tests/harness.ts",
     "packages/experimental/translator/tests/storage-fixture.ts",
-    "packages/core/agent-loop/tests/mock-adapter.ts"
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "packages/mcp/mcp-client/tests/http-fixture.ts",
+    "packages/credentials/credentials/tests/memory.ts",
+    "packages/experimental/forge-session/tests/fixtures.ts",
+    "packages/experimental/liveshare/tests/tunnel-supervision-fake-worker.ts",
+    "packages/account/deepseek-account/tests/account-stub.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/workflow/workflow-ptc/tests/setup.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -36,7 +36,14 @@
     "packages/experimental/session-inspector/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
     "packages/credentials/credentials/tests/memory.ts",
-    "packages/workflow/workflow-ptc/tests/setup.ts"
+    "packages/workflow/workflow-ptc/tests/setup.ts",
+    "packages/experimental/translator/tests/storage-fixture.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/subagent/subagent/tests/external-activation-helpers.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

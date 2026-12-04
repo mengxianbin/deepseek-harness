@@ -61,7 +61,21 @@
     "packages/extensions/cordis-client-runner/src/index.ts",
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
-    "packages/test-support/remote-mock/src/index.ts"
+    "packages/test-support/remote-mock/src/index.ts",
+    "apps/desktop/scripts/development-project.ts",
+    "packages/subagent/subagent/tests/external-activation-helpers.ts",
+    "packages/experimental/inspector/scripts/devtools/vite.ts",
+    "packages/experimental/inspector/scripts/devtools/inputs.ts",
+    "packages/experimental/liveshare/tests/viewer-read-peers.ts",
+    "packages/experimental/liveshare/tests/fork-denial.ts",
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "packages/llm/llm-pi-ai/tests/mock-server.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts",
+    "packages/llm/token-meter/tests/token-meter.spec.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

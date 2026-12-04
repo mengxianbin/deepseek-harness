@@ -333,6 +333,7 @@ function segMatches(seg: string, name: string): boolean {
   let source = ''
   for (let i = 0; i < seg.length; i += 1) {
     const char = seg[i]
+    if (char === undefined) continue
     if (char === '*') source += seg[i + 1] === '*' ? '.*' : '[^/]*'
     else if (char === '?') source += '[^/]'
     else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -359,8 +360,8 @@ function refine(base: Aggregate, entry: string, out: string[], depth = 0): void 
   if (count <= BUDGET) { out.push(entry); return }
   const segments = entry.split('/')
   const index = segments.findIndex(s => /[*?]/.test(s))
-  if (index < 0) { oversize.push(`${entry} (${String(count)} 文件，字面路径无法再细分)`); out.push(entry); return }
   const seg = segments[index]
+  if (seg === undefined) { oversize.push(`${entry} (${String(count)} 文件，字面路径无法再细分)`); out.push(entry); return }
   const parent = resolve(root, segments.slice(0, index).join('/'))
 
   if (seg === '**') {
@@ -419,9 +420,11 @@ function packEntries(entries: readonly string[], base: Aggregate, label: string)
     let best = -1
     let bestSize = Number.POSITIVE_INFINITY
     for (let i = 0; i < sliceFiles.length; i += 1) {
+      const existing = sliceFiles[i]
+      if (existing === undefined) continue
       let added = 0
-      for (const file of payload.files) if (!sliceFiles[i].has(file)) added += 1
-      const size = sliceFiles[i].size + added
+      for (const file of payload.files) if (!existing.has(file)) added += 1
+      const size = existing.size + added
       if (size > BUDGET) continue
       if (size < bestSize) { best = i; bestSize = size }
     }
@@ -431,8 +434,8 @@ function packEntries(entries: readonly string[], base: Aggregate, label: string)
       sliceEntries.push([])
       best = sliceFiles.length - 1
     }
-    for (const file of payload.files) sliceFiles[best].add(file)
-    sliceEntries[best].push(payload.entry)
+    for (const file of payload.files) sliceFiles[best]?.add(file)
+    sliceEntries[best]?.push(payload.entry)
   }
   console.log(`  ${label}: ${String(entries.length)} 条目 → ${String(sliceFiles.length)} 片，各片解析文件 [${sliceFiles.map(s => String(s.size)).join(', ')}]`)
   return sliceEntries
@@ -449,7 +452,7 @@ function writeSlice(config: string, base: Aggregate, extendsPath: string, includ
 }
 
 /** 解析态核对：写完后逐片读回，报文件数 + 并集覆盖。 */
-function verify(configs: readonly string[], base: Aggregate, whole: Set<string>, label: string): void {
+function verify(configs: readonly string[], whole: Set<string>, label: string): void {
   const union = new Set<string>()
   const sizes: number[] = []
   for (const config of configs) {
@@ -527,10 +530,10 @@ for (const name of readdirSync(root)) {
 console.log('== 解析态核对 ==')
 const hostUnion = new Set<string>()
 for (const entry of host.include) for (const file of filesOf(host, entry)) hostUnion.add(file)
-verify(producedHost, host, hostUnion, 'host')
+verify(producedHost, hostUnion, 'host')
 const clientUnion = new Set<string>()
 for (const entry of client.include) for (const file of filesOf(client, entry)) clientUnion.add(file)
-verify(producedClient, client, clientUnion, 'client')
+verify(producedClient, clientUnion, 'client')
 
 console.log('\n== driver 片表更新建议（贴 scripts/typecheck-split.ts 两表；absorb/驱动导入同表） ==')
 console.log('HOST_SLICE_CONFIGS = [')

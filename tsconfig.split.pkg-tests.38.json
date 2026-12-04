@@ -43,7 +43,16 @@
     "packages/session/message-quotes/src/index.ts",
     "scripts/jsdoc.ts",
     "scripts/repo-files.ts",
-    "packages/settings/settings/tests/configuration-fixture.ts"
+    "packages/settings/settings/tests/configuration-fixture.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "scripts/verify-md-links.ts",
+    "scripts/experimental-package-policy.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts",
+    "scripts/markdown.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

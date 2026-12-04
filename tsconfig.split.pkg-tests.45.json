@@ -61,7 +61,19 @@
     "packages/test-support/remote-mock/src/remote-proxy.ts",
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/experimental/client-ui-voice-input/src/index.ts",
-    "packages/session/message-quotes/src/index.ts"
+    "packages/session/message-quotes/src/index.ts",
+    "apps/desktop/scripts/development-project.ts",
+    "apps/desktop/scripts/verify-runtime-archive.ts",
+    "apps/desktop/tests/helpers/windows-signing-experiment.ts",
+    "apps/desktop/tests/windows-signing-concurrency.perf.ts",
+    "packages/api/session-controller/tests/test-remote.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts",
+    "packages/experimental/timeline/src/storage.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

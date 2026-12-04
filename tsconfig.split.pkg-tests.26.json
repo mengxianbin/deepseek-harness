@@ -43,7 +43,21 @@
     "packages/core/agent-loop/tests/mock-adapter.ts",
     "apps/cli/tests/profiles/headless/tests/harness.ts",
     "apps/cli/tests/profiles/sdk/tool-parity.ts",
-    "apps/cli/tests/profiles/web/tests/runtime-roster.ts"
+    "apps/cli/tests/profiles/web/tests/runtime-roster.ts",
+    "apps/cli/tests/profiles/acp/tests/cleanup.ts",
+    "scripts/local-bundle-registry.ts",
+    "apps/cli/tests/profiles/packed-installation.ts",
+    "scripts/test-non-loopback-address.ts",
+    "packages/host/webserver/tests/tls-fixture.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "scripts/shipped-locales.ts",
+    "scripts/release/process.ts",
+    "scripts/release/tarball.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

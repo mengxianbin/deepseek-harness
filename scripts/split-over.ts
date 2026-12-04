@@ -85,7 +85,8 @@ function genSeeds(configName: string): Set<string> {
   const seeds = new Set<string>()
   for (const line of lines) {
     for (const m of line.matchAll(/'((?:packages|scripts|apps|website|benchmarks|snapshots)\/[^']*)'/g)) {
-      seeds.add(m[1])
+      const seed = m[1]
+      if (seed !== undefined) seeds.add(seed)
     }
     if (line.includes('],')) break
   }

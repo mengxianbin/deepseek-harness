@@ -56,7 +56,20 @@
     "scripts/client-build-environment.client.spec.ts",
     "scripts/client-build-environment.ts",
     "scripts/client-bundle-purity.spec.ts",
-    "scripts/shipped-locales.ts"
+    "scripts/shipped-locales.ts",
+    "apps/desktop/src/ipc.ts",
+    "apps/desktop/src/windows-layout.ts",
+    "scripts/experimental-package-policy.ts",
+    "scripts/bundle-input-isolation.ts",
+    "packages/client/resources/src/client/index.ts",
+    "packages/client/resources/src/client/contract.ts",
+    "packages/client/ui-commands/src/client/index.ts",
+    "packages/client/ui-model-selection/src/client/index.ts",
+    "packages/client/ui-plugin-recommendations/src/client/index.ts",
+    "packages/client/ui-settings-agent-loop/src/client/index.ts",
+    "packages/client/ui-settings-session-log/src/client/index.ts",
+    "packages/client/ui-settings-shell/src/client/index.ts",
+    "packages/client/ui-settings-subagent/src/client/index.ts"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",

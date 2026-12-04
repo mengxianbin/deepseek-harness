@@ -77,11 +77,11 @@
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
+    "packages/client/modules/src/index.ts",
     "scripts/bundle-input-isolation.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
-    "packages/client/*/src/**",
     "benchmarks/**/*.client.ts",
     "benchmarks/**/*.client.tsx",
     "packages/*/*/tests/**/*.client.ts",

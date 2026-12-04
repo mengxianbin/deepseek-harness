@@ -70,7 +70,12 @@
     "packages/client/locale/tests/locale.client.spec.ts",
     "packages/client/locale/tests/settings-store.client.spec.ts",
     "packages/client/ui-schedule/tests/zone-fixture.ts",
-    "packages/client/ui-sidebar-right/tests/controller-harness.client.ts"
+    "packages/client/ui-sidebar-right/tests/controller-harness.client.ts",
+    "packages/client/ui-sidebar-files/tests/scripted-watch.client.ts",
+    "packages/client/ui-sidebar-files/tests/search-fixture.client.ts",
+    "packages/api/workspace-files/tests/fake-remote.client.ts",
+    "packages/client/ui-workspace/tests/menu-button.tsx",
+    "packages/client/ui-approval/src/client/contract/slots.ts"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",

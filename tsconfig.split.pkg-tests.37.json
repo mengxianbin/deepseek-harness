@@ -43,7 +43,17 @@
     "apps/cli/tests/profiles/cua-mcp/probe.ts",
     "packages/sandbox/sandbox-local/tests/packed-workspace-closure.ts",
     "apps/cli/tests/profiles/web/tests/default-web-process.ts",
-    "packages/api/session-controller/tests/test-remote.ts"
+    "packages/api/session-controller/tests/test-remote.ts",
+    "scripts/release/process.ts",
+    "apps/cli/tests/profiles/sdk/fixtures/profile-environment.ts",
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "scripts/release/tarball.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

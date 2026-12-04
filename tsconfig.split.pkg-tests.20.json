@@ -58,7 +58,16 @@
     "packages/extensions/cordis-client-runner/src/index.ts",
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
-    "packages/test-support/remote-mock/src/index.ts"
+    "packages/test-support/remote-mock/src/index.ts",
+    "packages/account/deepseek-auth/tests/harness.ts",
+    "packages/document/office-kit/tests/default-outputs.ts",
+    "packages/experimental/browser-use-stagehand-native/tests/fixtures/chromium.ts",
+    "packages/experimental/cua-macos/native/generate-protocol.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -37,7 +37,19 @@
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
-    "packages/session/session-persistence-sqlite/tests/fixtures/store.ts"
+    "packages/session/session-persistence-sqlite/tests/fixtures/store.ts",
+    "packages/experimental/inspector/scripts/devtools/source.ts",
+    "scripts/coverage-partitions.ts",
+    "packages/experimental/inspector/tests/fixtures/web-carrier.ts",
+    "packages/experimental/liveshare/tests/owner-identity-fixture.ts",
+    "packages/host/authentication-token/tests/browser-credentials.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "scripts/coverage-exempt.ts",
+    "scripts/pnpm-invocation.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

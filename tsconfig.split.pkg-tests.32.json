@@ -38,7 +38,16 @@
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
     "packages/interaction/action-cards/tests/fixture.ts",
-    "packages/skill/skill-office/tests/fixtures/visual-intent.ts"
+    "packages/skill/skill-office/tests/fixtures/visual-intent.ts",
+    "packages/experimental/claude-code-mods/examples/blast-radius/index.ts",
+    "packages/settings/settings/tests/live-config.ts",
+    "packages/skill/skill-office/tests/fixtures/real-office.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

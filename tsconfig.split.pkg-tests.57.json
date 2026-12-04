@@ -37,7 +37,17 @@
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
-    "packages/settings/settings/tests/live-config.ts"
+    "packages/settings/settings/tests/live-config.ts",
+    "apps/desktop/scripts/macos-signature-cache.ts",
+    "apps/desktop/scripts/macos-cache-policy.ts",
+    "apps/desktop/scripts/macos-runtime.ts",
+    "packages/interaction/action-cards/tests/fixture.ts",
+    "packages/skill/skill-office/tests/fixtures/visual-intent.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -103,7 +103,9 @@ async function runTsc(configName: string): Promise<{ code: number; out: string }
 function parseTs6307(out: string): string[] {
   const files = new Set<string>()
   for (const match of out.matchAll(/error TS6307: File '([^']+)' is not listed/g)) {
-    let file = match[1]
+    const matched = match[1]
+    if (matched === undefined) continue
+    let file = matched
     if (isAbsolute(file)) file = relative(root, file)
     files.add(file.split('\\').join('/'))
   }
@@ -114,7 +116,9 @@ function parseTs6307(out: string): string[] {
 function countErrorCodes(out: string): Record<string, number> {
   const counts: Record<string, number> = {}
   for (const match of out.matchAll(/error (TS\d+):/g)) {
-    counts[match[1]] = (counts[match[1]] ?? 0) + 1
+    const code = match[1]
+    if (code === undefined) continue
+    counts[code] = (counts[code] ?? 0) + 1
   }
   return counts
 }
@@ -124,6 +128,7 @@ function globToRegExp(glob: string): RegExp {
   let source = ''
   for (let i = 0; i < glob.length; i += 1) {
     const char = glob[i]
+    if (char === undefined) continue
     if (char === '*') {
       if (glob[i + 1] === '*') {
         if (glob[i + 2] === '/') {

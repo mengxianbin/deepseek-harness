@@ -38,7 +38,18 @@
     "packages/session/message-quotes/src/index.ts",
     "packages/boot/app-boot/tests/linked-resolution/harness.ts",
     "packages/core/agent-loop/tests/mock-adapter.ts",
-    "packages/typert/generator/tests/type-model-workspace.ts"
+    "packages/typert/generator/tests/type-model-workspace.ts",
+    "packages/boot/app-boot/tests/linked-resolution/cases.ts",
+    "packages/boot/app-boot/tests/linked-resolution/sampling.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "scripts/jsdoc.ts",
+    "scripts/cordis-core-api.ts",
+    "scripts/markdown.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
