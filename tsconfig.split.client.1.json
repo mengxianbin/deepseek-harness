@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.client.json",
   "include": [
+    "packages/client/*/src/css-modules.d.ts",
     "packages/client/ui-settings-account/src/client/index.ts",
     "packages/client/ui-plugin-market/src/client/index.ts",
     "packages/client/ui-schedule/src/client/index.ts",
@@ -15,9 +16,10 @@
     "packages/client/ui-sidebar-documentpreview/src/client/office/index.ts",
     "packages/experimental/client-ui-claude-code-mods/src/client/mount.ts",
     "packages/experimental/*/tests/**/*.client.spec.tsx",
-    "packages/client/*/src/css-modules.d.ts",
-    "packages/client/ui-plugin-manager/tests/**/*.client.spec.ts",
-    "packages/client/ui-plugin-manager/tests/**/*.ts",
+    "packages/client/ui-theme/tests/**/*.ts",
+    "packages/client/ui-theme/tests/**/*.client.spec.ts",
+    "packages/client/ui-entry-customization/tests/**/*.client.spec.ts",
+    "packages/client/ui-entry-customization/tests/**/*.ts",
     "packages/client/ui-chat/tests/reasoning-component-fixture.tsx",
     "packages/experimental/client-ui-forge/tests/client-fixtures.client.ts",
     "packages/experimental/client-ui-forge/tests/fonts-dom.client.ts",
@@ -34,7 +36,9 @@
     "packages/client/web/tests/source-static-modules.client.ts",
     "packages/experimental/liveshare/tests/viewer-plugin-services.client.ts",
     "packages/experimental/session-inspector/tests/table-geometry.client.ts",
-    "packages/experimental/session-inspector/tests/chat-node-fixture.client.ts"
+    "packages/experimental/session-inspector/tests/chat-node-fixture.client.ts",
+    "packages/client/ui-plugin-manager/tests/**/*.client.spec.ts",
+    "packages/client/ui-plugin-manager/tests/**/*.ts"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",

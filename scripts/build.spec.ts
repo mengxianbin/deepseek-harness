@@ -1,11 +1,42 @@
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { buildGates, parseBuildArguments } from './build.ts'
 import { planWorkspaceBatches } from './workspace-batches.ts'
 
 const root = resolve(import.meta.dirname, '..')
+
+// 结构断言不依赖时间阈值（用户 2026-12-03 原则：测试用例尽可能不依赖具体时间
+// 阈值，性能类测试另立途径）：buildGates 的 complete/artifacts/typecheck 走
+// compilerStep 解析 host+client 聚合 tsconfig（3151+1246 文件 include 展开，
+// 冷盘/高负载秒级），把建图塞进测试体 = 纯结构断言被 5000ms 默认超时误伤
+// （2026-12-03 串行链 complete/artifacts/typecheck 三测实录，断言从未失败）。
+// 建图统一在 beforeAll 预建缓存，测试体只做微秒级纯断言；测「建图有多快」
+// = 性能类，另立途径不混入本套件。
+type BuildScope = Parameters<typeof buildGates>[1]
+const ALL_SCOPES: readonly BuildScope[] = ['complete', 'artifacts', 'check', 'typecheck']
+const gatesCache = new Map<string, ReturnType<typeof buildGates>>()
+function cachedGates(
+  scope: BuildScope,
+  serial = false,
+  environment?: Readonly<Record<string, string | undefined>>,
+): ReturnType<typeof buildGates> {
+  const key = JSON.stringify([scope, serial, environment ?? null])
+  const hit = gatesCache.get(key)
+  if (hit !== undefined) return hit
+  const built = buildGates(root, scope, environment ?? {}, serial)
+  gatesCache.set(key, built)
+  return built
+}
+const overlayEnvironment = { DSH_CLIENT_TITLE: 'Title', DSH_BUILD_CLIENT_PROFILE: undefined }
+beforeAll(() => {
+  for (const scope of ALL_SCOPES) {
+    cachedGates(scope)
+    cachedGates(scope, true)
+  }
+  cachedGates('complete', false, overlayEnvironment)
+}, 120_000)
 
 // Death-audit isolation (heavyio-silentdeath-1128): these failure cases reach
 // build.ts's crash-path death line, and the kill-audit cross-reference must
@@ -86,8 +117,8 @@ describe('repository build steps', () => {
   })
 
   it.each(['complete', 'artifacts', 'check', 'typecheck'] as const)('chains every %s step when serial execution is selected', (scope) => {
-    const original = buildGates(root, scope)
-    const serial = buildGates(root, scope, {}, true)
+    const original = cachedGates(scope)
+    const serial = cachedGates(scope, true)
     expect(serial.map(gate => gate.id)).toEqual(original.map(gate => gate.id))
     for (const [index, gate] of serial.entries()) {
       const previous = serial[index - 1]
@@ -97,7 +128,7 @@ describe('repository build steps', () => {
   })
 
   it.each(['complete', 'check', 'typecheck'] as const)('gives Host compilers a 4 GiB heap and both aggregate checks a 6 GiB heap in %s scope', (scope) => {
-    const gates = buildGates(root, scope)
+    const gates = cachedGates(scope)
     for (const gate of gates.filter(gate => gate.id === 'host-src')) {
       expect(gate.args[0]).toBe('--max-old-space-size=4096')
     }
@@ -110,7 +141,7 @@ describe('repository build steps', () => {
   })
 
   it('finishes Host and Desktop readers before Client compilation rewrites shared outputs', () => {
-    expect(graph(buildGates(root, 'artifacts'))).toEqual(artifactGraph)
+    expect(graph(cachedGates('artifacts'))).toEqual(artifactGraph)
   })
 
   it('splits each tsdown bundle face into serial workspace batches', () => {
@@ -142,7 +173,7 @@ describe('repository build steps', () => {
   })
 
   it('checks both aggregate programs without artifact predecessors, serialized', () => {
-    const gates = buildGates(root, 'check')
+    const gates = cachedGates('check')
     // 双 -p tsc 同闸并发曾打穿 16GB 机器（2026-11-16 complete scope 复发）→ 两聚合串行。
     expect(graph(gates)).toEqual({ 'host-check': [], 'client-check': ['host-check'] })
     expect(gates.map(gate => gate.args.slice(-2))).toEqual([
@@ -152,7 +183,7 @@ describe('repository build steps', () => {
   })
 
   it('starts each aggregate check after its own package compilation, and Client after Host, in the complete build', () => {
-    expect(graph(buildGates(root, 'complete'))).toEqual({
+    expect(graph(cachedGates('complete'))).toEqual({
       ...artifactGraph,
       'host-check': ['host-src'],
       // 同 2026-11-16：complete scope 的双 -p tsc 也须串行。
@@ -161,7 +192,7 @@ describe('repository build steps', () => {
   })
 
   it('type-checks every program after source-only Typert generation', () => {
-    const gates = buildGates(root, 'typecheck')
+    const gates = cachedGates('typecheck')
     expect(graph(gates)).toEqual({
       'host-typert': [],
       'host-src': ['host-typert'],
@@ -178,7 +209,6 @@ describe('repository build steps', () => {
   })
 
   it('applies the environment overlay to every step', () => {
-    const environment = { DSH_CLIENT_TITLE: 'Title', DSH_BUILD_CLIENT_PROFILE: undefined }
-    for (const gate of buildGates(root, 'complete', environment)) expect(gate.env).toEqual(environment)
+    for (const gate of cachedGates('complete', false, overlayEnvironment)) expect(gate.env).toEqual(overlayEnvironment)
   })
 })

@@ -15,7 +15,7 @@
  *   ③ **文件级**：全部片解析文件并集 ⊇ host include 全集（无洞）。
  *      ⚠️ 本条红的处置：`scripts/<首字符>*.ts` 分桶与「按目录字面化」的细化只覆盖
  *      既有首字符/既有目录——**该红 = 仓内出现未分桶首字符的新文件、或细化后新增
- *      的目录/包，处置 = 重跑 `.tmp/gen-slices.ts` 重新生成分片配置**（不是改断言）；
+ *      的目录/包，处置 = 重跑 `scripts/gen-slices.ts` 重新生成分片配置**（不是改断言）；
  *   ④ 车引文件在每片 host include 中；
  *   ⑤ 解析态：车引在每片 host 解析面、host 解析面不含（exclude 不得泄进片）；
  *   ⑥ **盘面 `tsconfig.split.*.json` 全集 == 导出列表**（无孤儿、无遗漏）；
@@ -128,7 +128,7 @@ describe('typecheck split partition (drift guard, 再拆版)', () => {
 
   it('slice union covers host include — no hole (file-level; 吸收只增)', () => {
     // ⚠️ 该红的处置见文件头 ③：新文件落在未分桶首字符 / 细化后新增目录上 →
-    // 重跑 .tmp/gen-slices.ts，不要改断言。
+    // 重跑 scripts/gen-slices.ts，不要改断言。
     const host = readInclude('tsconfig.host.json')
     const union = new Set(HOST_SLICE_CONFIGS.flatMap(readResolvedFiles))
     for (const entry of host) {
