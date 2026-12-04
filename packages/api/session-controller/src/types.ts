@@ -443,6 +443,16 @@ export interface SessionPromptRequest {
 /** Receipt after one prompt enters the target Agent inbox. */
 export interface SessionPromptValue {
   readonly accepted: true
+  /**
+   * Admission pre-check (session-send-park-visibility-1201): set when the
+   * target Session still projects an unsettled ask card, so the A+ gate will
+   * park this message in the durable inbox instead of claiming it — the
+   * sender sees "queued but held" instead of a bare `accepted`. Absent (the
+   * historical shape) when no card is provable: byte-identical to the
+   * pre-field receipt, so old clients read no change. A per-admission read,
+   * never stored: nothing here can stay lit past the card settling.
+   */
+  readonly parked?: 'user-question'
 }
 
 /** Durable image read request. */

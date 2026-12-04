@@ -10,7 +10,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   type ArchivedFilter, type FourKeyFacts, type RestingState, type SortTier,
-  compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows,
+  compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
   orderByRecency,
   orderByResting, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, restingStateOf, sessionMemberIds, sessionSearchIndex, sortColorOf, visibleSessionIds,
@@ -306,7 +306,7 @@ describe('deriveGroups', () => {
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([sid('older'), sid('newer')])
   })
 
-  it('键① 沉底压过队列段（组面）：冻结的失败行不进红段、留在组尾（design §一, 2026-12-03 返工）', () => {
+  it('键① 沉底（组面）：冻结的失败行留在组尾、未冻红行按四键居首（design §一, 2026-12-03 对齐四键）', () => {
     const sessions = list(
       summary('failed-live', 30), summary('rest', 10), summary('failed-frozen', 45),
     )
@@ -325,9 +325,9 @@ describe('deriveGroups', () => {
       new Set([sid('failed-frozen')]),
     )
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([
-      sid('failed-live'), // 未冻红行：红段抬顶
+      sid('failed-live'), // 未冻红行：四键同段色序居首（红 > 灰）
       sid('rest'),
-      sid('failed-frozen'), // 已冻红行：沉组尾、不进红段（键① 压过 queue-zone-1113）
+      sid('failed-frozen'), // 已冻红行：键① 沉组尾（处置压过一切，队列已不抬顶）
     ])
   })
 
@@ -1205,9 +1205,9 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(queue.queued).toEqual(new Map([[sid('running-ask'), 'p0'], [sid('stopped-failed'), 'p1']]))
   })
 
-  it('keeps a failed row with a live subagent queued red, banded red, and out of the running tier (statusdot-chain-order-1123 读数一致)', () => {
+  it('keeps a failed row with a live subagent queued red (header count) and out of the running tier (statusdot-chain-order-1123 读数一致)', () => {
     // 「停轮失败 + 子代理在跑」一个构造三个读数面：行面显红（rows用例）、
-    // 队列 P1 与组头红带（本用例）、回合归属档不沉运行中（本用例）。
+    // 队列 P1 与组头红徽标（本用例）、回合归属档不沉运行中（本用例）。
     const parent = summary('parent', 40)
     const sessions: SessionListState = {
       ...list(parent),
@@ -1228,7 +1228,7 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(restingStateOf(parent, statuses.get(parent.id), 1)).toBe('completed')
   })
 
-  it('keeps queued rows inside their group, banded red first then yellow (queue-zone-1113)', () => {
+  it('keeps queued rows inside their group with no lift — the queued map only feeds the header badge (2026-12-03 对齐四键)', () => {
     const sessions = list(
       summary('resting-new', 50), summary('pinned-old', 10),
       summary('failed-old', 30), summary('ask-new', 40), summary('failed-new', 45), summary('ask-old', 20),
@@ -1243,20 +1243,20 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     ])
     const members = ['resting-new', 'pinned-old', 'failed-old', 'ask-new', 'failed-new', 'ask-old']
     const queue = deriveQueue(sessions, statuses, [])
-    // failed-new is pinned AND queued: it must show once, in its red band
-    // (queued beats pinned), never in the pinned block below the bands.
+    // 2026-12-03 队列段对齐四键 (ask `four-key-adoption`): queued rows never
+    // leave the caller's four-key order — the pin still leads its section, and
+    // failed-new shows once, at its supplied position (no red band).
     const rows = rowState({ pinned: ['pinned-old', 'failed-new'] })
     const group = deriveGroups(
       sessions, [workspace('project', members)], rows, statuses, view(['project']), queue.queued,
     )[0]!
     // Nothing is extracted: the count still holds every visible member, and
-    // each band reports its own size for the header badge (red first).
+    // the queued map still reports each tier for the header badge (red first).
     expect(group.sessionCount).toBe(6)
     expect([group.queuedRed, group.queuedYellow]).toEqual([2, 2])
     expect(group.sessions.map(node => node.id)).toEqual([
-      sid('failed-new'), sid('failed-old'),
-      sid('ask-new'), sid('ask-old'),
-      sid('pinned-old'), sid('resting-new'),
+      sid('pinned-old'), sid('failed-new'),
+      sid('resting-new'), sid('failed-old'), sid('ask-new'), sid('ask-old'),
     ])
     // A folded group keeps its counts for the badge while showing no rows.
     const folded = deriveGroups(
@@ -1276,46 +1276,46 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
   })
 })
 
-describe('liftQueuedRows (queue-zone-1113 flat lift)', () => {
-  it('leads the flat list with the red band then the yellow band, each newest first, keeping the rest in place', () => {
+describe('队列段抬顶退役（2026-12-03 对齐四键 · ask four-key-adoption「没有【红黄压过档位】的案例了吧？」）', () => {
+  it('未冻排队红行不越档位：四键排完后队列只计数不挪位，冻结仍沉底（截图 12 行 · 行1 归位本档段首）', () => {
     const sessions = list(
-      summary('rest-a', 9), summary('ask-old', 20), summary('failed-old', 30),
-      summary('rest-b', 1), summary('ask-new', 40), summary('failed-new', 45),
+      summary('thaw-green', 49), summary('thaw-gray', 1),
+      summary('failed-red', 1440), summary('rest-gray', 1),
     )
     const statuses: SessionStatusSnapshot = new Map([
-      [sid('failed-old'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
-      [sid('failed-new'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
-      [sid('ask-new'), status({ key: 'question:1', kind: 'question', sessionId: sid('ask-new') } as SessionPendingInteraction)],
-      [sid('ask-old'), status({ key: 'question:2', kind: 'question', sessionId: sid('ask-old') } as SessionPendingInteraction)],
+      [sid('thaw-green'), status(undefined, { completionUnread: true })],
+      [sid('thaw-gray'), status(undefined)],
+      [sid('failed-red'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('rest-gray'), status(undefined)],
+    ])
+    const tiers = new Map<string, SortTier>([
+      [sid('thaw-green'), 'human-thaw'],
+      [sid('thaw-gray'), 'human-thaw'],
+      [sid('failed-red'), 'auto'],
+      [sid('rest-gray'), 'auto'],
     ])
     const queue = deriveQueue(sessions, statuses, [])
-    const rows = deriveFlat(sessions, sessions.ids, noRows, statuses)
-    expect(liftQueuedRows(rows, queue.queued).map(node => node.id)).toEqual([
-      sid('failed-new'), sid('failed-old'),
-      sid('ask-new'), sid('ask-old'),
-      sid('rest-a'), sid('rest-b'),
-    ])
-    // Nothing queued: the supplied order comes back untouched (memo identity).
-    expect(liftQueuedRows(rows, new Map())).toBe(rows)
-  })
-
-  it('键① 沉底压过队列段：冻结行不进红/黄段，留在所给四键序的队尾（design §一, 2026-12-03 返工）', () => {
-    const sessions = list(
-      summary('failed-live', 30), summary('rest', 10), summary('failed-frozen', 45),
+    // 排队判据同源：红状态行就是 p1（组头红徽标的那个 1）。
+    expect(queue.queued.get(sid('failed-red'))).toBe('p1')
+    // 四键序：人解段（绿 > 灰）在前，托管段红灯只在本档段首 —— 不得抬到人解之上。
+    const ordered = orderByResting(sessions.ids, sessions, statuses, undefined, tiers)
+    expect(ordered).toEqual([sid('thaw-green'), sid('thaw-gray'), sid('failed-red'), sid('rest-gray')])
+    const groups = deriveGroups(
+      sessions, [workspace('project', ordered)], noRows, statuses, view(['project']), queue.queued,
     )
-    const statuses: SessionStatusSnapshot = new Map([
-      [sid('failed-live'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
-      [sid('failed-frozen'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([
+      sid('thaw-green'), sid('thaw-gray'), sid('failed-red'), sid('rest-gray'),
     ])
-    const queue = deriveQueue(sessions, statuses, [])
-    const rows = deriveFlat(sessions, sessions.ids, noRows, statuses)
-    // 对照：不传 frozen — 两条失败行都进红段（45 新在前）。
-    expect(liftQueuedRows(rows, queue.queued).map(node => node.id)).toEqual([
-      sid('failed-frozen'), sid('failed-live'), sid('rest'),
-    ])
-    // 键①：已冻失败行沉到未冻行之后，即便它仍在队列里（红灯照亮、位置沉底）。
-    expect(liftQueuedRows(rows, queue.queued, new Set([sid('failed-frozen')])).map(node => node.id)).toEqual([
-      sid('failed-live'), sid('rest'), sid('failed-frozen'),
+    // 计数通道照旧：红徽标仍然数出这一条排队红行。
+    expect([groups[0]!.queuedRed, groups[0]!.queuedYellow]).toEqual([1, 0])
+    // 键① 连续性：已冻的排队红行沉到四键队尾（红灯照亮、位置沉底），队列依旧只计数。
+    const frozenOrdered = orderByResting(sessions.ids, sessions, statuses, new Set([sid('failed-red')]), tiers)
+    expect(frozenOrdered).toEqual([sid('thaw-green'), sid('thaw-gray'), sid('rest-gray'), sid('failed-red')])
+    const frozenGroups = deriveGroups(
+      sessions, [workspace('project', frozenOrdered)], noRows, statuses, view(['project']), queue.queued,
+    )
+    expect(frozenGroups[0]!.sessions.map(node => node.id)).toEqual([
+      sid('thaw-green'), sid('thaw-gray'), sid('rest-gray'), sid('failed-red'),
     ])
   })
 })
