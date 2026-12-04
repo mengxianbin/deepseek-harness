@@ -73,7 +73,7 @@ import { SessionRenameDialog } from './session-actions/RenameSession.tsx'
 import { RowActionToast } from './session-actions/RowActionToast.tsx'
 import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
-import { frozenSnapshot, previewSnapshot, subscribeFrozen, subscribePreview } from './session-actions/fsm-freeze.ts'
+import { bindFreezeSummary, frozenSnapshot, previewSnapshot, subscribeFrozen, subscribePreview } from './session-actions/fsm-freeze.ts'
 import { syncFreezeBlocks } from './session-actions/freeze-block.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
 
@@ -195,6 +195,16 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  // §6.7.1 B2 读面 (freeze-exit-fsm-1203 分期3): the badge/tier store folds
+  // the session list's own freeze projections — one bind for the plugin's
+  // lifetime, change propagation rides the existing list push (the 30s FSM
+  // state-route poll retired = 净减一). Rows keep reading it through
+  // subscribeFrozen/frozenSnapshot; a post-wake refresh is the same
+  // one-shot `sessions.refresh()` the archived view already uses (no timer).
+  ctx.effect(() => bindFreezeSummary({
+    list: sessions.list,
+    refresh: () => sessions.refresh(),
+  }), 'ui-workspace: freeze summary source')
   // §5.1 输入预冻结（freeze-reclaim 分期5）: a frozen or preview-announced
   // Session's composer carries a block (disabled textarea + reason as the
   // placeholder) until either map releases it — local registry writes only,
