@@ -8,12 +8,22 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /**
+ * Sessions the startup warm keeps besides the ones the main view left: a fixed background budget, so a fresh page
+ * opens its likely next clicks without waiting for the Host to send a limit.
+ */
+const STARTUP_WARM_LIMIT = 8
+
+/**
  * Attention-ordered retention of non-blank Sessions left by the main view.
  *
- * The state records only what the user did: the order in which Sessions left the main view and the Session it
+ * The order otherwise records only what the user did: the order in which Sessions left the main view and the Session it
  * shows now. {@link RecentSessionViews.sync} derives the Sessions to hold from that state and the current Session,
  * Workspace, and status snapshots, then retains the missing ones before releasing the rest. Each held Session has
  * one `recentViews` reference without facets, so its history stays loaded but nothing is derived from it.
+ *
+ * {@link RecentSessionViews.warmStartup} additionally seeds that order once from the Host's most recent activity,
+ * after the main view shows its Session, because a fresh page has left no Session yet and its first clicks would
+ * otherwise each pay a cold history open.
  *
  * A Session that is running, awaits the user, or has an unread completion is neither counted nor evicted; beyond
  * the limit, the least recently left unpinned Session is evicted first, then the least recently left pinned one.
@@ -28,6 +38,10 @@ export class RecentSessionViews {
   private syncing = false
   /** Incremented by every sync request, so a running pass repeats while requests arrive during it. */
   private requests = 0
+  /** Whether the startup warm was asked for; it seeds on the first sync that sees a populated list. */
+  private startupWarmRequested = false
+  /** Whether the startup warm already seeded; a later list never reseeds, so evicted Sessions stay out. */
+  private startupWarmed = false
 
   /**
    * @param sessions - Session Controller that owns the references.
@@ -74,8 +88,22 @@ export class RecentSessionViews {
       for (const stop of stops) stop()
       this.order = []
       this.current = undefined
+      // A restart tears the state down completely, so the next start may warm again.
+      this.startupWarmRequested = false
+      this.startupWarmed = false
       this.sync()
     }
+  }
+
+  /**
+   * Ask for the one-time startup warm: once the main view shows a Session and the list has rows, the next sync
+   * appends the most recently active Sessions to the order, so a fresh page loads them in the background instead of
+   * on the first click. Later list changes never reseed, and a repeat request is a no-op.
+   */
+  warmStartup(): void {
+    if (this.startupWarmRequested) return
+    this.startupWarmRequested = true
+    this.sync()
   }
 
   /**
@@ -90,6 +118,7 @@ export class RecentSessionViews {
       let handled: number
       do {
         handled = this.requests
+        this.seedStartupWarm()
         this.order = this.selected()
         const wanted = new Set(this.order)
         for (const sessionId of this.order) {
@@ -107,6 +136,33 @@ export class RecentSessionViews {
   }
 
   /**
+   * Append the Host's most recently active Sessions once, behind anything the main view already left, so the order
+   * stays "most recently left first". Nothing seeds before the main view shows a Session: the restored Session
+   * keeps the first open, and the warm follows it. A later list never reseeds, and the budget follows the current
+   * limit so a small limit does not acquire Sessions the next pass would evict.
+   */
+  private seedStartupWarm(): void {
+    if (!this.startupWarmRequested || this.startupWarmed || this.current === undefined) return
+    const { ids, byId } = this.sessions.list.getSnapshot()
+    if (ids.length === 0) return
+    this.startupWarmed = true
+    const workspaces = this.workspaces.list.getSnapshot()
+    const budget = Math.min(STARTUP_WARM_LIMIT, this.limit.getSnapshot() ?? STARTUP_WARM_LIMIT)
+    const warm: { id: SessionId; at: number }[] = []
+    for (const id of ids) {
+      if (id === this.current) continue
+      const row = eligibleRow(id, byId, workspaces)
+      // A Session the list still owes cannot be warmed and never displaces one that can.
+      if (row === undefined) continue
+      warm.push({ id, at: row.updatedAt })
+    }
+    warm.sort((left, right) => right.at - left.at)
+    const warmed = warm.slice(0, budget).map(entry => entry.id)
+    const alreadyOrdered = new Set(this.order)
+    this.order = [...this.order, ...warmed.filter(id => !alreadyOrdered.has(id))]
+  }
+
+  /**
    * The candidates to keep, in order: every eligible Session needing attention plus the first `limit` others.
    * No limit keeps every counted Session, which reaches the same result as the main view alone being loaded before
    * the Host sends one.
@@ -115,7 +171,7 @@ export class RecentSessionViews {
     const { byId } = this.sessions.list.getSnapshot()
     const workspaces = this.workspaces.list.getSnapshot()
     const status = this.status.getSnapshot()
-    const eligible = this.order.filter(id => id !== this.current && isEligible(id, byId, workspaces))
+    const eligible = this.order.filter(id => id !== this.current && eligibleRow(id, byId, workspaces) !== undefined)
     // A Session the main view already retains, but has not shown yet, takes no recent-view slot.
     const counted = eligible.filter(id => !needsAttention(id, byId, status) && (byId[id]?.retainedBy.mainView ?? 0) === 0)
     const countedIds = new Set(counted)
@@ -141,10 +197,11 @@ export class RecentSessionViews {
   }
 }
 
-/** Whether a left Session may be kept: it is listed, not blank, and not archived. */
-function isEligible(sessionId: SessionId, byId: SessionListState['byId'], workspaces: WorkspaceSnapshot): boolean {
+/** The row a Session may be kept by: listed, not blank, and not archived; absent while it may not. */
+function eligibleRow(sessionId: SessionId, byId: SessionListState['byId'], workspaces: WorkspaceSnapshot) {
   const row = byId[sessionId]
-  return row !== undefined && !row.blank && !workspaces.archivedSessionIds.includes(sessionId)
+  if (row === undefined || row.blank || workspaces.archivedSessionIds.includes(sessionId)) return undefined
+  return row
 }
 
 /** Whether the user is likely to return to a Session: it runs, awaits the user, or has an unread completion. */

@@ -947,7 +947,8 @@ describe('UiWorkspaceService', () => {
     })
     b.uiWorkspace.startSession(wid('old'))
     await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenLastCalledWith(sid('created-old'), { source: 'mainView', facets: { conversation: true } })
+      // Not "last called": the first show also runs the startup warm, whose `recentViews` retains follow.
+      expect(b.sessions.retain).toHaveBeenCalledWith(sid('created-old'), { source: 'mainView', facets: { conversation: true } })
     })
     b.uiWorkspace.openSession(current.id)
     b.uiWorkspace.startSession()
@@ -966,7 +967,8 @@ describe('UiWorkspaceService', () => {
     })
     recentOnly.uiWorkspace.startSession()
     await vi.waitFor(() => {
-      expect(recentOnly.sessions.retain).toHaveBeenLastCalledWith(sid('created-recent-home'), { source: 'mainView', facets: { conversation: true } })
+      // Not "last called": this fresh page's startup warm follows the same first show.
+      expect(recentOnly.sessions.retain).toHaveBeenCalledWith(sid('created-recent-home'), { source: 'mainView', facets: { conversation: true } })
     })
     b.sessions.create.mockRejectedValueOnce(new Error('create failed'))
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
