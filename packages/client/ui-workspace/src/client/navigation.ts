@@ -227,6 +227,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     ctx.effect(() => {
       const stop = this.watchNavigation()
       const stopRecentViews = this.recentViews.start()
+      // A fresh page has left no Session yet: warm the Host's most recent activity so its first clicks are not
+      // each a cold history open (the seed runs once, on the first sync that sees a populated list).
+      this.recentViews.warmStartup()
       return () => {
         stop()
         this.lifetime.abort()
