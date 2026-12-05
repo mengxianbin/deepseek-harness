@@ -42,7 +42,22 @@
     "packages/experimental/session-inspector/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/markdown.ts",
-    "packages/core/agent-loop/tests/mock-adapter.ts"
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "scripts/verify-export-jsdoc.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "scripts/persistence-catalog-source.ts",
+    "scripts/persistence-catalog-text.ts",
+    "scripts/plugin-record-catalog.ts",
+    "scripts/translation-links.ts",
+    "scripts/persistence-source-annotations.ts",
+    "scripts/persistence-schema-model.ts",
+    "scripts/translation-pairing.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts",
+    "scripts/jsdoc.ts",
+    "scripts/repo-files.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

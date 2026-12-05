@@ -38,7 +38,20 @@
     "packages/api/job-controller/tests/host-harness.ts",
     "packages/settings/settings/tests/configuration-fixture.ts",
     "packages/api/terminal-controller/tests/input.ts",
-    "packages/api/workspace-files/tests/search-harness.ts"
+    "packages/api/workspace-files/tests/search-harness.ts",
+    "packages/api/gateway/tests/browser-credentials.ts",
+    "packages/api/gateway/tests/operator-connect-fixture.ts",
+    "packages/client/ui-conversation/tests/continuation-fixture.ts",
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "packages/api/session-controller/tests/test-remote.ts",
+    "packages/storage/storage-domain/tests/helpers/memory-backend.ts",
+    "packages/api/workspace-files/tests/harness.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -39,7 +39,17 @@
     "packages/core/agent-loop/tests/mock-adapter.ts",
     "packages/credentials/credentials/tests/memory.ts",
     "packages/api/workspace-files/tests/harness.ts",
-    "packages/experimental/liveshare/tests/tool-call.ts"
+    "packages/experimental/liveshare/tests/tool-call.ts",
+    "packages/api/gateway/tests/peer.ts",
+    "packages/api/job-controller/tests/host-harness.ts",
+    "packages/settings/settings/tests/configuration-fixture.ts",
+    "packages/api/workspace-files/tests/search-harness.ts",
+    "scripts/snapshot-workspace-parent.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

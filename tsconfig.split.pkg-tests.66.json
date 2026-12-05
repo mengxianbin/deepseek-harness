@@ -25,7 +25,15 @@
     "packages/session/session-persistence-sqlite/tests/fixtures/persistence.ts",
     "packages/test-support/remote-mock/src/remote-proxy.ts",
     "packages/experimental/client-ui-stats/src/index.ts",
-    "packages/test-support/remote-mock/src/index.ts"
+    "packages/test-support/remote-mock/src/index.ts",
+    "packages/session/session-persistence-sqlite/tests/fixtures/store.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "scripts/pnpm-invocation.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/session/message-quotes/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

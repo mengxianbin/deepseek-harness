@@ -17,7 +17,10 @@
  * spec 安全：条目字面消失走 ② 的文件级回退（union ⊇ filesOfEntry 照过）；
  * 车引字面在两半（④）；盘面 == 导出列表由 driver 补条目保证（⑥）。
  *
- * 用法：`pnpm exec tsx scripts/split-over.ts`（幂等保护：新片存在即抛）。
+ * 用法：`pnpm exec tsx scripts/split-over.ts [config ...]`——带参 = 只拆所列片（单片
+ * 重拆入口，如 r5 红片补种后 `… split-over.ts tsconfig.split.client.16.json`）；无参 =
+ * 下表全量（⚠️ 已拆过的轮次禁裸跑：newName=max+1 恒不存在，幂等保护拦不住再切，
+ * 会把半片当全片切碎）。幂等保护：新片存在即抛。
  */
 import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
@@ -29,7 +32,7 @@ const root = process.cwd()
  * 四轮历史：首跑撞 misc.2 pool 0（旧共用规则对再拆失效）→ 修规则；二跑发现 include 重复
  * 条目在输出按出现次数相乘（client.14: 109→47+122）→ 修三处（include 去重 / 按文件
  * 装箱 / 输出 seen 去重）后回滚全量重跑本表。 */
-const TARGETS = [
+const DEFAULT_TARGETS = [
   // pkg-tests（r4 ≥1150 共 11 片）→ 新 .60-.70
   'tsconfig.split.pkg-tests.7.json',
   'tsconfig.split.pkg-tests.14.json',
@@ -53,6 +56,10 @@ const TARGETS = [
   // client（r4 ≥1150：16=1203.1 含 +21 上下文）→ 新 .18
   'tsconfig.split.client.16.json',
 ]
+
+// CLI 显式目标覆盖（单片重拆等）；无参 = DEFAULT_TARGETS 全量。
+const argvTargets = process.argv.slice(2).filter(a => !a.startsWith('-'))
+const TARGETS = argvTargets.length > 0 ? argvTargets : DEFAULT_TARGETS
 
 const isGlob = (entry: string) => /[*?[\]]/.test(entry)
 const isTestsPath = (entry: string) => entry.includes('/tests/')

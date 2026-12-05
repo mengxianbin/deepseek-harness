@@ -39,7 +39,20 @@
     "scripts/release/process.ts",
     "scripts/coverage-exempt.ts",
     "packages/extensions/cordis-client-runner/src/index.ts",
-    "packages/experimental/session-inspector/src/index.ts"
+    "packages/experimental/session-inspector/src/index.ts",
+    "apps/desktop/scripts/runtime-patch-policy.ts",
+    "apps/desktop/scripts/smoke-prepared-runtime.ts",
+    "apps/desktop/tests/runtime-fixture.ts",
+    "benchmarks/support/calibration.ts",
+    "benchmarks/agent-continuation/child-catalog.worker.ts",
+    "benchmarks/agent-continuation/profile-continuation.worker.ts",
+    "benchmarks/session-corpus/session-controller.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "scripts/pnpm-invocation.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

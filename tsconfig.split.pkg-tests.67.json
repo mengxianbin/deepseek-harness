@@ -35,7 +35,19 @@
     "packages/llm/llm-deepseek/tests/assemble.ts",
     "packages/test-support/remote-mock/src/remote-mock.ts",
     "packages/subagent/subagent/tests/external-activation-helpers.ts",
-    "packages/experimental/client-ui-voice-input/src/index.ts"
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/account/deepseek-account/tests/account-stub.ts",
+    "packages/settings/settings/tests/profile-composition.ts",
+    "packages/llm/llm-deepseek/tests/helpers.ts",
+    "packages/llm/llm-pi-ai/tests/assemble.ts",
+    "packages/llm/llm-pi-ai/tests/auth-double.ts",
+    "packages/llm/llm-pi-ai/tests/mock-server.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/experimental/client-ui-claude-code-mods/src/index.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/session/message-quotes/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

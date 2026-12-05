@@ -25,7 +25,14 @@
     "packages/test-support/remote-mock/src/remote-mock.ts",
     "packages/typert/generator/tests/type-model-workspace.ts",
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
-    "packages/session/message-quotes/src/index.ts"
+    "packages/session/message-quotes/src/index.ts",
+    "packages/boot/app-boot/tests/linked-resolution/harness.ts",
+    "packages/boot/app-boot/tests/linked-resolution/sampling.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "packages/extensions/cordis-client-runner/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/experimental/session-inspector/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

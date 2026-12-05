@@ -35,7 +35,20 @@
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
     "scripts/project-doc-site.ts",
-    "website/.vitepress/theme/image-viewer.ts"
+    "website/.vitepress/theme/image-viewer.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "scripts/repo-files.ts",
+    "scripts/heavy-io-stage-plan.ts",
+    "scripts/ssh-helper/artifact.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts",
+    "website/.vitepress/code-groups.ts",
+    "website/docs.ts",
+    "website/raw-markdown.ts",
+    "website/.vitepress/theme/media-viewer.ts",
+    "website/.vitepress/theme/table-filter.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -40,7 +40,22 @@
     "scripts/bench-phase.ts",
     "scripts/coverage-partitions.ts",
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
-    "packages/session/message-quotes/src/index.ts"
+    "packages/session/message-quotes/src/index.ts",
+    "apps/desktop/scripts/flock-entry.ts",
+    "apps/desktop/scripts/runtime-patch-policy.ts",
+    "apps/desktop/scripts/prepare-primary-runtime.ts",
+    "apps/desktop/scripts/smoke-runtime.ts",
+    "benchmarks/support/built-worker.ts",
+    "benchmarks/agent-continuation/workload.ts",
+    "apps/web/tests/scaffold.ts",
+    "benchmarks/terminal-io/session-adapter.ts",
+    "packages/test-support/remote-mock/src/streams.ts",
+    "packages/test-support/remote-mock/src/remote-proxy.ts",
+    "scripts/primary-runtime/prune-python-tests.ts",
+    "scripts/release/process.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

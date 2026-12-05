@@ -24,7 +24,17 @@
     "packages/account/deepseek-account/tests/account-stub.ts",
     "packages/test-support/remote-mock/src/remote-proxy.ts",
     "packages/extensions/cordis-client-runner/src/index.ts",
-    "packages/experimental/session-inspector/src/index.ts"
+    "packages/experimental/session-inspector/src/index.ts",
+    "packages/acp/acp/tests/harness.ts",
+    "packages/experimental/liveshare/tests/tunnel-supervision-fake-worker.ts",
+    "packages/test-support/remote-mock/src/remote-mock.ts",
+    "packages/test-support/remote-mock/src/log.ts",
+    "packages/core/agent-loop/tests/mock-adapter.ts",
+    "packages/workflow/workflow-ptc/tests/setup.ts",
+    "packages/subagent/subagent/tests/external-activation-helpers.ts",
+    "packages/experimental/client-ui-stats/src/index.ts",
+    "packages/experimental/client-ui-voice-input/src/index.ts",
+    "packages/test-support/remote-mock/src/index.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
