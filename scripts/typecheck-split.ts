@@ -67,6 +67,9 @@ import type { HeavyIoLease } from './heavy-io-gate.ts'
  * → 同日四轮：用户裁「按1150全压」——r3 冷峰 ≥1150 的 35 片再对半 →
  * 96 片（web-e2e×5 / pkg-tests×59 / scripts-misc×15 + client×17；工作线 1150 =
  * 1200 目标 − ±10 实测波动 − ~50 升级增长余量；方差实测 9/9 片内极差 max 19.1MB）。
+ * → 同日五轮：r4 冷峰 ≥1150 残余 19 片再对半 → 115 片（pkg-tests×70 /
+ * scripts-misc×22 + client×18；读数 = .tmp/peak-r4.log，裁定「先 save merge，
+ * 再继续 r5」2026-12-05）。
  */
 export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.web-e2e.1.json',
@@ -133,6 +136,17 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.pkg-tests.57.json',
   'tsconfig.split.pkg-tests.58.json',
   'tsconfig.split.pkg-tests.59.json',
+  'tsconfig.split.pkg-tests.60.json',
+  'tsconfig.split.pkg-tests.61.json',
+  'tsconfig.split.pkg-tests.62.json',
+  'tsconfig.split.pkg-tests.63.json',
+  'tsconfig.split.pkg-tests.64.json',
+  'tsconfig.split.pkg-tests.65.json',
+  'tsconfig.split.pkg-tests.66.json',
+  'tsconfig.split.pkg-tests.67.json',
+  'tsconfig.split.pkg-tests.68.json',
+  'tsconfig.split.pkg-tests.69.json',
+  'tsconfig.split.pkg-tests.70.json',
   'tsconfig.split.scripts-misc.1.json',
   'tsconfig.split.scripts-misc.2.json',
   'tsconfig.split.scripts-misc.3.json',
@@ -148,9 +162,16 @@ export const HOST_SLICE_CONFIGS = [
   'tsconfig.split.scripts-misc.13.json',
   'tsconfig.split.scripts-misc.14.json',
   'tsconfig.split.scripts-misc.15.json',
+  'tsconfig.split.scripts-misc.16.json',
+  'tsconfig.split.scripts-misc.17.json',
+  'tsconfig.split.scripts-misc.18.json',
+  'tsconfig.split.scripts-misc.19.json',
+  'tsconfig.split.scripts-misc.20.json',
+  'tsconfig.split.scripts-misc.21.json',
+  'tsconfig.split.scripts-misc.22.json',
 ] as const
 
-/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×17（二轮 14 → 三轮 +client.15 → 四轮 +client.16-17）。 */
+/** Client 根程序分片（`tsconfig.client.json` 为 include 型，可切）；×18（二轮 14 → 三轮 +client.15 → 四轮 +client.16-17 → 五轮 +client.18）。 */
 export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.1.json',
   'tsconfig.split.client.2.json',
@@ -169,6 +190,7 @@ export const CLIENT_SLICE_CONFIGS = [
   'tsconfig.split.client.15.json',
   'tsconfig.split.client.16.json',
   'tsconfig.split.client.17.json',
+  'tsconfig.split.client.18.json',
 ] as const
 
 /** 盘面 `tsconfig.split.*.json` 应有的全集（spec 孤儿断言 = 盘面 == 本列表）。 */
