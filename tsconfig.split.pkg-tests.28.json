@@ -51,6 +51,7 @@
     "packages/settings/settings/tests/live-config.ts",
     "packages/settings/settings/tests/redact.spec.ts",
     "packages/browser-use/browser-use/tests/registry.spec.ts",
+    "packages/core/agent-loop/tests/toolcall-error-recover.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "scripts/verify-export-jsdoc.ts",
     "scripts/gen-persistence-catalog.ts",
