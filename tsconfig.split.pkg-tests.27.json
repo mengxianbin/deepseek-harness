@@ -51,6 +51,7 @@
     "packages/api/workspace-files/tests/stat.spec.ts",
     "packages/experimental/liveshare/tests/write-current-policy.spec.ts",
     "packages/session/session-stats/tests/projection.spec.ts",
+    "packages/api/session-controller/tests/session-send-park-visibility.host.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/client/ui-conversation/tests/continuation-fixture.ts",
     "packages/subagent/subagent/tests/working-directory-fixture.ts",

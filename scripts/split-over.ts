@@ -16,13 +16,15 @@
  * spec 安全：条目字面消失走 ② 的文件级回退（union ⊇ filesOfEntry 照过）；
  * 车引字面在两半（④）；盘面 == 导出列表由 driver 补条目保证（⑥）。
  *
- * 用法：`pnpm exec tsx scripts/split-over.ts`（幂等保护：新片存在即抛）。
+ * 用法：`pnpm exec tsx scripts/split-over.ts`（幂等保护：新片存在即抛）；
+ * `splitSlice(config)` 导出供 `gen-slices.ts --incremental` 超硬停线局部再拆复用
+ * （gen-slices-incremental-1204；单片语义与 CLI 全量路径同一函数）。
  */
-import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import ts from 'typescript'
 
-const root = process.cwd()
+const root = resolve(import.meta.dirname, '..')
 
 /** 四轮 ≥1150 工作线 35 片（读数 = .tmp/peak-r3.log；裁定「按1150全压」2026-12-03）。
  * 历史：首跑撞 misc.2 pool 0（旧共用规则对再拆失效）→ 修规则；二跑发现 include 重复
@@ -118,11 +120,26 @@ function nextNumber(family: string): number {
   return max + 1
 }
 
-const report: string[] = []
-for (const configName of TARGETS) {
-  if (!existsSync(configName)) throw new Error(`missing ${configName}`)
+export interface SplitResult {
+  /** 新拆出的片配置名。 */
+  readonly newName: string
+  /** 与 CLI 同款的报告行。 */
+  readonly line: string
+}
+
+/**
+ * 就地拆半一片分片配置（单片函数；CLI 全量路径 = 逐 TARGETS 调用本函数，
+ * `gen-slices.ts --incremental` 超硬停线时复用同一函数）。拆法与四轮版逐字一致，
+ * 另补两半 buildinfo 删除（对齐 gen-slices writeSlice 失效硬化：改配置即删根
+ * buildinfo，杜绝陈旧 up-to-date 假绿）。
+ * @param configName - 被拆的分片配置名（仓根相对）。
+ * @returns 新片名 + CLI 同款报告行。
+ * @throws 目标不存在 / pool < 2 / 新片已存在（幂等保护）。
+ */
+export function splitSlice(configName: string): SplitResult {
+  if (!existsSync(resolve(root, configName))) throw new Error(`missing ${configName}`)
   const family = configName.replace(/^tsconfig\.split\./, '').replace(/\.\d+\.json$/, '')
-  const cfg = JSON.parse(readFileSync(configName, 'utf8')) as { include: string[]; [k: string]: unknown }
+  const cfg = JSON.parse(readFileSync(resolve(root, configName), 'utf8')) as { include: string[]; [k: string]: unknown }
   // include 可能含重复条目（absorb 补种撞已有路径）——不去重会在输出按出现次数相乘
   // （实测 client.14 109 条 → 47+122 条）。
   const include = [...new Set(cfg.include)]
@@ -201,15 +218,23 @@ for (const configName of TARGETS) {
 
   const newNumber = nextNumber(family)
   const newName = `tsconfig.split.${family}.${newNumber}.json`
-  if (existsSync(newName)) throw new Error(`${newName} 已存在（幂等保护）`)
+  if (existsSync(resolve(root, newName))) throw new Error(`${newName} 已存在（幂等保护）`)
 
-  writeFileSync(configName, `${JSON.stringify({ ...cfg, include: groupA }, null, 2)}\n`, 'utf8')
-  writeFileSync(newName, `${JSON.stringify({ ...cfg, include: groupB }, null, 2)}\n`, 'utf8')
+  writeFileSync(resolve(root, configName), `${JSON.stringify({ ...cfg, include: groupA }, null, 2)}\n`, 'utf8')
+  writeFileSync(resolve(root, newName), `${JSON.stringify({ ...cfg, include: groupB }, null, 2)}\n`, 'utf8')
+  // 失效硬化（对齐 gen-slices writeSlice：改配置即删根 buildinfo，杜绝陈旧 up-to-date 假绿）
+  for (const written of [configName, newName]) {
+    try { unlinkSync(resolve(root, written.replace(/\.json$/, '.tsbuildinfo'))) } catch { /* 不存在即无需清 */ }
+  }
 
   const sharedCount = include.filter(isShared).length
-  report.push(
-    `${configName} -> ${newName} | shared=${sharedCount} pool=${pool.length} | half ${groupA.length}/${groupB.length} entries (incl shared)`,
-  )
+  const line = `${configName} -> ${newName} | shared=${sharedCount} pool=${pool.length} | half ${groupA.length}/${groupB.length} entries (incl shared)`
+  return { newName, line }
 }
-console.log(report.join('\n'))
-console.log(`SPLIT_DONE ${TARGETS.length} targets`)
+
+if (import.meta.main) {
+  const report: string[] = []
+  for (const configName of TARGETS) report.push(splitSlice(configName).line)
+  console.log(report.join('\n'))
+  console.log(`SPLIT_DONE ${TARGETS.length} targets`)
+}

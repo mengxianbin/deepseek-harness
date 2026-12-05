@@ -1,7 +1,16 @@
 /**
  * mainline-split-1130 再拆版分片 tsconfig 生成器（2026-12-03 毕业入库：升级重切工具随仓走；产物 tsconfig.split.*.json 亦入库）。
  *
- * 用法：`pnpm exec tsx scripts/gen-slices.ts`
+ * 用法：
+ *   全量：`pnpm exec tsx scripts/gen-slices.ts`（完整重跑顺序见下方三轮注；
+ *         全量 regen 前置毕业表 = `scripts/gen-slices-graduation.md`）
+ *   增量：`pnpm exec tsx scripts/gen-slices.ts --incremental [--files a.ts,b.ts] [--dry-run]`
+ *         —— 新 case 只动受影响片（A 案，gen-slices-incremental-1204）：无 `--files`
+ *         时从 `git diff` 派生新增/删除；只读写锚定片，超硬停线片调 split-over
+ *         局部再拆 + 自动贴 driver 两表；手工修正面（web-e2e.4 exclude 等）天然保护。
+ *   核对：`pnpm exec tsx scripts/gen-slices.ts --verify-only`
+ *         —— 不变量读数（并集无洞 / 车引 / seeds / 预算 / 盘面==导出），只读不写。
+ *   ⛔ spec 断言不放宽：盘面红的处置 = 跑增量入口或全量 regen，不是改断言。
  *
  * 产出 `tsconfig.split.<family>.<n>.json`（host 三族 web-e2e/pkg-tests/scripts-misc +
  * client；**片数自动**，2026-12-02 缩片 B 案起不再受 driver 既定片数约束，产出片名
@@ -22,11 +31,13 @@
  *     host exclude 单减车引行 / client 3 条——extends 会把 exclude 泄进解析态，
  *     必须显式重声明）、references（全量——extends 不继承 references）。
  */
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import ts from 'typescript'
-import { hostSliceFamily } from './typecheck-split.ts'
-import type { HostSliceFamily } from './typecheck-split.ts'
+import { hostSliceFamily, sliceFamily } from './typecheck-split.ts'
+import type { HostSliceFamily, SliceFamily } from './typecheck-split.ts'
+import { splitSlice } from './split-over.ts'
 
 const root = resolve(import.meta.dirname, '..')
 /** 145（2026-12-02 lead 裁定「缩片」B 案）：有机 `tsc -b` 实测 19/19 片超 1228.8MB 红线 → 目标 ≤145 解析文件/片。 */
@@ -475,78 +486,475 @@ function verify(configs: readonly string[], whole: Set<string>, label: string): 
   if (missing.length > 0) oversize.push(`${label} 并集漏 ${String(missing.length)} 文件`)
 }
 
-// ---------- 1. Host 三族 ----------
-console.log('== host 三族条目细化 + 装箱 ==')
-const hostEntriesByFamily = new Map<HostSliceFamily, string[]>()
-for (const entry of host.include) {
-  const family = hostSliceFamily(entry)
-  const list = hostEntriesByFamily.get(family) ?? []
-  list.push(...entriesFor(host, entry))
-  hostEntriesByFamily.set(family, list)
-}
-const producedHost: string[] = []
-for (const family of ['web-e2e', 'pkg-tests', 'scripts-misc'] as const) {
-  const entries = hostEntriesByFamily.get(family)
-  if (entries === undefined) throw new Error(`gen-slices: 族 ${family} 缺条目`)
-  const unique = [...new Set(entries)]
-  const packed = packEntries(unique, host, `host/${family}`)
-  packed.forEach((include, i) => {
-    const config = `tsconfig.split.${family}.${i + 1}.json`
-    producedHost.push(config)
+function fullRegen(): void {
+  // ---------- 1. Host 三族 ----------
+  console.log('== host 三族条目细化 + 装箱 ==')
+  const hostEntriesByFamily = new Map<HostSliceFamily, string[]>()
+  for (const entry of host.include) {
+    const family = hostSliceFamily(entry)
+    const list = hostEntriesByFamily.get(family) ?? []
+    list.push(...entriesFor(host, entry))
+    hostEntriesByFamily.set(family, list)
+  }
+  const producedHost: string[] = []
+  for (const family of ['web-e2e', 'pkg-tests', 'scripts-misc'] as const) {
+    const entries = hostEntriesByFamily.get(family)
+    if (entries === undefined) throw new Error(`gen-slices: 族 ${family} 缺条目`)
+    const unique = [...new Set(entries)]
+    const packed = packEntries(unique, host, `host/${family}`)
+    packed.forEach((include, i) => {
+      const config = `tsconfig.split.${family}.${i + 1}.json`
+      producedHost.push(config)
+      const seeds = seedsFor(config)
+      if (seeds.length > 0) console.log(`  补种 ${config}: ${String(seeds.length)} 条`)
+      writeSlice(config, host, './tsconfig.host.json',
+        [...new Set([...include, VEHICLE, ...seeds])], host.exclude.filter(e => e !== VEHICLE))
+    })
+  }
+
+  // ---------- 2. Client 片（片数自动） ----------
+  console.log('== client 条目细化 + 装箱 ==')
+  const clientEntries: string[] = []
+  for (const entry of client.include) clientEntries.push(...entriesFor(client, entry))
+  const clientPacked = packEntries([...new Set(clientEntries)], client, 'client')
+  const producedClient: string[] = []
+  clientPacked.forEach((include, i) => {
+    const config = `tsconfig.split.client.${i + 1}.json`
+    producedClient.push(config)
     const seeds = seedsFor(config)
     if (seeds.length > 0) console.log(`  补种 ${config}: ${String(seeds.length)} 条`)
-    writeSlice(config, host, './tsconfig.host.json',
-      [...new Set([...include, VEHICLE, ...seeds])], host.exclude.filter(e => e !== VEHICLE))
+    // run15 裁点二 A（lead 2026-12-02 批，B 实测 api 文件在程序内）：种子数组前置于打包条目——
+    // 对齐主干 tsconfig.client.json「client 侧 ISessions 先到」语义（Context.sessions 双增强先到先得）。
+    // 仅改 client 装配行；host 行不动（host 种子无同键冲突，缩小扰动面）。
+    writeSlice(config, client, './tsconfig.client.json', [...new Set([...seeds, ...include])], client.exclude)
   })
+  const producedAll = new Set([...producedHost, ...producedClient])
+
+  // ---------- 3. 清孤儿（不在本次产出清单的盘面分片配置） ----------
+  for (const name of readdirSync(root)) {
+    if (!/^tsconfig\.split\..+\.json$/.test(name)) continue
+    if (producedAll.has(name)) continue
+    unlinkSync(resolve(root, name))
+    console.log(`== 清孤儿配置 ${name} ==`)
+  }
+
+  // ---------- 4. 解析态核对 ----------
+  console.log('== 解析态核对 ==')
+  const hostUnion = new Set<string>()
+  for (const entry of host.include) for (const file of filesOf(host, entry)) hostUnion.add(file)
+  verify(producedHost, hostUnion, 'host')
+  const clientUnion = new Set<string>()
+  for (const entry of client.include) for (const file of filesOf(client, entry)) clientUnion.add(file)
+  verify(producedClient, clientUnion, 'client')
+
+  console.log('\n== driver 片表更新建议（贴 scripts/typecheck-split.ts 两表；absorb/驱动导入同表） ==')
+  console.log('HOST_SLICE_CONFIGS = [')
+  for (const config of producedHost) console.log(`  '${config}',`)
+  console.log(']')
+  console.log('CLIENT_SLICE_CONFIGS = [')
+  for (const config of producedClient) console.log(`  '${config}',`)
+  console.log(']')
+
+  if (oversize.length > 0) {
+    console.log('\n!! 停点/告警：')
+    for (const item of oversize) console.log(`  - ${item}`)
+    process.exitCode = 1
+  } else {
+    console.log(`\ngen-slices: 全部片 ≤${String(HARD_BUDGET)} 硬停线 且并集全覆盖 ✓（>${String(BUDGET)} 的片见上方豁免线行）`)
+  }
 }
 
-// ---------- 2. Client 片（片数自动） ----------
-console.log('== client 条目细化 + 装箱 ==')
-const clientEntries: string[] = []
-for (const entry of client.include) clientEntries.push(...entriesFor(client, entry))
-const clientPacked = packEntries([...new Set(clientEntries)], client, 'client')
-const producedClient: string[] = []
-clientPacked.forEach((include, i) => {
-  const config = `tsconfig.split.client.${i + 1}.json`
-  producedClient.push(config)
-  const seeds = seedsFor(config)
-  if (seeds.length > 0) console.log(`  补种 ${config}: ${String(seeds.length)} 条`)
-  // run15 裁点二 A（lead 2026-12-02 批，B 实测 api 文件在程序内）：种子数组前置于打包条目——
-  // 对齐主干 tsconfig.client.json「client 侧 ISessions 先到」语义（Context.sessions 双增强先到先得）。
-  // 仅改 client 装配行；host 行不动（host 种子无同键冲突，缩小扰动面）。
-  writeSlice(config, client, './tsconfig.client.json', [...new Set([...seeds, ...include])], client.exclude)
-})
-const producedAll = new Set([...producedHost, ...producedClient])
+// ===================== 增量模式（gen-slices-incremental-1204 · A 案） =====================
+//
+// 新 case 只动受影响片：新文件 F → 聚合 include 条目 E → 族内定家（已被某片解析
+// 覆盖 = 零改动；未覆盖 = 兄弟锚定到该族的一片，不重装箱、无贪心级联漂移）→ 只往
+// 该片 include 追加 F（host 插在车引前 / client 追加在尾 = 生成器装配形状）→ 解析
+// 超硬停线 → 复用 split-over.splitSlice 局部再拆 + 自动贴 driver 两表（spec ⑥
+// 盘面==导出）。增量只读写触片 JSON —— 手工修正面（web-e2e.4 exclude 手改、
+// pkg-tests.45/52 absorb 补种等）天然保护；全量 regen 仍是重置工具，其前置毕业表
+// = scripts/gen-slices-graduation.md。
+// ⛔ spec 断言不放宽：盘面红的处置 = 跑本增量入口或全量 regen，不是改断言。
 
-// ---------- 3. 清孤儿（不在本次产出清单的盘面分片配置） ----------
-for (const name of readdirSync(root)) {
-  if (!/^tsconfig\.split\..+\.json$/.test(name)) continue
-  if (producedAll.has(name)) continue
-  unlinkSync(resolve(root, name))
-  console.log(`== 清孤儿配置 ${name} ==`)
+/** 路径 glob 匹配（`**` = 零或多段；其余段复用上方 segMatches）。 */
+function pathMatches(pattern: string, file: string): boolean {
+  const p = pattern.split('/')
+  const f = file.split('/')
+  const walk = (i: number, j: number): boolean => {
+    if (i === p.length) return j === f.length
+    const seg = p[i]
+    if (seg === undefined) return false
+    if (seg === '**') return walk(i + 1, j) || (j < f.length && walk(i, j + 1))
+    if (j >= f.length) return false
+    return segMatches(seg, f[j] ?? '') && walk(i + 1, j + 1)
+  }
+  return walk(0, 0)
 }
 
-// ---------- 4. 解析态核对 ----------
-console.log('== 解析态核对 ==')
-const hostUnion = new Set<string>()
-for (const entry of host.include) for (const file of filesOf(host, entry)) hostUnion.add(file)
-verify(producedHost, hostUnion, 'host')
-const clientUnion = new Set<string>()
-for (const entry of client.include) for (const file of filesOf(client, entry)) clientUnion.add(file)
-verify(producedClient, clientUnion, 'client')
-
-console.log('\n== driver 片表更新建议（贴 scripts/typecheck-split.ts 两表；absorb/驱动导入同表） ==')
-console.log('HOST_SLICE_CONFIGS = [')
-for (const config of producedHost) console.log(`  '${config}',`)
-console.log(']')
-console.log('CLIENT_SLICE_CONFIGS = [')
-for (const config of producedClient) console.log(`  '${config}',`)
-console.log(']')
-
-if (oversize.length > 0) {
-  console.log('\n!! 停点/告警：')
-  for (const item of oversize) console.log(`  - ${item}`)
-  process.exitCode = 1
-} else {
-  console.log(`\ngen-slices: 全部片 ≤${String(HARD_BUDGET)} 硬停线 且并集全覆盖 ✓（>${String(BUDGET)} 的片见上方豁免线行）`)
+/** 盘面 `tsconfig.split.*.json`（与 spec ⑥ 同一正则；族名字典序、族内按号升序）。 */
+function onDiskSlices(): string[] {
+  return readdirSync(root)
+    .filter(name => /^tsconfig\.split\..+\.json$/.test(name))
+    .map((name) => {
+      const matched = /\.(\d+)\.json$/.exec(name)
+      return { name, family: sliceFamily(name), n: matched?.[1] === undefined ? 0 : Number(matched[1]) }
+    })
+    .sort((a, b) => a.family.localeCompare(b.family) || a.n - b.n)
+    .map(item => item.name)
 }
+
+const resolvedCache = new Map<string, Set<string>>()
+const includeCache = new Map<string, string[]>()
+
+/** 读一份分片配置（slice JSON 无注释；键序保持 = 改写只动 include）。 */
+function readSliceCfg(config: string): { include: string[]; [key: string]: unknown } {
+  const loaded = ts.readConfigFile(resolve(root, config), f => ts.sys.readFile(f))
+  if (loaded.error !== undefined) throw new Error(`${config}: ${ts.flattenDiagnosticMessageText(loaded.error.messageText, '\n')}`)
+  const cfg = loaded.config as { include?: unknown }
+  if (!Array.isArray(cfg.include)) throw new Error(`${config}: include 非数组`)
+  return cfg as { include: string[]; [key: string]: unknown }
+}
+
+function invalidate(config: string): void {
+  resolvedCache.delete(config)
+  includeCache.delete(config)
+}
+
+/** 一份分片的 include（读缓存；写后失效）。 */
+function includeOf(config: string): string[] {
+  const cached = includeCache.get(config)
+  if (cached !== undefined) return cached
+  const include = readSliceCfg(config).include
+  includeCache.set(config, include)
+  return include
+}
+
+/** 一份分片的解析态文件（posix 仓相对；读缓存；写后失效）。 */
+function resolvedOf(config: string): Set<string> {
+  const cached = resolvedCache.get(config)
+  if (cached !== undefined) return cached
+  const parsed = ts.getParsedCommandLineOfConfigFile(resolve(root, config), {}, {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: (d) => { throw new Error(`${config}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`) },
+  })
+  const files = new Set((parsed?.fileNames ?? []).map(f => f.replace(/\\/g, '/')))
+  resolvedCache.set(config, files)
+  return files
+}
+
+/** 改写一份分片 JSON（只动 include）+ 删根 buildinfo（对齐 writeSlice 失效硬化）。 */
+function writeSliceJson(config: string, cfg: object): void {
+  writeFileSync(resolve(root, config), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8')
+  try { unlinkSync(resolve(root, config.replace(/\.json$/, '.tsbuildinfo'))) } catch { /* 无 buildinfo 即无需清 */ }
+  invalidate(config)
+}
+
+interface Covering {
+  readonly aggregateName: 'host' | 'client'
+  readonly entry: string
+}
+
+/** F 的绝对 posix 形（filesOf/resolvedOf 的 fileNames 是绝对路径，判定须同形）。 */
+function absPosix(f: string): string {
+  return resolve(root, f).replace(/\\/g, '/')
+}
+
+/** F 命中的聚合条目（模式命中 + 解析确认；只命中模式、被 exclude 面挡住的单列）。 */
+function coveringEntries(f: string): { hits: Covering[]; patternOnly: string[] } {
+  const abs = absPosix(f)
+  const hits: Covering[] = []
+  const patternOnly: string[] = []
+  for (const [aggregateName, base] of [['host', host], ['client', client]] as const) {
+    for (const entry of base.include) {
+      if (!pathMatches(entry, f)) continue
+      if (filesOf(base, entry).has(abs)) hits.push({ aggregateName, entry })
+      else patternOnly.push(`${aggregateName}:${entry}`)
+    }
+  }
+  return { hits, patternOnly }
+}
+
+/** include 条目的字面静态段（遇通配段即止）。 */
+function staticSegs(entry: string): string[] {
+  const out: string[] = []
+  for (const seg of entry.split('/')) {
+    if (/[*?[\]]/.test(seg)) break
+    out.push(seg)
+  }
+  return out
+}
+
+function commonPrefixLen(a: readonly string[], b: readonly string[]): number {
+  let n = 0
+  while (n < a.length && b.length > n && a[n] === b[n]) n += 1
+  return n
+}
+
+/** 兄弟锚定分：片内每条 include 的静态段与 F 的公共前缀段数之和（同分取族内小号）。 */
+function siblingScore(config: string, f: string): number {
+  const fSegs = f.split('/')
+  let score = 0
+  for (const entry of includeOf(config)) score += commonPrefixLen(fSegs, staticSegs(entry))
+  return score
+}
+
+type HomePlan =
+  | { readonly kind: 'covered'; readonly by: string }
+  | { readonly kind: 'append'; readonly home: string }
+
+/** 族内定家：F 已被某片解析覆盖 = 零改动；否则兄弟锚定（分数最高，同分小号）。 */
+function planHome(family: SliceFamily, f: string): HomePlan {
+  const abs = absPosix(f)
+  const slices = onDiskSlices().filter(config => sliceFamily(config) === family)
+  if (slices.length === 0) throw new Error(`gen-slices 增量: 族 ${family} 无盘面分片`)
+  for (const config of slices) if (resolvedOf(config).has(abs)) return { kind: 'covered', by: config }
+  let home = ''
+  let best = -1
+  for (const config of slices) {
+    const score = siblingScore(config, f)
+    if (score > best) { best = score; home = config }
+  }
+  if (home === '') throw new Error(`gen-slices 增量: 族 ${family} 锚定失败`)
+  return { kind: 'append', home }
+}
+
+/** 往一片 include 追加条目（幂等；host 插车引前、client 追加在尾 = 生成器装配形状）。 */
+function appendEntry(config: string, entry: string): boolean {
+  const cfg = readSliceCfg(config)
+  if (cfg.include.includes(entry)) return false
+  const at = cfg.include.indexOf(VEHICLE)
+  if (at >= 0) cfg.include.splice(at, 0, entry)
+  else cfg.include.push(entry)
+  writeSliceJson(config, cfg)
+  return true
+}
+
+/** 新片名贴回 driver 两表（spec ⑥ 盘面==导出；数据行追加，跑面语义零改）。 */
+function addSliceToDriverTable(newName: string): void {
+  const family = sliceFamily(newName)
+  const arrayName = family === 'client' ? 'CLIENT_SLICE_CONFIGS' : 'HOST_SLICE_CONFIGS'
+  const path = resolve(root, 'scripts/typecheck-split.ts')
+  const src = readFileSync(path, 'utf8')
+  if (src.includes(`'${newName}',`)) { console.log(`  driver 表已有 ${newName}（跳过）`); return }
+  const start = src.indexOf(`export const ${arrayName} = [`)
+  if (start < 0) throw new Error(`driver 表未找到 ${arrayName}`)
+  const end = src.indexOf('] as const', start)
+  if (end < 0) throw new Error(`driver 表 ${arrayName} 收口未找到`)
+  const block = src.slice(start, end)
+  const esc = family.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const entryLine = new RegExp(`^  'tsconfig\\.split\\.${esc}\\.\\d+\\.json',$`, 'gm')
+  let last: RegExpExecArray | null = null
+  for (const matched of block.matchAll(entryLine)) last = matched
+  if (last === null || last.index === undefined) throw new Error(`${arrayName} 中无 ${family} 条目行`)
+  const at = start + last.index + last[0].length
+  const out = `${src.slice(0, at)}\n  '${newName}',${src.slice(at)}`
+  writeFileSync(path, out, 'utf8')
+  console.log(`  driver 表已贴 ${newName} → ${arrayName}（spec ⑥ 盘面==导出）`)
+}
+
+/** 从 git diff（工作树 vs HEAD）派生新增/删除的 ts 文件（M 内容修改不动片）。 */
+function gitChanged(): { added: string[]; deleted: string[] } {
+  const norm = (p: string): string => p.replace(/\\/g, '/').replace(/^\.\//, '')
+  const isTs = (p: string): boolean => /\.(ts|tsx|mts|cts)$/.test(p)
+  const added = new Set<string>()
+  const deleted = new Set<string>()
+  const diff = execFileSync('git', ['diff', '--name-status', 'HEAD'], { cwd: root, encoding: 'utf8' })
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.trim() === '') continue
+    const parts = line.split('\t')
+    const status = parts[0] ?? ''
+    const first = parts[1]
+    const second = parts[2]
+    if (status.startsWith('R') || status.startsWith('C')) {
+      if (first !== undefined && isTs(first)) deleted.add(norm(first))
+      if (second !== undefined && isTs(second)) added.add(norm(second))
+    } else if (status === 'D') {
+      if (first !== undefined && isTs(first)) deleted.add(norm(first))
+    } else if (status === 'A') {
+      if (first !== undefined && isTs(first)) added.add(norm(first))
+    }
+    // M = 已在盘文件的内容修改，覆盖关系不变 → 不动片
+  }
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
+  for (const p of untracked.split(/\r?\n/)) {
+    if (p.trim() !== '' && isTs(p)) added.add(norm(p))
+  }
+  return { added: [...added].sort(), deleted: [...deleted].sort() }
+}
+
+/** `--files a,b` / `--files=a,b`（重复 flag 叠加；trim + 正斜杠归一）。 */
+function parseFilesFlag(argv: readonly string[]): string[] | null {
+  const out: string[] = []
+  let found = false
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === undefined) continue
+    if (arg === '--files') {
+      found = true
+      const next = argv[i + 1]
+      if (next !== undefined && !next.startsWith('--')) { out.push(...next.split(',')); i += 1 }
+    } else if (arg.startsWith('--files=')) {
+      found = true
+      out.push(...arg.slice('--files='.length).split(','))
+    }
+  }
+  if (!found) return null
+  const rootPosix = root.replace(/\\/g, '/')
+  const normalize = (p: string): string => {
+    const posix = p.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+    return posix.startsWith(`${rootPosix}/`) ? posix.slice(rootPosix.length + 1) : posix
+  }
+  return [...new Set(out.map(normalize).filter(p => p !== ''))]
+}
+
+/** 从 driver 源文件现读两表（改表后本进程的真值；格式 = 一行一条字面）。 */
+function driverTablesFromSource(): { host: string[]; client: string[] } {
+  const src = readFileSync(resolve(root, 'scripts/typecheck-split.ts'), 'utf8')
+  const grab = (arrayName: string): string[] => {
+    const start = src.indexOf(`export const ${arrayName} = [`)
+    if (start < 0) throw new Error(`driver 表未找到 ${arrayName}`)
+    const end = src.indexOf('] as const', start)
+    if (end < 0) throw new Error(`driver 表 ${arrayName} 收口未找到`)
+    return [...src.slice(start, end).matchAll(/'([^']+)'/g)].map(matched => matched[1] ?? '')
+  }
+  return { host: grab('HOST_SLICE_CONFIGS'), client: grab('CLIENT_SLICE_CONFIGS') }
+}
+
+/** 不变量核对（机检③读数）：并集无洞 / 车引 / seeds / 预算（报告行） / 盘面==导出。 */
+function verifyInvariants(): boolean {
+  let ok = true
+  const disk = onDiskSlices()
+  const hostSlices = disk.filter(config => sliceFamily(config) !== 'client')
+  const clientSlices = disk.filter(config => sliceFamily(config) === 'client')
+
+  const hostAgg = new Set<string>()
+  for (const entry of host.include) for (const file of filesOf(host, entry)) hostAgg.add(file)
+  const hostUnion = new Set<string>()
+  for (const config of hostSlices) for (const file of resolvedOf(config)) hostUnion.add(file)
+  const hostHoles = [...hostAgg].filter(file => !hostUnion.has(file))
+
+  const clientAgg = new Set<string>()
+  for (const entry of client.include) for (const file of filesOf(client, entry)) clientAgg.add(file)
+  const clientUnion = new Set<string>()
+  for (const config of clientSlices) for (const file of resolvedOf(config)) clientUnion.add(file)
+  const clientHoles = [...clientAgg].filter(file => !clientUnion.has(file))
+
+  const vehMissingHost = hostSlices.filter(config => !includeOf(config).includes(VEHICLE))
+  const vehInClient = clientSlices.filter(config => includeOf(config).includes(VEHICLE))
+
+  const seedMissing: string[] = []
+  const seedDeadKeys: string[] = []
+  for (const [config, seeds] of Object.entries(AUGMENTATION_SEEDS)) {
+    if (!disk.includes(config)) { seedDeadKeys.push(config); continue }
+    const include = includeOf(config)
+    for (const seed of seeds) if (!include.includes(seed)) seedMissing.push(`${config} ← ${seed}`)
+  }
+
+  const sizes = disk.map(config => ({ config, n: resolvedOf(config).size }))
+  const over = sizes.filter(item => item.n > HARD_BUDGET)
+  const soft = sizes.filter(item => item.n > BUDGET && item.n <= HARD_BUDGET)
+  const max = sizes.reduce((a, b) => (b.n > a.n ? b : a), { config: '-', n: -1 })
+
+  const tables = driverTablesFromSource()
+  const exported = [...tables.host, ...tables.client]
+  const expSet = new Set(exported)
+  const diskSet = new Set(disk)
+  const orphans = disk.filter(config => !expSet.has(config))
+  const missingExported = exported.filter(config => !diskSet.has(config))
+
+  console.log(`  host 并集: 聚合 ${String(hostAgg.size)} / 片并集 ${String(hostUnion.size)} / 漏 ${String(hostHoles.length)}${hostHoles.length === 0 ? ' ✓' : ` ✗（${hostHoles.slice(0, 5).join(', ')}）`}`)
+  console.log(`  client 并集: 聚合 ${String(clientAgg.size)} / 片并集 ${String(clientUnion.size)} / 漏 ${String(clientHoles.length)}${clientHoles.length === 0 ? ' ✓' : ` ✗（${clientHoles.slice(0, 5).join(', ')}）`}`)
+  console.log(`  车引: host 片含 ${String(hostSlices.length - vehMissingHost.length)}/${String(hostSlices.length)}${vehMissingHost.length === 0 ? ' ✓' : ` ✗ 缺 ${vehMissingHost.join(', ')}`} · client 片含 ${String(vehInClient.length)}/${String(clientSlices.length)}（应 0）${vehInClient.length === 0 ? ' ✓' : ` ✗ ${vehInClient.join(', ')}`}`)
+  console.log(`  seeds: 表 ${String(Object.keys(AUGMENTATION_SEEDS).length)} 键（盘面在位 ${String(Object.keys(AUGMENTATION_SEEDS).length - seedDeadKeys.length)}）· 缺 ${String(seedMissing.length)}${seedMissing.length === 0 ? ' ✓' : ` ✗ ${seedMissing.join('; ')}`}${seedDeadKeys.length > 0 ? ` · 无盘面片（全量 regen 装箱决定）: ${seedDeadKeys.join(', ')}` : ''}`)
+  console.log(`  预算（报告行，不判停）: max ${String(max.n)} (${max.config}) · >${String(HARD_BUDGET)}: ${String(over.length)} [${over.map(item => `${item.config.replace('tsconfig.split.', '')}=${String(item.n)}`).join(', ')}] · ${String(BUDGET)}<≤${String(HARD_BUDGET)}: ${String(soft.length)}`)
+  console.log(`  盘面==导出: ${String(disk.length)} == ${String(exported.length)}${orphans.length === 0 && missingExported.length === 0 ? ' ✓' : ` ✗ 孤儿[${orphans.join(', ')}] 缺[${missingExported.join(', ')}]`}`)
+
+  if (hostHoles.length > 0 || clientHoles.length > 0) ok = false
+  if (vehMissingHost.length > 0 || vehInClient.length > 0) ok = false
+  if (seedMissing.length > 0) ok = false
+  if (orphans.length > 0 || missingExported.length > 0) ok = false
+  console.log(ok ? 'VERIFY_OK' : 'VERIFY_FAIL')
+  return ok
+}
+
+/** `--verify-only`：只读核对（机检③ / 机检⑤对齐读数同源）。 */
+function verifyOnlyMain(): void {
+  console.log('== gen-slices --verify-only：不变量核对（并集/车引/seeds/预算/盘面==导出）==')
+  if (!verifyInvariants()) process.exitCode = 1
+}
+
+/** `--incremental` 主流程：定家 → 追加 → 超线局部再拆 → 不变量核对 → 打印尾步。 */
+function incrementalMain(argv: readonly string[]): void {
+  const dry = argv.includes('--dry-run')
+  const explicit = parseFilesFlag(argv)
+  const changed = explicit !== null ? { added: explicit, deleted: [] as string[] } : gitChanged()
+  console.log(`== gen-slices 增量模式（${dry ? 'dry-run 不落盘' : '落盘'}）：新增候选 ${String(changed.added.length)} / 删除 ${String(changed.deleted.length)} ==`)
+  let failed = false
+  const touched: string[] = []
+
+  for (const f of changed.added) {
+    const { hits, patternOnly } = coveringEntries(f)
+    if (hits.length === 0) {
+      if (patternOnly.length > 0) {
+        console.log(`  ${f}: 命中聚合条目但被 exclude 面挡住（${patternOnly.join(' / ')}）→ 不在 typecheck 面，零改动`)
+      } else {
+        console.error(`  !! ${f} 不被 tsconfig.host.json / tsconfig.client.json 任一 include 覆盖 —— 先补聚合条目（spec 并集断言会红）`)
+        failed = true
+      }
+      continue
+    }
+    const seenFamily = new Set<string>()
+    for (const hit of hits) {
+      const family: SliceFamily = hit.aggregateName === 'client' ? 'client' : hostSliceFamily(hit.entry)
+      if (seenFamily.has(family)) continue
+      seenFamily.add(family)
+      const plan = planHome(family, f)
+      if (plan.kind === 'covered') {
+        console.log(`  ${f} ← ${plan.by} 已覆盖（族 ${family}）零改动`)
+        continue
+      }
+      console.log(`  ${f} → 锚定 ${plan.home}（族 ${family}；聚合条目 ${hit.aggregateName}:${hit.entry}）`)
+      if (dry) continue
+      if (appendEntry(plan.home, f)) touched.push(plan.home)
+      const size = resolvedOf(plan.home).size
+      if (size > HARD_BUDGET) {
+        console.log(`  ⚠ ${plan.home} 解析 ${String(size)} > ${String(HARD_BUDGET)} 硬停线 → 局部 split-over`)
+        const result = splitSlice(plan.home)
+        console.log(`  ${result.line}`)
+        addSliceToDriverTable(result.newName)
+        touched.push(result.newName)
+      }
+    }
+  }
+
+  for (const f of changed.deleted) {
+    let removed = 0
+    for (const config of onDiskSlices()) {
+      if (!includeOf(config).includes(f)) continue
+      console.log(`  删除 ${f} ← ${config} 摘除字面${dry ? '（dry-run 不落盘）' : ''}`)
+      removed += 1
+      if (dry) continue
+      const cfg = readSliceCfg(config)
+      cfg.include = cfg.include.filter(entry => entry !== f)
+      writeSliceJson(config, cfg)
+      touched.push(config)
+    }
+    for (const [config, seeds] of Object.entries(AUGMENTATION_SEEDS)) {
+      if (seeds.includes(f)) console.log(`  ⚠ ${f} 是 ${config} 的 AUGMENTATION_SEEDS 种子 —— 种子表需人工改表（本入口不改表）`)
+    }
+    if (removed === 0) console.log(`  删除 ${f}: 无片引用（零改动）`)
+  }
+
+  if (touched.length > 0) console.log(`  触片 ${String(new Set(touched).size)}：${[...new Set(touched)].join(', ')}`)
+  console.log('== 不变量核对 ==')
+  if (!verifyInvariants()) failed = true
+  if (failed) process.exitCode = 1
+  console.log('\n下一步（设计尾步，按序）：')
+  console.log('  1) pnpm exec tsx scripts/absorb.ts # 只收新红（重活；冻结期按闸规程带豁免 env）')
+  console.log('  2) pnpm exec tsx scripts/heavy-io-gate.ts "vitest run scripts/typecheck-split.spec.ts"   # spec 对账 7/7')
+}
+
+// ---- 入口分发：默认全量；--incremental 增量、--verify-only 不变量核对 ----
+const cliArgs = process.argv.slice(2)
+if (cliArgs.includes('--verify-only')) verifyOnlyMain()
+else if (cliArgs.includes('--incremental')) incrementalMain(cliArgs)
+else fullRegen()

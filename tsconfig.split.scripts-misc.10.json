@@ -12,6 +12,7 @@
     "scripts/gen-persistence-catalog.ts",
     "scripts/gen-session-format-catalog.spec.ts",
     "scripts/gen-slices.ts",
+    "scripts/split-over.ts",
     "scripts/gen-third-party-notices.ts",
     "scripts/gen-translation-brief.ts",
     "scripts/gen-tsconfig-paths.ts",
