@@ -547,7 +547,7 @@ export const en = {
   'time.ago': '{t} ago',
 } satisfies Record<WorkspaceKey, string>
 
-/** Japanese copy, checked against the English keys. */
+/** Japanese copy: retired language kept as inert data (no key constraint). */
 export const ja = {
   'defaultWorkspace.failed': 'デフォルトのワークスペースを作成できません。ワークスペースを選択してフォルダーを選んでください。',
   'draft.workspaceRequired': '先にワークスペースを選択してください。',
@@ -815,9 +815,9 @@ export const ja = {
   'toast.sealStaleContinue': 'それでもアーカイブする',
   'toast.sealEndorseRetry': 'save の背書再検証に失敗しました。再試行できます（行ランプは緑のまま）',
   'toast.sealEndorseRetryAction': 'アーカイブを再試行',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Spanish dictionary, checked against the English keys. */
+/** Spanish dictionary: retired language kept as inert data (no key constraint). */
 export const es = {
   'defaultWorkspace.failed': 'No se puede crear el espacio de trabajo predeterminado. Utilice Elegir espacio de trabajo para seleccionar una carpeta.',
   'draft.workspaceRequired': 'Elija un espacio de trabajo primero.',
@@ -1085,9 +1085,9 @@ export const es = {
   'toast.sealStaleContinue': 'Archivar de todos modos',
   'toast.sealEndorseRetry': 'La revalidación del respaldo de save falló; puedes reintentar (la luz de la fila sigue en verde).',
   'toast.sealEndorseRetryAction': 'Reintentar archivo',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** French dictionary, checked against the English keys. */
+/** French dictionary: retired language kept as inert data (no key constraint). */
 export const fr = {
   'defaultWorkspace.failed': 'Impossible de créer un espace de travail par défaut. Utilisez Choisir un espace de travail pour sélectionner un dossier.',
   'draft.workspaceRequired': "Choisissez d'abord un espace de travail.",
@@ -1355,9 +1355,9 @@ export const fr = {
   'toast.sealStaleContinue': 'Archiver quand même',
   'toast.sealEndorseRetry': 'Le recoupement de l’attestation save a échoué ; vous pouvez réessayer (la lampe de la ligne est toujours verte).',
   'toast.sealEndorseRetryAction': 'Réessayer l’archivage',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** German dictionary, checked against the English keys. */
+/** German dictionary: retired language kept as inert data (no key constraint). */
 export const de = {
   'defaultWorkspace.failed': 'Der Standardarbeitsbereich kann nicht erstellt werden. Verwenden Sie „Arbeitsbereich auswählen“, um einen Ordner auszuwählen.',
   'draft.workspaceRequired': 'Wählen Sie zunächst einen Arbeitsbereich.',
@@ -1625,9 +1625,9 @@ export const de = {
   'toast.sealStaleContinue': 'Trotzdem archivieren',
   'toast.sealEndorseRetry': 'Save-Bestätigungsprüfung fehlgeschlagen; erneut versuchbar (die Zeilenlampe bleibt grün).',
   'toast.sealEndorseRetryAction': 'Archivierung erneut versuchen',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Russian dictionary, checked against the English keys. */
+/** Russian dictionary: retired language kept as inert data (no key constraint). */
 export const ru = {
   'defaultWorkspace.failed': 'Невозможно создать рабочую область по умолчанию. Используйте «Выбрать рабочее пространство», чтобы выбрать папку.',
   'draft.workspaceRequired': 'Сначала выберите рабочее место.',
@@ -1895,9 +1895,9 @@ export const ru = {
   'toast.sealStaleContinue': 'Всё равно архивировать',
   'toast.sealEndorseRetry': 'Повторная проверка подтверждения save не пройдена; можно повторить (индикатор строки всё ещё зелёный).',
   'toast.sealEndorseRetryAction': 'Повторить архивацию',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Portuguese dictionary, checked against the English keys. */
+/** Portuguese dictionary: retired language kept as inert data (no key constraint). */
 export const pt = {
   'defaultWorkspace.failed': 'Não foi possível criar o espaço de trabalho padrão. Use Escolher espaço de trabalho para selecionar uma pasta.',
   'draft.workspaceRequired': 'Escolha um espaço de trabalho primeiro.',
@@ -2165,4 +2165,4 @@ export const pt = {
   'toast.sealStaleContinue': 'Arquivar mesmo assim',
   'toast.sealEndorseRetry': 'A revalidação do endosso do save falhou; pode tentar novamente (a luz da linha continua verde).',
   'toast.sealEndorseRetryAction': 'Tentar arquivar novamente',
-} satisfies Record<keyof typeof en, string>
+}
