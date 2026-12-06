@@ -1,5 +1,6 @@
 /**
- * 四轮按 1150 工作线全压（2026-12-03 用户裁「按1150全压」）· v2。
+ * 四轮按 1150 工作线全压（2026-12-03 用户裁「按1150全压」）· v2；五轮 = r4 残余
+ * ≥1150 的 19 片再对半（2026-12-05 裁「先 save merge， 再继续 r5」）。
  *
  * 背景：方差实测（9/9 冷跑，`.tmp/variance-report.json`）片内极差 max 19.1MB =
  * 波动带 ≈ ±10MB；工作线 1150 = 1200 目标 − ±10 波动 − ~50 升级增长余量。
@@ -16,7 +17,10 @@
  * spec 安全：条目字面消失走 ② 的文件级回退（union ⊇ filesOfEntry 照过）；
  * 车引字面在两半（④）；盘面 == 导出列表由 driver 补条目保证（⑥）。
  *
- * 用法：`pnpm exec tsx scripts/split-over.ts`（幂等保护：新片存在即抛）；
+ * 用法：`pnpm exec tsx scripts/split-over.ts [config ...]`——带参 = 只拆所列片（单片
+ * 重拆入口，如 r5 红片补种后 `… split-over.ts tsconfig.split.client.16.json`）；无参 =
+ * 下表全量（⚠️ 已拆过的轮次禁裸跑：newName=max+1 恒不存在，幂等保护拦不住再切，
+ * 会把半片当全片切碎）。幂等保护：新片存在即抛；
  * `splitSlice(config)` 导出供 `gen-slices.ts --incremental` 超硬停线局部再拆复用
  * （gen-slices-incremental-1204；单片语义与 CLI 全量路径同一函数）。
  */
@@ -26,51 +30,38 @@ import ts from 'typescript'
 
 const root = resolve(import.meta.dirname, '..')
 
-/** 四轮 ≥1150 工作线 35 片（读数 = .tmp/peak-r3.log；裁定「按1150全压」2026-12-03）。
- * 历史：首跑撞 misc.2 pool 0（旧共用规则对再拆失效）→ 修规则；二跑发现 include 重复
+/** 五轮 r4 ≥1150 工作线 19 片（读数 = .tmp/peak-r4.log；裁定「先 save merge， 再继续 r5」2026-12-05）。
+ * 四轮历史：首跑撞 misc.2 pool 0（旧共用规则对再拆失效）→ 修规则；二跑发现 include 重复
  * 条目在输出按出现次数相乘（client.14: 109→47+122）→ 修三处（include 去重 / 按文件
  * 装箱 / 输出 seen 去重）后回滚全量重跑本表。 */
-const TARGETS = [
-  // web-e2e（≥1150：1=1196.4 / 2=1191.1）→ 新 .4/.5
-  'tsconfig.split.web-e2e.1.json',
-  'tsconfig.split.web-e2e.2.json',
-  // pkg-tests（≥1150 共 24 片）→ 新 .36-.59
-  'tsconfig.split.pkg-tests.1.json',
-  'tsconfig.split.pkg-tests.2.json',
-  'tsconfig.split.pkg-tests.4.json',
-  'tsconfig.split.pkg-tests.5.json',
+const DEFAULT_TARGETS = [
+  // pkg-tests（r4 ≥1150 共 11 片）→ 新 .60-.70
   'tsconfig.split.pkg-tests.7.json',
-  'tsconfig.split.pkg-tests.10.json',
-  'tsconfig.split.pkg-tests.12.json',
-  'tsconfig.split.pkg-tests.13.json',
   'tsconfig.split.pkg-tests.14.json',
-  'tsconfig.split.pkg-tests.16.json',
-  'tsconfig.split.pkg-tests.17.json',
-  'tsconfig.split.pkg-tests.19.json',
-  'tsconfig.split.pkg-tests.20.json',
-  'tsconfig.split.pkg-tests.21.json',
-  'tsconfig.split.pkg-tests.22.json',
-  'tsconfig.split.pkg-tests.23.json',
-  'tsconfig.split.pkg-tests.24.json',
-  'tsconfig.split.pkg-tests.26.json',
+  'tsconfig.split.pkg-tests.27.json',
+  'tsconfig.split.pkg-tests.28.json',
   'tsconfig.split.pkg-tests.29.json',
   'tsconfig.split.pkg-tests.30.json',
   'tsconfig.split.pkg-tests.31.json',
-  'tsconfig.split.pkg-tests.32.json',
-  'tsconfig.split.pkg-tests.34.json',
-  'tsconfig.split.pkg-tests.35.json',
-  // scripts-misc（≥1150 共 7 片）→ 新 .9-.15
-  'tsconfig.split.scripts-misc.2.json',
+  'tsconfig.split.pkg-tests.36.json',
+  'tsconfig.split.pkg-tests.44.json',
+  'tsconfig.split.pkg-tests.49.json',
+  'tsconfig.split.pkg-tests.55.json',
+  // scripts-misc（r4 ≥1150 共 7 片）→ 新 .16-.22
   'tsconfig.split.scripts-misc.3.json',
-  'tsconfig.split.scripts-misc.4.json',
-  'tsconfig.split.scripts-misc.5.json',
-  'tsconfig.split.scripts-misc.6.json',
   'tsconfig.split.scripts-misc.7.json',
-  'tsconfig.split.scripts-misc.8.json',
-  // client（≥1150：9=1152.8 / 14=1179.6）→ 新 .16/.17
-  'tsconfig.split.client.9.json',
-  'tsconfig.split.client.14.json',
+  'tsconfig.split.scripts-misc.9.json',
+  'tsconfig.split.scripts-misc.11.json',
+  'tsconfig.split.scripts-misc.12.json',
+  'tsconfig.split.scripts-misc.13.json',
+  'tsconfig.split.scripts-misc.15.json',
+  // client（r4 ≥1150：16=1203.1 含 +21 上下文）→ 新 .18
+  'tsconfig.split.client.16.json',
 ]
+
+// CLI 显式目标覆盖（单片重拆等）；无参 = DEFAULT_TARGETS 全量。
+const argvTargets = process.argv.slice(2).filter(a => !a.startsWith('-'))
+const TARGETS = argvTargets.length > 0 ? argvTargets : DEFAULT_TARGETS
 
 const isGlob = (entry: string) => /[*?[\]]/.test(entry)
 const isTestsPath = (entry: string) => entry.includes('/tests/')

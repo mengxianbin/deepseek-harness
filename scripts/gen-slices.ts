@@ -313,6 +313,56 @@ const AUGMENTATION_SEEDS: Record<string, readonly string[]> = {
     'packages/client/ui-trajectory/src/client/trajectory-contract.ts', // useTrajectory（attachment+workflow-run）
     'packages/client/ui-tool/src/client/contract/slots.ts', // skill-row useDisclosure（round-1 client.4 同片绿证）
   ],
+  // ---- r5 五轮红片补种（2026-12-05 absorb 红 2 确诊 = 再拆斩断声明合并）----
+  // 病根：r4 建 client.16 时种子未镜像进本表 → 五轮对半再拆 genSeeds 取空，增补源
+  // 随池切开（16 缺 resources/contract.ts → useResource TS2353/2322/2339；18 缺
+  // ui-schedule/index.ts → schedule.manager→t TS2322/2352/2375；r4 单片 98 文件全绿为证）。
+  // 处置 = 补键（旧 16 全部 20 条非 tests 增广根两半共用）→ 重拆 → absorb（禁手改 JSON）。
+  'tsconfig.split.client.16.json': [
+    'packages/client/ui-approval/src/client/contract/slots.ts',
+    'packages/client/ui-primitives/src/css-modules.d.ts',
+    'packages/client/resources/src/client/contract.ts', // GlobalStandardProps.useResource（16 红根）
+    'packages/client/ui-schedule/src/client/index.ts', // schedule.manager→t + 槽位（18 红根）
+    'packages/client/ui-sidebar/src/client/contract/slots.ts',
+    'packages/client/ui-conversation/src/client/contract/slots.ts',
+    'packages/client/ui-sidebar-right/src/client/contract/slots.ts',
+    'packages/client/ui-sidebar-right/src/client/contract/params.ts',
+    'packages/client/ui-sidebar-browser/src/client/index.ts',
+    'packages/client/ui-attachment/src/client/index.ts',
+    'packages/client/ui-settings-account/src/client/index.ts',
+    'packages/client/ui-permission-presets/src/client/index.ts',
+    'packages/client/ui-plugin-market/src/client/index.ts',
+    'packages/client/ui-user-questions/src/client/index.ts',
+    'packages/client/ui-conversation/src/client/apply.ts',
+    'packages/client/ui-trajectory/src/client/trajectory-contract.ts',
+    'packages/llm/token-meter/src/projection.ts',
+    'packages/subagent/subagent/src/index.ts',
+    'scripts/shipped-locales.ts',
+    'packages/client/ui-slots/src/index.ts',
+  ],
+  // client.18 镜像键（五轮重拆产物；此后再拆 18 时 genSeeds 可用 —— 同集 20 条）。
+  'tsconfig.split.client.18.json': [
+    'packages/client/ui-approval/src/client/contract/slots.ts',
+    'packages/client/ui-primitives/src/css-modules.d.ts',
+    'packages/client/resources/src/client/contract.ts',
+    'packages/client/ui-schedule/src/client/index.ts',
+    'packages/client/ui-sidebar/src/client/contract/slots.ts',
+    'packages/client/ui-conversation/src/client/contract/slots.ts',
+    'packages/client/ui-sidebar-right/src/client/contract/slots.ts',
+    'packages/client/ui-sidebar-right/src/client/contract/params.ts',
+    'packages/client/ui-sidebar-browser/src/client/index.ts',
+    'packages/client/ui-attachment/src/client/index.ts',
+    'packages/client/ui-settings-account/src/client/index.ts',
+    'packages/client/ui-permission-presets/src/client/index.ts',
+    'packages/client/ui-plugin-market/src/client/index.ts',
+    'packages/client/ui-user-questions/src/client/index.ts',
+    'packages/client/ui-conversation/src/client/apply.ts',
+    'packages/client/ui-trajectory/src/client/trajectory-contract.ts',
+    'packages/llm/token-meter/src/projection.ts',
+    'packages/subagent/subagent/src/index.ts',
+    'scripts/shipped-locales.ts',
+    'packages/client/ui-slots/src/index.ts',
+  ],
 }
 
 /** 取某片的种子（去重、保持表序；未列 = 无种子）。 */

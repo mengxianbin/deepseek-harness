@@ -70,7 +70,8 @@
     "packages/test-support/remote-mock/src/index.ts",
     "packages/api/gateway/tests/browser-credentials.ts",
     "packages/api/session-controller/tests/test-remote.ts",
-    "packages/subagent/subagent/tests/working-directory-fixture.ts"
+    "packages/subagent/subagent/tests/working-directory-fixture.ts",
+    "packages/api/session-controller/tests/session-send-park-visibility.host.spec.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
