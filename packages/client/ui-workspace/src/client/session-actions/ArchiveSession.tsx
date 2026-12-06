@@ -6,6 +6,10 @@
  * seal confirmation an unsealed Session raises: its status line in human
  * wording, the 30-day auto-delete countdown copy, and the optional
  * force-archive reason field (empty submits; the server normalizes it).
+ * Since archive-seal-criteria-1205 the confirmation also renders the rule
+ * tool's expected/actual table whenever the seal-check payload carries one
+ * (falling back to the single status line when it does not) and the reason
+ * field grows with its content instead of clipping at one line.
  * The same entries restore an archived row; the notice a successful archive
  * raises and the diagnostics for Host rejections live in the injected
  * callbacks, not here.
@@ -15,7 +19,7 @@
  * the archive verb alone (§九④ 托管字形 ⚙ 已收编 into dsh-web's tri-state
  * button).
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SessionActivity, SessionActivityItem } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Type-only: the family keys each provider merges; a key this program did not compile takes the generic line.
 import type {} from '@deepseek-ai/dsh-agent/types'
@@ -30,7 +34,7 @@ import type {
   ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionRowActionProps,
 } from '../contract/slots.ts'
-import { isStaleSeal, type SessionSealInfo } from './seal.ts'
+import { isStaleSeal, type SealCriterion, type SessionSealInfo } from './seal.ts'
 import css from '../rows/Rows.module.css'
 import browserCss from '../rows/WorkspaceBrowser.module.css'
 
@@ -96,11 +100,17 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
   const [archiving, setArchiving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const reasonRef = useRef<HTMLTextAreaElement | null>(null)
   // FORK archive-seal-gate-ui-1028: a red seal verdict runs the seal copy and
   // the optional reason field; a stale verdict (raised through the refusal
   // path) keeps the plain stop-and-archive copy and adds only its status line.
   const seal = request.seal
+  const criteria = seal?.criteria
   const forced = seal !== undefined && !isStaleSeal(seal)
+  // The reason field grows to its content (archive-seal-criteria-1205): the
+  // force reason outgrew one line long before it outgrew the dialog, and a
+  // clipped field hides exactly the text the operator is reviewing.
+  useEffect(() => { growReasonField(reasonRef.current) }, [reason])
   const close = () => {
     if (archiving) return
     onSettle()
@@ -127,6 +137,7 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       open
       onClose={close}
       closeLabel={t('close')}
+      className={browserCss.sealDialog ?? ''}
       title={forced ? t('archive.seal.title') : t('archive.confirm.title')}
       description={forced
         ? t('archive.seal.desc', { title: request.displayTitle })
@@ -145,10 +156,16 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
         </>
       )}
     >
-      {seal !== undefined && <div className={browserCss.sealStatus}>{sealStatusLine(seal, t)}</div>}
+      {seal !== undefined && criteria === undefined && (
+        <div className={browserCss.sealStatus}>{sealStatusLine(seal, t)}</div>
+      )}
+      {seal !== undefined && criteria !== undefined && (
+        <SealCriteriaPanel seal={seal} criteria={criteria} t={t} />
+      )}
       {forced && (
-        <input
-          className={`${browserCss.renameInput} ${browserCss.sealReason}`}
+        <textarea
+          ref={reasonRef}
+          className={`${browserCss.renameInput} ${browserCss.sealReason} ${browserCss.sealReasonBox}`}
           value={reason}
           aria-label={t('archive.seal.reason')}
           placeholder={t('archive.seal.reason')}
@@ -192,6 +209,150 @@ function sealStatusLine(seal: SessionSealInfo, t: SessionArchiveConfirmProps['t'
     case 'no-endorsement': return t('archive.seal.status.no-endorsement')
     default: return t('archive.seal.status.unsealed')
   }
+}
+
+/**
+ * Keep the reason field exactly as tall as its content (auto-grow): measure
+ * with the height released, then pin the scroll height, so typed text is never
+ * clipped by a fixed-height field. A field that has not been laid out yet
+ * (jsdom, `display: none`) reports 0 and is left alone.
+ * @param field - the reason textarea, or null before it mounts.
+ */
+function growReasonField(field: HTMLTextAreaElement | null): void {
+  if (field === null || field.scrollHeight === 0) return
+  field.style.height = 'auto'
+  field.style.height = `${field.scrollHeight}px`
+}
+
+/** The state glyph each criterion row marks itself with (no words, no copy). */
+function stateGlyph(state: SealCriterion['state']): string {
+  if (state === 'pass') return '✓'
+  if (state === 'fail') return '✕'
+  return state === 'unreadable' ? '?' : '—'
+}
+
+/** The state tag's localized wording. */
+function stateLabel(state: SealCriterion['state'], t: SessionArchiveConfirmProps['t']): string {
+  if (state === 'pass') return t('archive.seal.criteria.pass')
+  if (state === 'fail') return t('archive.seal.criteria.fail')
+  return state === 'unreadable'
+    ? t('archive.seal.criteria.unreadable')
+    : t('archive.seal.criteria.na')
+}
+
+/**
+ * Whether a dimension blocks the archive and therefore shows its readings
+ * without asking: a failure and an unreadable (fail-closed) reading both
+ * interrupt the archive, a pass and a not-applicable one do not.
+ * @param state - the dimension's outcome.
+ * @returns true for the two blocking states.
+ */
+function blocksArchive(state: SealCriterion['state']): boolean {
+  return state === 'fail' || state === 'unreadable'
+}
+
+/**
+ * The seal confirmation's criteria block (archive-seal-criteria-1205): the
+ * machine verdict line (the server's `verdict · detail` token plus the tally)
+ * over the rule tool's per-dimension table. Every dimension's wording arrives
+ * with the seal-check payload — this renders slots, never copy of its own.
+ * @param seal - the verdict behind the confirmation (carries the token).
+ * @param criteria - the server's dimension table.
+ * @param t - the locale seat.
+ * @returns the block shown above the dialog body.
+ */
+function SealCriteriaPanel({ seal, criteria, t }: {
+  seal: SessionSealInfo
+  criteria: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const passed = criteria.filter(criterion => criterion.state === 'pass').length
+  const failed = criteria.filter(criterion => criterion.state === 'fail').length
+  const unreadable = criteria.filter(criterion => criterion.state === 'unreadable').length
+  const na = criteria.length - passed - failed - unreadable
+  return (
+    <div className={browserCss.sealCriteria}>
+      <div className={browserCss.sealVerdict}>
+        <span className={browserCss.sealVerdictChip}>
+          {seal.detail === undefined ? seal.verdict : `${seal.verdict} · ${seal.detail}`}
+        </span>
+        <span className={browserCss.sealTally}>
+          {t('archive.seal.criteria.tally', { total: criteria.length, passed, failed, unreadable })}
+          {na > 0 ? ` · ${t('archive.seal.criteria.tallyNa', { na })}` : ''}
+        </span>
+      </div>
+      <div className={browserCss.sealPanel} role="group" aria-label={t('archive.seal.criteria.panelLabel')}>
+        {criteria.map((criterion, index) => (
+          <SealCriterionRow key={`${criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One dimension of the table: a blocking state (fail, or the fail-closed
+ * unreadable) is open by default — it is what stops the archive — while a
+ * passing or not-applicable state collapses to its one line and opens on a row
+ * click: the B 版 layout the preview pins.
+ * @param criterion - one row of the server's table.
+ * @param t - the locale seat.
+ * @returns the dimension row.
+ */
+function SealCriterionRow({ criterion, t }: {
+  criterion: SealCriterion
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const blocking = blocksArchive(criterion.state)
+  const [open, setOpen] = useState(false)
+  const expanded = blocking || open
+  const stateClass = criterion.state === 'fail'
+    ? browserCss.sealCriterionFail
+    : criterion.state === 'unreadable'
+      ? browserCss.sealCriterionUnreadable
+      : criterion.state === 'na' ? browserCss.sealCriterionNa : browserCss.sealCriterionPass
+  const head = (
+    <>
+      <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph(criterion.state)}</span>
+      <span className={browserCss.sealCriterionName}>{criterion.name}</span>
+      <span className={browserCss.sealStateTag}>{stateLabel(criterion.state, t)}</span>
+      {!blocking && (
+        <span className={browserCss.sealFold}>
+          {expanded
+            ? `${t('archive.seal.criteria.collapse')} ▴`
+            : `${t('archive.seal.criteria.expected')}/${t('archive.seal.criteria.actual')} · ${t('archive.seal.criteria.expand')} ▾`}
+        </span>
+      )}
+    </>
+  )
+  return (
+    <div className={`${browserCss.sealCriterion} ${stateClass} ${expanded ? browserCss.sealCriterionOpen : ''}`}>
+      {blocking ? (
+        <div className={browserCss.sealCriterionHead}>{head}</div>
+      ) : (
+        <button
+          type="button"
+          className={browserCss.sealCriterionHead}
+          aria-expanded={expanded}
+          onClick={() => { setOpen(value => !value) }}
+        >
+          {head}
+        </button>
+      )}
+      {expanded && (
+        <>
+          <div className={browserCss.sealKv}>
+            <span className={browserCss.sealK}>{t('archive.seal.criteria.expected')}</span>
+            <span className={browserCss.sealV}>{criterion.expected}</span>
+          </div>
+          <div className={browserCss.sealKv}>
+            <span className={browserCss.sealK}>{t('archive.seal.criteria.actual')}</span>
+            <span className={`${browserCss.sealV} ${blocking ? browserCss.sealVNow : ''}`}>{criterion.actual}</span>
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 /**

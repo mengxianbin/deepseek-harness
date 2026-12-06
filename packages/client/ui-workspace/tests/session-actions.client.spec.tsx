@@ -31,6 +31,7 @@ import {
   ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
+import type { SealCriterion } from '../src/client/session-actions/seal.ts'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -475,6 +476,104 @@ describe('SessionArchiveConfirmDialog', () => {
     const { ask } = archiveDialog(stopAndArchiveSession)
     ask([], detail === 'missing' ? { verdict: 'UNSEALED' } : { verdict: 'UNSEALED', detail })
     expect(screen.getByText(line)).toBeTruthy()
+  })
+
+  // archive-seal-criteria-1205: the rule tool's table — a machine verdict line
+  // over one row per dimension, failing dimensions open and the rest folded.
+  // Ids are opaque server tokens (new dimension ids arrive with the gate contract).
+  const criteria: readonly SealCriterion[] = [
+    { id: 'dim-1', name: '① 转录可解', expected: '会话转录可 zstd 解码且事件数 > 0', actual: '解码成功 · 1 284 事件', state: 'pass' },
+    { id: 'dim-2', name: '③ 背书行形态与复算（一票否决）', expected: '背书行七格齐全且每个 hash 可达', actual: 'hash 5e9ab13 不在任一关联仓', state: 'fail' },
+    { id: 'dim-3', name: '⑤ 纪元档', expected: '末次写入 ≥ 哨兵纪元', actual: '豁免不适用', state: 'na' },
+  ]
+
+  it('criteria: the machine token chip, the tally, and the failing dimension open by default', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const dialog = screen.getByRole('dialog', { name: '归档未收口的会话？' })
+    expect(screen.getByText('UNSEALED · no-endorsement')).toBeTruthy()
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeTruthy()
+    expect(screen.getByRole('group', { name: '非法归档判据' })).toBeTruthy()
+    // The failing dimension carries its expected and actual lines and is not a toggle.
+    expect(dialog.textContent).toContain('背书行七格齐全且每个 hash 可达')
+    expect(dialog.textContent).toContain('hash 5e9ab13 不在任一关联仓')
+    expect(screen.queryByRole('button', { name: /背书行形态/ })).toBeNull()
+    // Only the failing dimension is open: one pair of 预期/现状 on screen.
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+    expect(screen.getAllByText('现状')).toHaveLength(1)
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.queryByText('豁免不适用')).toBeNull()
+    expect(screen.getByText('通过')).toBeTruthy()
+    expect(screen.getByText('不通过')).toBeTruthy()
+    expect(screen.getByText('不适用')).toBeTruthy()
+  })
+
+  it('criteria: a folded dimension opens on a row click and folds again', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const row = screen.getByRole<HTMLButtonElement>('button', { name: /① 转录可解/ })
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('解码成功 · 1 284 事件')).toBeTruthy()
+    expect(screen.getAllByText('预期')).toHaveLength(2)
+    expect(screen.getByText('收起 ▴').textContent).toBe('收起 ▴')
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+  })
+
+  it('criteria absent: the single seal status line stays (backward compatible)', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement' })
+    expect(screen.getByText('save 背书复算未通过：背书行缺失或声明 hash 核验失败')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: '非法归档判据' })).toBeNull()
+    expect(screen.queryByText('UNSEALED · no-endorsement')).toBeNull()
+    expect(screen.queryByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeNull()
+  })
+
+  // archive-seal-criteria-1205 × handoff-standard-twolevel-1205: the reader's
+  // fail-closed `unreadable` is a fourth state — its own tag, open by default,
+  // and counted in the tally instead of hiding behind pass/fail.
+  it('criteria: an unreadable dimension opens by default and the tally counts it', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    const table: readonly SealCriterion[] = [
+      { id: 's4', layer: 'session', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
+      { id: 'q1', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
+      { id: 's2', layer: 'session', name: 'S2 ctx 未提交清零', expected: 'git status --porcelain 为空', actual: '0 脏行', state: 'pass' },
+    ]
+    ask([], { verdict: 'UNKNOWN', criteria: table })
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 0 不通过 / 2 读不出（不通过或读不出即拦截）')).toBeTruthy()
+    // Both blocking readings carry their expected/actual lines without a click…
+    expect(screen.queryByRole('button', { name: /S4 转录可读/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Q1 落点在场/ })).toBeNull()
+    expect(screen.getByText('读不出：decode --check 退出码 65')).toBeTruthy()
+    expect(screen.getByText('读不出：板行 ENOENT')).toBeTruthy()
+    expect(screen.getAllByText('读不出')).toHaveLength(2)
+    // …while the passing dimension stays folded behind its one line.
+    const passRow = screen.getByRole<HTMLButtonElement>('button', { name: /S2 ctx 未提交清零/ })
+    expect(passRow.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('0 脏行')).toBeNull()
+    fireEvent.click(passRow)
+    expect(passRow.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('0 脏行')).toBeTruthy()
+  })
+
+  it('criteria: the reason field is an auto-growing textarea that keeps every typed line', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'sentinel-pending', criteria })
+    const field = screen.getByLabelText<HTMLTextAreaElement>('强制归档原因（可选）')
+    expect(field.tagName).toBe('TEXTAREA')
+    const typed = '背书复算失败的 5e9ab13 是 git 探针超时误判\n30 天内补跑 python scripts/git/save-status.py 回填后撤销归档。'
+    fireEvent.change(field, { target: { value: typed } })
+    expect(field.value).toBe(typed)
+    // The field sizes itself from its scroll height; jsdom reports 0 for an
+    // un-laid-out element, so the grow leaves the inline height untouched.
+    expect(field.style.height).toBe('')
   })
 })
 
