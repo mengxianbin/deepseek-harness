@@ -75,6 +75,25 @@ export interface SealCriterion {
   layer?: SealCriterionLayer
   /** The line a line-level reading refers to; absent on session-level items. */
   lineRef?: string
+  /**
+   * Which question of the two-level total program this reading answers —
+   * `s1`–`s4` (session constants) or `q1`–`q6` (the six per-line questions),
+   * archive-handoff-gate-brief-1205 §⑦. Typed as an opaque token on purpose:
+   * the reader also reports rows outside the brief's list (its line-count
+   * information row) and rejecting those would drop a valid whole table, which
+   * is worse than rendering one more row. Ordering, not validity, is what the
+   * panel uses it for; a present-but-blank one fails the table.
+   */
+  question?: string
+  /**
+   * The data sources this question read (e.g. `bindings`, `fsm`, `save-status`,
+   * `debt-scan`, `handoff-check`, `grep-presence`) — archive-handoff-gate-brief-
+   * 1205 §⑦: the former four-member tuple is demoted to a source, not a
+   * dimension. Optional; an empty array is legitimate and the panel shows it as
+   * such, because a question with no listed source is exactly the "under-counted"
+   * case the operator is asked to spot.
+   */
+  sources?: readonly string[]
 }
 
 /** One Session's seal verdict as C1 reports it. */
@@ -141,10 +160,12 @@ const CRITERION_LAYERS: ReadonlySet<SealCriterionLayer> = new Set<SealCriterionL
  * so the honest answer is the no-table one — the row keeps its verdict and the
  * dialog falls back to the single status line. This never drops the row.
  *
- * The handoff reader's two incremental fields ride along when they are present
- * and well formed (`layer` ∈ session|line, `lineRef` a non-blank string); a
- * present-but-malformed one fails the row the same way, and unknown fields are
- * ignored (handoff-standard-twolevel-1205 §五: the door passes the readings
+ * The handoff reader's incremental fields ride along when they are present
+ * and well formed (`layer` ∈ session|line, `lineRef` a non-blank string,
+ * `question` a non-blank token, `sources` an array of non-blank strings — an
+ * empty `sources` array is well formed and means "no source listed"); a
+ * present-but-malformed one fails the table the same way, and unknown fields
+ * are ignored (handoff-standard-twolevel-1205 §五: the door passes the readings
  * through, the client owns no copy of them).
  * @param value - the raw `criteria` field.
  * @returns the parsed table, or nothing when it cannot be trusted as a whole.
@@ -162,6 +183,8 @@ function parseSealCriteria(value: unknown): readonly SealCriterion[] | undefined
       state?: unknown
       layer?: unknown
       lineRef?: unknown
+      question?: unknown
+      sources?: unknown
     }
     if (typeof item.id !== 'string' || item.id === '') return undefined
     if (typeof item.name !== 'string' || typeof item.expected !== 'string' || typeof item.actual !== 'string') return undefined
@@ -170,6 +193,11 @@ function parseSealCriteria(value: unknown): readonly SealCriterion[] | undefined
     if (layer !== undefined && (typeof layer !== 'string' || !CRITERION_LAYERS.has(layer as SealCriterionLayer))) return undefined
     const lineRef = item.lineRef === undefined || item.lineRef === null ? undefined : item.lineRef
     if (lineRef !== undefined && (typeof lineRef !== 'string' || lineRef === '')) return undefined
+    const question = item.question === undefined || item.question === null ? undefined : item.question
+    if (question !== undefined && (typeof question !== 'string' || question === '')) return undefined
+    const sources = item.sources === undefined || item.sources === null ? undefined : item.sources
+    if (sources !== undefined && !Array.isArray(sources)) return undefined
+    if (sources !== undefined && sources.some(source => typeof source !== 'string' || source === '')) return undefined
     const criterion: SealCriterion = {
       id: item.id,
       name: item.name,
@@ -179,6 +207,8 @@ function parseSealCriteria(value: unknown): readonly SealCriterion[] | undefined
     }
     if (layer !== undefined) criterion.layer = layer as SealCriterionLayer
     if (lineRef !== undefined) criterion.lineRef = lineRef
+    if (question !== undefined) criterion.question = question
+    if (sources !== undefined) criterion.sources = Object.freeze([...sources as string[]])
     parsed.push(criterion)
   }
   return Object.freeze(parsed)

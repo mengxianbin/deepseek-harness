@@ -541,10 +541,12 @@ describe('SessionArchiveConfirmDialog', () => {
   // and counted in the tally instead of hiding behind pass/fail.
   it('criteria: an unreadable dimension opens by default and the tally counts it', () => {
     const { ask } = archiveDialog(vi.fn(async () => {}))
+    // Flat (no `layer`) shape: the seal tool's own table. A layered table is
+    // the grouped test below's subject.
     const table: readonly SealCriterion[] = [
-      { id: 's4', layer: 'session', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
-      { id: 'q1', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
-      { id: 's2', layer: 'session', name: 'S2 ctx 未提交清零', expected: 'git status --porcelain 为空', actual: '0 脏行', state: 'pass' },
+      { id: 's4', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
+      { id: 'q1', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
+      { id: 's2', name: 'S2 ctx 未提交清零', expected: 'git status --porcelain 为空', actual: '0 脏行', state: 'pass' },
     ]
     ask([], { verdict: 'UNKNOWN', criteria: table })
     expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 0 不通过 / 2 读不出（不通过或读不出即拦截）')).toBeTruthy()
@@ -561,6 +563,100 @@ describe('SessionArchiveConfirmDialog', () => {
     fireEvent.click(passRow)
     expect(passRow.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText('0 脏行')).toBeTruthy()
+  })
+
+  // archive-handoff-gate-brief-1205 §⑦: a layered table renders the two-level
+  // program — session constants, then one block per anchored line with its six
+  // questions in fixed order (an unreported question stays visible), sources
+  // chips under each question, and line → question two-level folding.
+  it('criteria: a layered table groups by the two-level program and counts every question', () => {
+    const refA = 'content/tech/ai/dsh/tasks.md#alpha-1206'
+    const refB = 'content/tech/ai/dsh/tasks.md#beta-1206'
+    const refC = 'content/tech/ai/dsh/tasks.md#gamma-1206'
+    const row = (
+      question: string, layer: NonNullable<SealCriterion['layer']>, name: string, state: SealCriterion['state'],
+      sources: string[], expected: string, actual: string, lineRef?: string,
+    ): SealCriterion => ({
+      id: question, layer, question, name, state, sources, expected, actual,
+      ...(lineRef === undefined ? {} : { lineRef }),
+    })
+    const session = [
+      row('s1', 'session', 'S1 五清', 'fail', ['handoff-check'], '离场五清', '账清=fail', undefined),
+      row('s2', 'session', 'S2 ctx 清零', 'pass', ['handoff-check'], '未提交 = 0', 'porcelain 空', undefined),
+      row('s3', 'session', 'S3 交接块在场', 'pass', ['grep-presence'], '交接块在场', 'A 段在场', undefined),
+      row('s4', 'session', 'S4 转录可读', 'unreadable', ['handoff-check'], '可解码', '读不出：decode 65', undefined),
+    ]
+    // Line A arrives out of question order (q4 first) and carries a failure
+    // plus an empty source list — the two cases a flat list would hide.
+    const lineA = [
+      row('q4', 'line', 'Q4 还欠什么', 'fail', ['debt', 'handoff-check'], '欠账 = 0', 'count = 3', refA),
+      row('q1', 'line', 'Q1 在哪', 'pass', ['bindings', 'fsm'], '落点在场', 'hash 7fc754ce', refA),
+      row('q2', 'line', 'Q2 做到哪', 'pass', ['e8', 'pushed'], 'done ∧ 入仓', 'state=done · repos=1/1', refA),
+      row('q3', 'line', 'Q3 为什么', 'pass', ['grep-presence'], '判据源在场', '行随注命中', refA),
+      row('q5', 'line', 'Q5 下一步', 'pass', ['handoff-check'], '当前段可定位', '分期 2/4', refA),
+      row('q6', 'line', 'Q6 能不能信', 'unreadable', [], '门禁读数在场', '读不出：debt-scan 挂', refA),
+    ]
+    // Line B stops at q5: q6 never arrived, and the row must still show it.
+    const lineB = ['q1', 'q2', 'q3', 'q4', 'q5'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 在位`, 'pass', ['handoff-check'], '预期', '实际', refB))
+    const lineC = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 绿`, 'pass', ['bindings'], '预期', '实际', refC))
+    const table = [...session, ...lineA, ...lineB, ...lineC]
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria: table })
+
+    // Layer one: the session block and one header per anchored line, each with
+    // its own tally, so the operator can count the dimensions per block.
+    const sessionGroup = screen.getByRole('group', { name: '会话级（常数项）' })
+    expect(screen.getByText('4 项 · 2 通过 / 1 不通过 / 1 读不出')).toBeTruthy()
+    expect(sessionGroup.textContent).toContain('账清=fail')
+    expect(screen.queryByText('porcelain 空')).toBeNull()   // pass row folded
+    expect(screen.getByRole('button', { name: /alpha-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: /beta-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    // A line with every question present and nothing blocking folds to one line.
+    expect(screen.getByRole('button', { name: /gamma-1206/ }).getAttribute('aria-expanded')).toBe('false')
+
+    // Layer two: fixed question order, payload order notwithstanding.
+    const groupA = screen.getByRole('group', { name: refA })
+    const order = ['Q1 在哪', 'Q2 做到哪', 'Q3 为什么', 'Q4 还欠什么', 'Q5 下一步', 'Q6 能不能信']
+    const text = groupA.textContent ?? ''
+    const marks = order.map(name => text.indexOf(name))
+    expect(marks.every(index => index >= 0)).toBe(true)
+    expect(marks).toEqual([...marks].sort((left, right) => left - right))
+    expect(screen.getAllByText('6 项 · 4 通过 / 1 不通过 / 1 读不出')).toHaveLength(1)
+
+    // Layer three: the sources a failing question read — the demoted four-member
+    // tuple rides here, expanded by default because the row blocks.
+    expect(screen.getByText('debt')).toBeTruthy()
+    expect(screen.getAllByText('handoff-check').length).toBeGreaterThan(0)
+
+    // An unreported question renders as its own unreadable row, not a gap, and
+    // the line's tally counts that empty slot (6 items, 1 unreadable).
+    expect(screen.getAllByText('该问未报出')).toHaveLength(1)
+    expect(screen.getByText('q6')).toBeTruthy()
+    expect(screen.getByText('6 项 · 5 通过 / 0 不通过 / 1 读不出')).toBeTruthy()
+
+    // Opening a passing question reveals its sources — the empty list that makes
+    // an under-counted question visible instead of silent.
+    const lineBq4 = screen.getByRole<HTMLButtonElement>('button', { name: /Q4 在位/ })
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineBq4)
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('未列数据源')).toBeTruthy()
+
+    // Line → question: folding a passing question opens its readings.
+    const folded = screen.getByRole<HTMLButtonElement>('button', { name: /beta-1206/ })
+      .parentElement!.querySelectorAll('button')[1]!
+    expect(folded.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(folded)
+    expect(folded.getAttribute('aria-expanded')).toBe('true')
+    // And the whole green line opens on its header click.
+    const lineCHeader = screen.getByRole('button', { name: /gamma-1206/ })
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineCHeader)
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('true')
+    const groupC = screen.getByRole('group', { name: refC })
+    expect(groupC.textContent).toContain('Q6 绿')
   })
 
   it('criteria: the reason field is an auto-growing textarea that keeps every typed line', () => {

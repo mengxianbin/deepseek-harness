@@ -125,8 +125,17 @@ describe('requestSealCheck (contract C1)', () => {
       { id: 'bad-layer', verdict: 'DONE', criteria: [{ ...good, layer: 'tree' }] },
       { id: 'blank-line-ref', verdict: 'DONE', criteria: [{ ...good, layer: 'line', lineRef: '' }] },
       { id: 'bad-line-ref', verdict: 'DONE', criteria: [{ ...good, lineRef: 7 }] },
+      { id: 'blank-question', verdict: 'DONE', criteria: [{ ...good, question: '' }] },
+      { id: 'bad-question', verdict: 'DONE', criteria: [{ ...good, question: 42 }] },
+      { id: 'bad-sources', verdict: 'DONE', criteria: [{ ...good, sources: 'bindings' }] },
+      { id: 'bad-sources-item', verdict: 'DONE', criteria: [{ ...good, sources: ['bindings', ''] }] },
+      { id: 'bad-sources-entry', verdict: 'DONE', criteria: [{ ...good, sources: [1] }] },
     ] })))
-    const ids = ['bad-state', 'bad-item', 'not-an-array', 'empty', 'no-text', 'no-id', 'blank-id', 'bad-layer', 'blank-line-ref', 'bad-line-ref']
+    const ids = [
+      'bad-state', 'bad-item', 'not-an-array', 'empty', 'no-text', 'no-id', 'blank-id',
+      'bad-layer', 'blank-line-ref', 'bad-line-ref', 'blank-question', 'bad-question',
+      'bad-sources', 'bad-sources-item', 'bad-sources-entry',
+    ]
     const seals = await requestSealCheck(ids.map(sid))
     expect(seals).not.toBeNull()
     expect(seals!.size).toBe(ids.length)
@@ -151,6 +160,30 @@ describe('requestSealCheck (contract C1)', () => {
     const seals = await requestSealCheck([sid('one')])
     expect(seals!.get(sid('one'))).toEqual({ verdict: 'UNKNOWN', criteria: readings })
     expect(Object.keys(seals!.get(sid('one'))!)).toEqual(['verdict', 'criteria'])
+  })
+
+  // archive-handoff-gate-brief-1205 §⑦: the question token and the source list
+  // ride the readings — an empty source list is well formed (it is the visible
+  // "under-counted" case) and the four-member tuple appears only as a source.
+  it('keeps the question token and the source list, an empty one included', async () => {
+    const readings = [
+      {
+        id: 'q2', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', question: 'q2',
+        name: 'Q2 做到哪', expected: 'state=done 且 history 含 E8', actual: 'state=done · repos=1/1',
+        state: 'pass', sources: ['e8', 'pushed'],
+      },
+      {
+        id: 'q3', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', question: 'q3',
+        name: 'Q3 为什么', expected: '判据源段在场', actual: '在场（行随注命中）',
+        state: 'pass', sources: [],
+      },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'one', verdict: 'UNSEALED', criteria: readings },
+    ] })))
+    const seals = await requestSealCheck([sid('one')])
+    expect(seals!.get(sid('one'))).toEqual({ verdict: 'UNSEALED', criteria: readings })
+    expect(seals!.get(sid('one'))!.criteria![1]?.sources).toEqual([])
   })
 
   it('parses a table beside unknown extra fields without swallowing them into the row', async () => {

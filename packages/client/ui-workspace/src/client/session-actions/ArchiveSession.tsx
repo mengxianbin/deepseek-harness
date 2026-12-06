@@ -251,11 +251,133 @@ function blocksArchive(state: SealCriterion['state']): boolean {
   return state === 'fail' || state === 'unreadable'
 }
 
+/** The total program's session-level questions, in the order the panel lists them. */
+const SESSION_QUESTIONS = ['s1', 's2', 's3', 's4']
+
+/** One line's six questions, in the order the panel lists them (never skipped). */
+const LINE_QUESTIONS = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']
+
+/** One line's readings, keyed by the line the reader anchored them to. */
+type SealLineGroup = { lineRef: string; items: readonly SealCriterion[] }
+
+/** How many items of a state the tally line counts. */
+function tallyOf(items: readonly SealCriterion[]): {
+  total: number
+  passed: number
+  failed: number
+  unreadable: number
+} {
+  const passed = items.filter(item => item.state === 'pass').length
+  const failed = items.filter(item => item.state === 'fail').length
+  const unreadable = items.filter(item => item.state === 'unreadable').length
+  return { total: items.length, passed, failed, unreadable }
+}
+
+/**
+ * One block's tally, counting the questions the payload never reported as
+ * unreadable slots: the header then says "6 items / 1 unreadable" for five
+ * readings, which is exactly the gap an operator is counting for.
+ * @param items - the block's readings.
+ * @param missing - how many of the block's fixed questions arrived as nothing.
+ * @returns the tally the header prints.
+ */
+function blockTally(
+  items: readonly SealCriterion[],
+  missing: number,
+): {
+  total: number
+  passed: number
+  failed: number
+  unreadable: number
+} {
+  const base = tallyOf(items)
+  return { ...base, total: base.total + missing, unreadable: base.unreadable + missing }
+}
+
+/**
+ * Rank one reading for its block's fixed order: a question of the program keeps
+ * its place, anything else (a token the client does not know, or no `question`
+ * at all) keeps the payload's order after them — sorted last, never dropped, so
+ * an unexpected extra row is visible instead of vanishing.
+ * @param criterion - one reading.
+ * @param order - the fixed question order for this block.
+ * @returns the sort rank.
+ */
+function questionRank(criterion: SealCriterion, order: readonly string[]): number {
+  if (criterion.question === undefined) return order.length
+  const index = order.indexOf(criterion.question)
+  return index === -1 ? order.length : index
+}
+
+/**
+ * Split a structured table (one that carries `layer`) into its two-level
+ * program: the session-constant block, and one group per anchored line in
+ * payload order. Rows without a line anchor read as the block's own line.
+ * @param criteria - the parsed table.
+ * @returns the session rows and the line groups.
+ */
+function splitByLayer(criteria: readonly SealCriterion[]): {
+  session: readonly SealCriterion[]
+  lines: readonly SealLineGroup[]
+} {
+  const session: SealCriterion[] = []
+  const buckets = new Map<string, SealCriterion[]>()
+  for (const criterion of criteria) {
+    const lineAnchored = criterion.layer === 'line'
+      || (criterion.layer === undefined && criterion.lineRef !== undefined)
+    if (!lineAnchored) {
+      session.push(criterion)
+      continue
+    }
+    const key = criterion.lineRef ?? ''
+    const bucket = buckets.get(key)
+    if (bucket === undefined) buckets.set(key, [criterion])
+    else bucket.push(criterion)
+  }
+  return { session, lines: [...buckets].map(([lineRef, items]) => ({ lineRef, items })) }
+}
+
+/**
+ * Sort one block into the fixed question order and name the questions the
+ * payload did not report. A missing question renders as its own row rather
+ * than disappearing — an omitted question is precisely the "under-counted"
+ * reading the operator cannot spot otherwise.
+ * @param items - the block's readings.
+ * @param order - the fixed question order for this block.
+ * @returns the ordered readings and the question tokens with no reading.
+ */
+function orderBlock(
+  items: readonly SealCriterion[],
+  order: readonly string[],
+): { ordered: readonly SealCriterion[]; missing: readonly string[] } {
+  const ordered = [...items].sort((left, right) => questionRank(left, order) - questionRank(right, order))
+  const present = new Set(ordered.map(item => item.question))
+  return { ordered, missing: order.filter(token => !present.has(token)) }
+}
+
+/**
+ * One line's verdict, recomputed from its readings the same way the server's
+ * binary AND does: any failure fails, else any fail-closed unreadable reads as
+ * unreadable, else it passes (or is not applicable).
+ * @param items - the line's readings.
+ * @returns the state the line header marks.
+ */
+function lineVerdict(items: readonly SealCriterion[]): SealCriterion['state'] {
+  if (items.some(item => item.state === 'fail')) return 'fail'
+  if (items.some(item => item.state === 'unreadable')) return 'unreadable'
+  return items.some(item => item.state === 'pass') ? 'pass' : 'na'
+}
+
 /**
  * The seal confirmation's criteria block (archive-seal-criteria-1205): the
  * machine verdict line (the server's `verdict · detail` token plus the tally)
- * over the rule tool's per-dimension table. Every dimension's wording arrives
- * with the seal-check payload — this renders slots, never copy of its own.
+ * over the rule tool's readings. A table that carries `layer` is the two-level
+ * program of archive-handoff-gate-brief-1205 §⑦ and renders grouped — session
+ * constants as one block, one block per anchored line with its six questions —
+ * so the operator can count the dimensions and spot an over- or under-count; a
+ * table without `layer` (the seal tool's own five-dim shape) keeps the flat
+ * single-level list. Every reading's wording arrives with the payload — this
+ * renders slots, never copy of its own.
  * @param seal - the verdict behind the confirmation (carries the token).
  * @param criteria - the server's dimension table.
  * @param t - the locale seat.
@@ -266,10 +388,10 @@ function SealCriteriaPanel({ seal, criteria, t }: {
   criteria: readonly SealCriterion[]
   t: SessionArchiveConfirmProps['t']
 }) {
-  const passed = criteria.filter(criterion => criterion.state === 'pass').length
-  const failed = criteria.filter(criterion => criterion.state === 'fail').length
-  const unreadable = criteria.filter(criterion => criterion.state === 'unreadable').length
-  const na = criteria.length - passed - failed - unreadable
+  const tally = tallyOf(criteria)
+  const na = tally.total - tally.passed - tally.failed - tally.unreadable
+  const grouped = criteria.some(criterion => criterion.layer !== undefined)
+  const { session, lines } = grouped ? splitByLayer(criteria) : { session: criteria, lines: [] }
   return (
     <div className={browserCss.sealCriteria}>
       <div className={browserCss.sealVerdict}>
@@ -277,14 +399,136 @@ function SealCriteriaPanel({ seal, criteria, t }: {
           {seal.detail === undefined ? seal.verdict : `${seal.verdict} · ${seal.detail}`}
         </span>
         <span className={browserCss.sealTally}>
-          {t('archive.seal.criteria.tally', { total: criteria.length, passed, failed, unreadable })}
+          {t('archive.seal.criteria.tally', tally)}
           {na > 0 ? ` · ${t('archive.seal.criteria.tallyNa', { na })}` : ''}
         </span>
       </div>
       <div className={browserCss.sealPanel} role="group" aria-label={t('archive.seal.criteria.panelLabel')}>
-        {criteria.map((criterion, index) => (
+        {!grouped && criteria.map((criterion, index) => (
           <SealCriterionRow key={`${criterion.id}-${String(index)}`} criterion={criterion} t={t} />
         ))}
+        {grouped && session.length > 0 && (
+          <SealSessionBlock items={session} t={t} />
+        )}
+        {grouped && lines.map((group, index) => (
+          <SealLineBlock
+            key={`${group.lineRef}-${String(index)}`}
+            lineRef={group.lineRef}
+            items={group.items}
+            t={t}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The session-constant block (S1–S4, judged for task and non-task sessions
+ * alike): one labeled section whose rows fold one by one.
+ * @param items - the session-level readings.
+ * @param t - the locale seat.
+ * @returns the block's section.
+ */
+function SealSessionBlock({ items, t }: {
+  items: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const label = t('archive.seal.criteria.sessionGroup')
+  const { ordered, missing } = orderBlock(items, SESSION_QUESTIONS)
+  return (
+    <div className={browserCss.sealSection}>
+      <div className={browserCss.sealSectionHead}>
+        <span className={browserCss.sealSectionLabel}>{label}</span>
+        <span className={browserCss.sealGroupTally}>
+          {t('archive.seal.criteria.groupTally', blockTally(ordered, missing.length))}
+        </span>
+      </div>
+      <div role="group" aria-label={label}>
+        {ordered.map((criterion, index) => (
+          <SealCriterionRow key={`${criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+        ))}
+        {missing.map(token => <SealMissingRow key={token} question={token} t={t} />)}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One anchored line: the line header (taskRef + the line's verdict + the
+ * block's tally) folds the whole line, and inside it each of the six questions
+ * folds on its own — the two-level folding the B 版 keeps. The line opens by
+ * default whenever it carries a blocking reading or a question the payload
+ * never reported (an absent question is a reading the operator must see).
+ * @param lineRef - the taskRef the reader anchored the line to.
+ * @param items - the line's readings.
+ * @param t - the locale seat.
+ * @returns the line's section.
+ */
+function SealLineBlock({ lineRef, items, t }: {
+  lineRef: string
+  items: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const { ordered, missing } = orderBlock(items, LINE_QUESTIONS)
+  const blocking = ordered.some(criterion => blocksArchive(criterion.state)) || missing.length > 0
+  const [open, setOpen] = useState(false)
+  const expanded = blocking || open
+  const state = lineVerdict(ordered)
+  const stateClass = state === 'fail'
+    ? browserCss.sealCriterionFail
+    : state === 'unreadable'
+      ? browserCss.sealCriterionUnreadable
+      : state === 'na' ? browserCss.sealCriterionNa : browserCss.sealCriterionPass
+  return (
+    <div className={`${browserCss.sealSection} ${browserCss.sealLine} ${expanded ? browserCss.sealLineOpen : ''}`}>
+      <button
+        type="button"
+        className={browserCss.sealLineHead}
+        aria-expanded={expanded}
+        onClick={() => { setOpen(value => !value) }}
+      >
+        <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph(state)}</span>
+        <span className={browserCss.sealLineRef}>{lineRef === '' ? '—' : lineRef}</span>
+        <span className={`${browserCss.sealStateTag} ${stateClass}`}>{stateLabel(state, t)}</span>
+        <span className={browserCss.sealGroupTally}>
+          {t('archive.seal.criteria.groupTally', blockTally(ordered, missing.length))}
+        </span>
+        <span className={browserCss.sealFold}>
+          {expanded ? `${t('archive.seal.criteria.collapse')} ▴` : `${t('archive.seal.criteria.expand')} ▾`}
+        </span>
+      </button>
+      {expanded && (
+        <div role="group" aria-label={lineRef === '' ? undefined : lineRef}>
+          {ordered.map((criterion, index) => (
+            <SealCriterionRow key={`${criterion.question ?? criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+          ))}
+          {missing.map(token => <SealMissingRow key={token} question={token} t={t} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A question of the program the payload did not report: shown as its own
+ * unreadable row instead of being skipped, because a silently omitted question
+ * is exactly what an "under-counted" table would look like.
+ * @param question - the question token with no reading.
+ * @param t - the locale seat.
+ * @returns the placeholder row.
+ */
+function SealMissingRow({ question, t }: {
+  question: string
+  t: SessionArchiveConfirmProps['t']
+}) {
+  return (
+    <div className={`${browserCss.sealCriterion} ${browserCss.sealCriterionUnreadable} ${browserCss.sealCriterionOpen}`}>
+      <div className={browserCss.sealCriterionHead}>
+        <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph('unreadable')}</span>
+        <span className={browserCss.sealCriterionName}>{t('archive.seal.criteria.missingQuestion')}</span>
+        <span className={browserCss.sealQuestionToken}>{question}</span>
+        <span className={browserCss.sealStateTag}>{stateLabel('unreadable', t)}</span>
       </div>
     </div>
   )
@@ -341,6 +585,18 @@ function SealCriterionRow({ criterion, t }: {
       )}
       {expanded && (
         <>
+          {criterion.sources !== undefined && (
+            <div className={browserCss.sealSources}>
+              <span className={browserCss.sealK}>{t('archive.seal.criteria.sources')}</span>
+              <span className={browserCss.sealChipRow}>
+                {criterion.sources.length === 0
+                  ? <span className={`${browserCss.sealChip} ${browserCss.sealChipWarn}`}>{t('archive.seal.criteria.noSources')}</span>
+                  : criterion.sources.map(source => (
+                    <span key={source} className={browserCss.sealChip}>{source}</span>
+                  ))}
+              </span>
+            </div>
+          )}
           <div className={browserCss.sealKv}>
             <span className={browserCss.sealK}>{t('archive.seal.criteria.expected')}</span>
             <span className={browserCss.sealV}>{criterion.expected}</span>
