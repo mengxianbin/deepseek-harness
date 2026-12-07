@@ -132,12 +132,16 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       setError(failure instanceof Error ? failure.message : String(failure))
     })
   }
+  // The criteria table outgrew the window long before it outgrew the card
+  // (2026-12-06 receipt): the content column owns the scroll, so the header and
+  // the footer's actions stay reachable while the table runs past the screen.
   return (
     <Modal
       open
       onClose={close}
       closeLabel={t('close')}
       className={browserCss.sealDialog ?? ''}
+      contentClassName={browserCss.sealBody ?? ''}
       title={forced ? t('archive.seal.title') : t('archive.confirm.title')}
       description={forced
         ? t('archive.seal.desc', { title: request.displayTitle })

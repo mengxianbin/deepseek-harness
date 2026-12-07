@@ -600,9 +600,37 @@
 
 /* archive-seal-criteria-1205: this dialog's own width slot (Modal's className
    prop). The generic Modal keeps its fixed 380px for every other dialog; the
-   criteria table needs the room the preview pins at 560. */
+   criteria table needs the room the preview pins at 560. The card also stops
+   at the overlay's padding box — past that the content column below scrolls
+   instead of pushing the dialog off screen (2026-12-06 回执 ④). */
 .sealDialog {
   width: min(560px, 100%);
+  max-height: 100%;
+}
+
+/* archive-seal-criteria-1205: the scrollable content region (Modal's
+   contentClassName). The criteria table follows its payload, so a long one
+   ran past the window with no way to reach the rest of it; capping the region
+   gives the dialog a real vertical scrollbar while the header above and the
+   footer's actions below stay on screen. The cap keeps the reason field and
+   the activity list reachable in the same scroll. */
+.sealBody {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(72vh, 720px);
+  overflow-y: auto;
+}
+
+/* The region scrolls as a whole: its sections keep their own height rather
+   than shrinking into the cap (a shrunk section overlaps its own text). */
+.sealBody > * {
+  flex: none;
+}
+
+/* The action row keeps its height under the card's own cap. */
+.sealDialog > :last-child {
+  flex: none;
 }
 
 /* archive-seal-criteria-1205: the reason field grows to its content instead
@@ -660,12 +688,16 @@
   overflow-wrap: anywhere;
 }
 
-/* The table never clips: its height follows the payload. */
+/* The table never clips: its height follows the payload. Its fill is the
+   lightest tier of the dialog's three-band hierarchy (2026-12-07 回执): the
+   reading area sits a step above the dialog's own ground so the two header
+   bands above it read as structure rather than as more of the same grey. */
 .sealPanel {
   box-sizing: border-box;
   height: auto;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-lg);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
   overflow: hidden;
 }
 
@@ -856,7 +888,12 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 9px 14px;
-  background: color-mix(in srgb, var(--dsw-alias-border-l1) 45%, transparent);
+  /* Tier one of the dialog's three-band hierarchy (2026-12-07 回执): the
+     session block gets the heaviest fill plus a closing rule, so it stays the
+     anchor a longer line stack is read against — clearly heavier than the line
+     band below and two clear steps above the reading area's 3%. */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 34%, transparent);
 }
 
 .sealSectionLabel {
@@ -875,7 +912,11 @@
 }
 
 /* The line header folds the whole line; the six questions inside fold on
-   their own (two-level folding). It opens by default on a blocking reading. */
+   their own (two-level folding). It opens by default on a blocking reading
+   and folds when every question passes.
+   2026-12-07 回执 ①: tier two of the three-band hierarchy — its band sits at
+   half the session head's weight and three steps over the reading area, and a
+   heavier left rule keeps the group edge scannable down a long stack. */
 .sealLineHead {
   display: flex;
   align-items: center;
@@ -885,7 +926,8 @@
   width: 100%;
   padding: 10px 14px;
   border: 0;
-  background: transparent;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--dsw-alias-label-primary) 45%, transparent);
   font: inherit;
   color: inherit;
   text-align: left;
@@ -893,7 +935,7 @@
 }
 
 .sealLineHead:hover {
-  background: color-mix(in srgb, var(--dsw-alias-border-l1) 40%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 15%, transparent);
 }
 
 .sealLineRef {
