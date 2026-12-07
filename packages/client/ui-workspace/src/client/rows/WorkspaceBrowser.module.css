@@ -9,14 +9,19 @@
   box-sizing: border-box;
 }
 
-/* The expanded section is at most one shell viewport tall: once the shell has
-   scrolled the navigation away, the toolbar sits at the top and the list below
-   it scrolls on its own. A section that fits leaves the shell nothing to scroll.
+/* The expanded section is at most one shell viewport tall, minus the shell's
+   own spacer rows: the toolbar sits at the top and the list below it scrolls on
+   its own, and the shell viewport has nothing left to scroll. Subtracting the
+   spacers (published as vars by SidebarRoot's .scrollArea) is what keeps the
+   content exactly the viewport height — at a bare `100cqh` the spacers are the
+   shell's only overflow, so the first wheel tick slid the toolbar and the list
+   top up those 10px before a single row scrolled (sticky-list-anchored-1206).
+   Outside the sidebar the vars are absent, so the section keeps its old cap.
    `flex: none` keeps the size; the parent column has no definite height, so a
    percentage flex basis would size it to content. */
 .root:not(.rail) {
   flex: none;
-  max-height: 100cqh;
+  max-height: calc(100cqh - var(--dsh-sidebar-scroll-gap-top, 0px) - var(--dsh-sidebar-scroll-gap-bottom, 0px));
 }
 
 /* Search keeps the full viewport height, so few or no results do not shorten the
@@ -334,7 +339,12 @@
 }
 
 /* While the sidebar viewport can still scroll down, the seat does not take user
-   scrolling, so touch and native scrolling move the navigation away first. */
+   scrolling, so touch and native scrolling move the navigation away first. The
+   navigation left that viewport (FORK rail-more-sync-1030) and the section now
+   subtracts its spacer rows, so the query no longer matches and the seat stays
+   the scrollport — which is also what lets a keyboard focus scroll a row
+   against this seat's own sticky header (sticky-list-anchored-1206). Keep the
+   rule for the day a navigation row returns above the section. */
 @container scroll-state(scrollable: bottom) {
   .root:not(.rail) .listArea {
     overflow-y: hidden;
@@ -434,9 +444,16 @@
   80%, 100% { opacity: 1; }
 }
 
-/* One workspace section: header row + a compact expanded session run. */
+/* One workspace section: header row + a compact expanded session run.
+   The group's pinned header sits on the seat top for as long as this section
+   spans it, and its box (32px, Rows.module.css) plus the 2px sibling gap below
+   it is exactly what a row scrolled into view lands behind — so the section
+   publishes that clearance for its own rows to carry as scroll-margin (focus /
+   scrollIntoView subtract it, the wheel never sees it). Flat and search bodies
+   set no var, so their rows keep a zero margin (sticky-list-anchored-1206). */
 .groupSection {
   position: relative;
+  --dsh-workspace-header-clear: calc(32px + 2px);
 }
 
 .groupSection + .groupSection {
@@ -502,8 +519,12 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* The collapse/expand tail button hangs directly under the group header, so it
+   takes the same pinned-header clearance the rows take: landing it flush at the
+   seat top would put it behind the header (sticky-list-anchored-1206). */
 .groupSection > .sessionOverflowButton {
   margin-top: 0;
+  scroll-margin-top: var(--dsh-workspace-header-clear, 0px);
 }
 
 @media (hover: hover) {
