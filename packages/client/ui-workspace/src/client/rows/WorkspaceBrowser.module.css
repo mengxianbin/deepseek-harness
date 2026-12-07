@@ -619,6 +619,406 @@
   margin-bottom: 8px;
 }
 
+/* archive-seal-criteria-1205: this dialog's own width slot (Modal's className
+   prop). The generic Modal keeps its fixed 380px for every other dialog; the
+   criteria table needs the room the preview pins at 560. The card also stops
+   at the overlay's padding box — past that the content column below scrolls
+   instead of pushing the dialog off screen (2026-12-06 回执 ④). */
+.sealDialog {
+  width: min(560px, 100%);
+  max-height: 100%;
+}
+
+/* archive-seal-criteria-1205: the scrollable content region (Modal's
+   contentClassName). The criteria table follows its payload, so a long one
+   ran past the window with no way to reach the rest of it; capping the region
+   gives the dialog a real vertical scrollbar while the header above and the
+   footer's actions below stay on screen. The cap keeps the reason field and
+   the activity list reachable in the same scroll. */
+.sealBody {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(72vh, 720px);
+  overflow-y: auto;
+}
+
+/* The region scrolls as a whole: its sections keep their own height rather
+   than shrinking into the cap (a shrunk section overlaps its own text). */
+.sealBody > * {
+  flex: none;
+}
+
+/* The action row keeps its height under the card's own cap. */
+.sealDialog > :last-child {
+  flex: none;
+}
+
+/* archive-seal-criteria-1205: the reason field grows to its content instead
+   of clipping at one line (see growReasonField in ArchiveSession.tsx). */
+.sealReasonBox {
+  box-sizing: border-box;
+  display: block;
+  height: auto;
+  min-height: 44px;
+  /* Grows with the content, then stops: past the cap the field scrolls rather
+     than pushing the dialog's actions off screen. */
+  max-height: 160px;
+  padding: 10px 14px;
+  border-radius: var(--dsw-radius-lg);
+  resize: none;
+  overflow-y: auto;
+}
+
+/* archive-seal-criteria-1205: the seal confirmation's criteria block — the
+   machine verdict line over the rule tool's expected/actual table. Every
+   dimension's wording arrives with the seal-check payload, so this file owns
+   no copy of it (only the frame words ride locales keys). */
+.sealCriteria {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.sealVerdict {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sealVerdictChip {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.sealTally {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* The table never clips: its height follows the payload. Its fill is the
+   lightest tier of the dialog's three-band hierarchy (2026-12-07 回执): the
+   reading area sits a step above the dialog's own ground so the two header
+   bands above it read as structure rather than as more of the same grey. */
+.sealPanel {
+  box-sizing: border-box;
+  height: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+  overflow: hidden;
+}
+
+.sealCriterion {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.sealCriterion:last-child {
+  border-bottom: 0;
+}
+
+/* Passing and not-applicable dimensions fold to one line and open on a row
+   click; a blocking dimension (fail, fail-closed unreadable) is open by
+   default and is not a toggle. */
+.sealCriterionPass,
+.sealCriterionNa {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  cursor: pointer;
+}
+
+.sealCriterionHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+
+.sealCriterionPass .sealCriterionHead,
+.sealCriterionNa .sealCriterionHead {
+  margin-bottom: 0;
+}
+
+.sealCriterionPass.sealCriterionOpen .sealCriterionHead,
+.sealCriterionNa.sealCriterionOpen .sealCriterionHead {
+  margin-bottom: 6px;
+}
+
+.sealMark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sealCriterionPass .sealMark {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.sealCriterionFail .sealMark {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* The fail-closed "could not determine" reading: its own amber slot, because
+   it stops the archive without being a failure (handoff-standard-twolevel-1205
+   §五: unreadable → UNKNOWN, never a green). */
+.sealCriterionUnreadable .sealMark {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.sealCriterionNa .sealMark {
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.sealCriterionName {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.sealCriterionFail .sealCriterionName {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sealCriterionUnreadable .sealCriterionName {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.sealStateTag {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.sealCriterionPass .sealStateTag {
+  margin-left: 0;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.sealCriterionFail .sealStateTag {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sealCriterionUnreadable .sealStateTag {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.sealCriterionNa .sealStateTag {
+  margin-left: 0;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.sealFold {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.sealKv {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 19px;
+  padding-left: 24px;
+}
+
+.sealKv + .sealKv {
+  margin-top: 3px;
+}
+
+.sealK {
+  flex: none;
+  min-width: 34px;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.sealV {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sealCriterionFail .sealVNow {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sealCriterionUnreadable .sealVNow {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+/* archive-handoff-gate-brief-1205 §⑦: a table that carries `layer` renders as
+   the two-level program — the session-constant block, then one block per
+   anchored line — so the reader can count the dimensions and spot an over- or
+   under-count instead of seeing a flat list. */
+.sealSection {
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.sealSection:last-child {
+  border-bottom: 0;
+}
+
+.sealSectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  /* Tier one of the dialog's three-band hierarchy (2026-12-07 回执): the
+     session block gets the heaviest fill plus a closing rule, so it stays the
+     anchor a longer line stack is read against — clearly heavier than the line
+     band below and two clear steps above the reading area's 3%. */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 34%, transparent);
+}
+
+.sealSectionLabel {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sealGroupTally {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+/* The line header folds the whole line; the six questions inside fold on
+   their own (two-level folding). It opens by default on a blocking reading
+   and folds when every question passes.
+   2026-12-07 回执 ①: tier two of the three-band hierarchy — its band sits at
+   half the session head's weight and three steps over the reading area, and a
+   heavier left rule keeps the group edge scannable down a long stack. */
+.sealLineHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--dsw-alias-label-primary) 45%, transparent);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sealLineHead:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 15%, transparent);
+}
+
+.sealLineRef {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+/* The question token sits beside the placeholder's label: the program still
+   names which question was not reported. */
+.sealQuestionToken {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Which sources a question read: the demoted four-member tuple rides here, so
+   "no source listed" is visible rather than silent. */
+.sealSources {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12.5px;
+  line-height: 19px;
+  padding-left: 24px;
+  margin-bottom: 3px;
+}
+
+.sealChipRow {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sealChip {
+  padding: 1px 7px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l1) 45%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.sealChipWarn {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 /* The stop-and-archive dialog's list of work that will be stopped. */
 .archiveActivity {
   margin: 0 0 8px;
