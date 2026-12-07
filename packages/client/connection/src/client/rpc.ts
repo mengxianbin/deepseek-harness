@@ -1,9 +1,9 @@
 /** Browser caller for generic Connection unary RPC channels. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { beginCreateSend, type CreateIntentSend } from '@deepseek-ai/dsh-client-store'
 import type { ClientRequest, RpcId as RpcIdType } from '../rpc.ts'
 import type { ClientConnectionRpc, ConnectionRpcResult } from '../rpc.ts'
-import { beginCreateSend, type CreateIntentSend } from './intent-queue.ts'
 import { randomUuid } from './random-uuid.ts'
 
 const CHANNEL_PATTERN = /^\/[A-Za-z0-9._~-]+$/

@@ -1,6 +1,19 @@
 /**
  * Transport ledger for `session/create` origin instrumentation.
  *
+ * Home (bundle purity, create-origin-instr-1204): the ledger is module-level
+ * singleton state written by the feature layer (ui-workspace enqueues the
+ * gesture source) and read by the transport (connection stamps the wire), so
+ * it must exist exactly once per page. The client bundle purity gate refuses
+ * a feature plugin's runtime import of another plugin's values
+ * (`packages/client/AGENTS.md` shared-modules rule), and an inlined second
+ * copy would split the queue silently — enqueue in one bundle, pop in
+ * another, headers forever `unknown`. This package is the sanctioned narrow
+ * static owner: `@deepseek-ai/dsh-client-store` is a shell-seeded platform
+ * module (`PLATFORM_MODULES`), so every dynamic bundle resolves the one frozen
+ * instance the shell shares. Transport and features therefore both import it
+ * here, from the shared module-table row, not from each other.
+ *
  * Scope: this ledger records only the three transport timestamps of the
  * `session/create` endpoint — queued (the initiating layer declared who
  * decided and when), sent (the request went on the wire), receipt (the

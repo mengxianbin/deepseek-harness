@@ -1,9 +1,12 @@
 /**
  * `session/create` origin instrumentation: the two origin headers on the
  * wire, the intent ledger's three transport timestamps (queued → sent →
- * receipt), and fail-open when the ledger itself is broken. The ledger is
- * module state, so this file owns one ordered story: attributed success,
- * transport failures, then the injected ledger fault.
+ * receipt), and fail-open when the ledger itself is broken. The ledger lives
+ * in `@deepseek-ai/dsh-client-store` (the shared platform row both the
+ * feature layer and this transport import) while the wire behavior under
+ * test is this package's, so this file stays beside the RPC caller. The
+ * ledger is module state, so this file owns one ordered story: attributed
+ * success, transport failures, then the injected ledger fault.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWebConnectionRpc } from '../src/client/rpc.ts'
@@ -13,14 +16,14 @@ import {
   latestCreateIntent,
   type CreateIntentOutcome,
   type CreateIntentRecord,
-} from '../src/client/intent-queue.ts'
+} from '@deepseek-ai/dsh-client-store'
 
 // Injected ledger fault for the fail-open case below: rpc.ts contains a
 // throwing beginCreateSend and still sends both origin headers.
 const ledgerFault = vi.hoisted(() => ({ enabled: false }))
 
-vi.mock('../src/client/intent-queue.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/client/intent-queue.ts')>()
+vi.mock('@deepseek-ai/dsh-client-store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@deepseek-ai/dsh-client-store')>()
   return {
     ...actual,
     beginCreateSend() {
