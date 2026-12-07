@@ -72,8 +72,11 @@ describe.each([false, true])('web e2e: selected blank writer held: %s', (held) =
     const members = scaffold.ctx.workspaceRegistry.list()[0]!.sessionIds
     expect(members).toHaveLength(2)
     expect(members).toEqual(expect.arrayContaining([HELD, FREE]))
-    expect(scaffold.ctx.agents.get(HELD)).toBeDefined()
-    expect(scaffold.ctx.agents.get(FREE)).toBeDefined()
+    // The sealed startup never opened either blank: both seed Agents stayed
+    // unmounted (the disposed seed never re-mounted), so no writer reclaim,
+    // preset fallback, or create had a live Session to act on.
+    expect(scaffold.ctx.agents.get(HELD)).toBeUndefined()
+    expect(scaffold.ctx.agents.get(FREE)).toBeUndefined()
     if (held) {
       // The writer this describe holds is still its only holder: no startup
       // attempt took it.
