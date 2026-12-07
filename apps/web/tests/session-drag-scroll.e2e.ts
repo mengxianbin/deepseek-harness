@@ -83,7 +83,10 @@ describe('web e2e: session drag scrolling', () => {
       }, { timeout: 15_000 }).toBe(true)
     }
     await rest((await listEdges()).bottom - 4, async () => (await scrollTops()).list > 300)
-    expect((await scrollTops()).viewport).toBeGreaterThan(0)
+    // The shell viewport holds no navigation and no spacer slack to scroll away
+    // (sticky-list-anchored-1206), so the edge drag spends itself on the list
+    // alone: the toolbar and the list top keep their y instead of sliding up.
+    expect((await scrollTops()).viewport).toBe(0)
     await rest((await listEdges()).top + 4, async () => (await scrollTops()).list === 0)
     await rest((await listEdges()).bottom - 4, async () => (await scrollTops()).list > 300)
     // Drop onto a row that was out of view when the drag started.
