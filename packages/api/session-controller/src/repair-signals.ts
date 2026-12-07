@@ -156,6 +156,10 @@ export function foldRepairSignals(payload: unknown, now: number): RepairSignalRe
       ...(typeof alarm === 'string' && alarm !== '' ? { alarm } : {}),
       ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
       ...(touched !== undefined ? { lastSeen: touched } : {}),
+      // 新信号判据 (inbox-shield-split-1206): firstSeen rides the wire so the
+      // envelope can tell a NEW signal (firstSeen after the human's read) from
+      // one merely persisting (lastSeen keeps advancing — never a newness mark).
+      ...(seen !== undefined ? { firstSeen: seen } : {}),
     })
   }
   return {
