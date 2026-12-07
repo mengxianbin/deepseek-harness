@@ -422,6 +422,29 @@ async function writeResponse(res: ServerResponse, response: Response, head: bool
 }
 
 /**
+ * One create-origin field for the forensic access line: the request's
+ * `trigger-source` header (who initiated the exchange — the human action or
+ * automation behind a `session/create`) or `intent-timestamp` (when that
+ * initiator decided), whitespace-folded like the path so the space-separated
+ * line stays parseable. Missing, empty, or unreadable reads as `-`, so every
+ * access line carries both fields and an unattributed create stays loud
+ * instead of silent. Header reads and folding never fail an exchange.
+ * @param req - the inbound exchange carrying the origin headers.
+ * @param name - header name in node's lower-case form.
+ * @returns the folded header value, or `-`.
+ */
+function forensicOriginField(req: IncomingMessage, name: 'trigger-source' | 'intent-timestamp'): string {
+  try {
+    const raw = req.headers[name]
+    const value = Array.isArray(raw) ? raw[0] : raw
+    if (value === undefined || value === '') return '-'
+    return value.replace(/\s+/gu, '_')
+  } catch {
+    return '-'
+  }
+}
+
+/**
  * The browser HTTP carrier service. Activation loads any configured TLS
  * material, then listens immediately; a material or listen failure rejects
  * initialization, and the boot process reports the failed fiber. Route
@@ -657,7 +680,10 @@ export class WebServer extends Service {
       timelines read. Mutations and every non-2xx record; successful GET/HEAD
       stay out (probe volume). An exchange closed before `finish` records `-`
       as its status: it never completed a response. Direct `auditLine` to
-      stdout, not `ctx.logger`: the shipped profile has no console exporter. */
+      stdout, not `ctx.logger`: the shipped profile has no console exporter.
+      The two trailing create-origin fields are appended unconditionally —
+      `-` when absent — so every `session/create` names who initiated it and
+      when they decided; see {@link forensicOriginField}. */
       const started = Date.now()
       let audited = false
       const audit = (): void => {
@@ -673,7 +699,10 @@ export class WebServer extends Service {
         // object that carries only method, url, and headers.
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- synthesized test requests carry no socket.
         const remote = req.socket?.remoteAddress ?? '-'
-        auditLine(`access ${method} ${path} ${completed ? res.statusCode : '-'} ${remote} ${Date.now() - started}`)
+        const triggerSource = forensicOriginField(req, 'trigger-source')
+        const intentTimestamp = forensicOriginField(req, 'intent-timestamp')
+        auditLine(`access ${method} ${path} ${completed ? res.statusCode : '-'} ${remote} ${Date.now() - started}`
+          + ` trigger-source=${triggerSource} intent-timestamp=${intentTimestamp}`)
       }
       res.once('finish', audit)
       res.once('close', audit)

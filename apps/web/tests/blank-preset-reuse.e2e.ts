@@ -91,40 +91,51 @@ describe('web e2e: blank Session reuse under the requested preset', () => {
     }
   }
 
-  it('reuses a blank recorded under an undeclared preset under the default when startup connects its Workspace', async () => {
+  it('leaves a recorded blank untouched when startup has no saved selection', async () => {
+    // create-origin-instr-1204 (Q3 ruling): with no send intent the startup
+    // settles empty instead of connecting the Workspace to reclaim the blank —
+    // no preset fallback is written, nothing is minted, and the selection
+    // store persisting `{}` marks the settled-empty state.
     const stale = brandString<SessionId>('blank-undeclared')
     await storeBlank(stale, 'undeclared', UNDECLARED)
 
     const page = await openPage()
-    await expect.poll(() => selected(page)).toBe(stale)
-    await expect.poll(() => liveComposition(stale)).toMatchObject({
-      mounted: 'standard', projected: 'standard', plan: { active: true },
-    })
-    expect(await storedSelections(stale)).toEqual([{ agentPreset: 'standard' }])
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('dsh.sessions.current'))).toBe('{}')
+    expect(await liveComposition(stale)).toMatchObject({ projected: UNDECLARED, plan: { active: true } })
+    expect(await storedSelections(stale)).toEqual([])
     expect(scaffold.ctx.workspaceRegistry.list().find(item => item.sessionIds.includes(stale))?.sessionIds).toEqual([stale])
     expect(await page.getByRole('alert').count()).toBe(0)
   })
 
-  it('restores a saved blank under the preset it recorded', async () => {
+  it('leaves a saved blank under the preset it recorded untouched at startup', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the recorded-preset reclamation
+    // is gone — the refusal settles the shell empty (clearing the persisted
+    // selection), no preset switch is written, and the listed blank keeps the
+    // preset its log recorded.
     const picked = brandString<SessionId>('blank-picked')
     await storeBlank(picked, 'picked', 'minimal')
 
     const page = await openPage(picked)
-    await expect.poll(() => selected(page)).toBe(picked)
+    await expect.poll(() => selected(page)).toBeUndefined()
     await expect.poll(() => liveComposition(picked)).toMatchObject({ mounted: 'minimal', projected: 'minimal' })
     expect(await storedSelections(picked)).toEqual([])
+    expect(scaffold.ctx.workspaceRegistry.list().find(item => item.sessionIds.includes(picked))?.sessionIds).toEqual([picked])
+    expect(await page.getByRole('alert').count()).toBe(0)
   })
 
-  it('restores a saved blank under the default once its recorded preset is undeclared', async () => {
+  it('leaves a saved blank with an undeclared recorded preset untouched at startup', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the default-preset fallback that
+    // used to run through the recorded-preset reclaim never starts — no
+    // agent-preset/selected event is written, and the recorded undeclared
+    // preset stays as it was.
     const saved = brandString<SessionId>('saved-undeclared')
     await storeBlank(saved, 'saved-undeclared', UNDECLARED)
 
     const page = await openPage(saved)
-    await expect.poll(() => selected(page)).toBe(saved)
-    await expect.poll(() => liveComposition(saved)).toMatchObject({
-      mounted: 'standard', projected: 'standard', plan: { active: true },
-    })
-    expect(await storedSelections(saved)).toEqual([{ agentPreset: 'standard' }])
+    await expect.poll(() => selected(page)).toBeUndefined()
+    expect(await liveComposition(saved)).toMatchObject({ projected: UNDECLARED, plan: { active: true } })
+    expect(await storedSelections(saved)).toEqual([])
+    expect(scaffold.ctx.workspaceRegistry.list().find(item => item.sessionIds.includes(saved))?.sessionIds).toEqual([saved])
     expect(await page.getByRole('alert').count()).toBe(0)
     for (const tripwire of tripwires) {
       expect(tripwire.pageErrors).toEqual([])

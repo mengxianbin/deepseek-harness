@@ -20,6 +20,11 @@ import { resolveCookieRefresh, startCookieRefresh, type CookieRefreshConfig } fr
 
 export type { CookieRefreshConfig } from './cookie-refresh.ts'
 
+// `session/create` origin ledger: the initiating layer enqueues its source
+// here and reads the transport timestamps back; the RPC caller stamps the wire.
+export { createIntentLedger, enqueueCreateIntent, latestCreateIntent } from './intent-queue.ts'
+export type { CreateIntentOutcome, CreateIntentRecord } from './intent-queue.ts'
+
 export type { ConnectionInteractions } from '../connect-protocol.ts'
 export type { ConnectionWebSocket, ConnectionWebSocketFactory } from './socket.ts'
 
