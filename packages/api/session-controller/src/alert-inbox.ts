@@ -40,8 +40,9 @@
  *   「客观恢复自动消」, keyed to 出清转移② — a PRESENT ledger that no longer
  *   holds the signal, never an absent one: 面消失 ≠ 面变坏). A machine-cleared
  *   entry may re-arm when the fault recurs; an entry a human read
- *   (`heal='manual'`) never re-arms, and no other cause class gains any
- *   auto channel.
+ *   (`heal='manual'`) re-arms only on a NEW signal (class `firstSeen` after
+ *   the read — inbox-shield-split-1206; persistence alone never re-arms), and
+ *   no other cause class gains any auto channel.
  *
  * File-name twins (keep in sync): `session-revive-v2-state.json` with the
  * sibling task's writer (设计档 §七 接口契约) and `alert-inbox.json` with m-note
@@ -453,9 +454,13 @@ function deliverFamily(
 /**
  * Pull-型信源 fact ingestion (改判 D, 设计档 §七「重启/死因信源契约」): one OPEN
  * category entry per fact key. Re-occurrence refreshes `lastAt` (浮顶) and
- * replaces the window count; **it never flips `unread`** — the red is cleared
- * by 已读 and re-armed only by 恢复 (human hands own both directions), so a
- * recurring class a human already read stays read until they restore it.
+ * replaces the window count. **新发生自动复亮 (inbox-shield-split-1206)**: a
+ * fact occurrence (`lastAt`) landing AFTER the human's read (`endedAt`) is a
+ * NEW event — the entry re-arms (`unread=true`) on its own, matching the
+ * revive 会话类's new-event semantics; an occurrence at/before the read only
+ * refreshes the body, so a class a human already read stays read while the
+ * same event merely persists (no harassment). The red still clears through
+ * 已读 and the human 恢复 channel is untouched.
  */
 function deliverSourceFact(
   entries: readonly AlertInboxEntry[],
@@ -466,6 +471,8 @@ function deliverSourceFact(
 ): readonly AlertInboxEntry[] {
   const existing = entries.find(entry => entry.cause === cause && entry.sessionIds.length === 0)
   if (existing !== undefined) {
+    // 已读之后又有新发生 → 复亮；已读之前的同一发生持续 → 保持已读。
+    const rearm = lastAt > (existing.endedAt ?? 0)
     return entries.map(entry => (entry === existing
       ? {
         ...entry,
@@ -473,6 +480,9 @@ function deliverSourceFact(
         lastAt: Math.max(entry.lastAt, lastAt),
         // 类内计数 = 本窗读数（count24h / rle24），刷新而非累加 —— 逐次证据留各源日志。
         attempts: count,
+        ...(rearm
+          ? { unread: true, archived: false, endedAt: null, heal: null as null }
+          : {}),
       }
       : entry))
   }
@@ -520,6 +530,12 @@ interface RepairCauseFact {
   readonly count: number
   /** Newest `lastSeen` across the class (0 when no row carries a parseable one). */
   readonly lastAt: number
+  /**
+   * Newest `firstSeen` across the class (0 when no row carries a parseable
+   * one) — the new-signal mark: `> entry.endedAt` (the human's read time)
+   * means this signal appeared AFTER the read → auto-复亮 (inbox-shield-split-1206).
+   */
+  readonly firstSeen: number
 }
 
 /**
@@ -527,17 +543,23 @@ interface RepairCauseFact {
  * the READ-time state — the demotion already happened in the repair fold, so
  * the envelope and the shield row for one signal always name the same state.
  * A row without a parseable `lastSeen` contributes its count with `lastAt` 0
- * (the writer stamps it; 0 only ever means unparseable).
+ * (the writer stamps it; 0 only ever means unparseable). Same for `firstSeen`.
  */
 function readRepairCauses(report: RepairSignalReport): RepairCauseFact[] {
   const byCause = new Map<string, RepairCauseFact>()
   for (const row of report.entries) {
     const cause = REPAIR_CAUSES[row.state]
     const lastAt = row.lastSeen ?? 0
+    const firstSeen = row.firstSeen ?? 0
     const existing = byCause.get(cause)
     byCause.set(cause, existing === undefined
-      ? { cause, count: 1, lastAt }
-      : { cause, count: existing.count + 1, lastAt: Math.max(existing.lastAt, lastAt) })
+      ? { cause, count: 1, lastAt, firstSeen }
+      : {
+        cause,
+        count: existing.count + 1,
+        lastAt: Math.max(existing.lastAt, lastAt),
+        firstSeen: Math.max(existing.firstSeen, firstSeen),
+      })
   }
   return [...byCause.values()].sort((left, right) => left.cause.localeCompare(right.cause))
 }
@@ -592,10 +614,19 @@ function upsertRepairCause(
   const closed = [...sameCause].sort((left, right) => right.lastAt - left.lastAt)[0]
   if (closed !== undefined) {
     // The scoped exception's other direction (改判 C/D 例外, 期3): an entry the
-    // MACHINE filed (`heal='auto'`) re-arms when the fault recurs; an entry a
-    // HUMAN read (`heal='manual'`) stays filed — re-occurrence only refreshes
-    // its body, never its red (改判 D intact).
+    // MACHINE filed (`heal='auto'`) re-arms when the fault recurs — unchanged.
     if (closed.heal === 'auto') {
+      return entries.map(entry => (entry === closed
+        ? { ...refreshRepairBody(entry, fact, now), unread: true, archived: false, endedAt: null, heal: null }
+        : entry))
+    }
+    // 新信号自动复亮 (inbox-shield-split-1206): an entry a HUMAN read
+    // (`heal='manual'`) re-arms IFF the class's newest `firstSeen` lands after
+    // the read (`endedAt`) — a NEW signal appeared after 已读. A signal that
+    // existed before the read and merely persists (`firstSeen <= endedAt`)
+    // only refreshes the body — stays filed, no harassment. `firstSeen` 0
+    // (unparseable) never revives (conservative: never fake newness).
+    if (fact.firstSeen > (closed.endedAt ?? 0)) {
       return entries.map(entry => (entry === closed
         ? { ...refreshRepairBody(entry, fact, now), unread: true, archived: false, endedAt: null, heal: null }
         : entry))
@@ -721,8 +752,11 @@ export function foldAlertInbox(
   // an absent one never does.
   entries = deliverRepairSignals(entries, repairSignals, now)
 
-  // 超时升级 **retired (改判 C)**: no entry ever flips on its own; the red
-  // clears through 已读 only and re-arms through 恢复.
+  // 超时升级 **retired (改判 C)**: no entry ever flips on its own for mere
+  // age — the red clears through 已读 and the human 恢复 channel is untouched.
+  // New-event auto-复亮 (inbox-shield-split-1206) is the one automatic way
+  // back in: a NEW revive attempt, a NEW source-fact occurrence after the
+  // read, or a NEW repair signal (`firstSeen` after the read).
 
   const changed = canonicalPayload({ seen, entries }) !== canonicalPayload(base ?? EMPTY_DOC)
   const doc: AlertInboxDocument = {
@@ -917,7 +951,9 @@ export function acknowledgeAlert(
 /**
  * 人工【恢复】channel (改判 A/C): the entry returns to the unread column with
  * its body intact (结论不能删 — a backfilled `resolution` rides along). The
- * ONLY way back into the red after 已读: no fold path re-arms `unread`.
+ * ONLY **human** way back into the red after 已读 (fold paths re-arm only on
+ * NEW events — revive attempt / source-fact occurrence / repair signal after
+ * the read, inbox-shield-split-1206 — never on mere persistence).
  * @param entryId - family id (`fam-…`).
  * @param inboxPath - document location (injectable for tests); defaults to the DSH-home single source.
  * @param now - clock (injectable for tests).

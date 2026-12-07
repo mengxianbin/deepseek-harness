@@ -1,6 +1,8 @@
 /**
- * Common-namespace dictionaries. Chinese defines the keys;
- * every shipped language is checked against them by TypeScript.
+ * Common-namespace dictionaries. Chinese defines the keys; `zh`/`en` stay
+ * checked against them by TypeScript. The six retired languages remain in
+ * the tree as inert data with no key constraint (2026-12-05 ruling) and are
+ * no longer registered at runtime.
  */
 export { zh } from './zh.ts'
 export { en } from './en.ts'

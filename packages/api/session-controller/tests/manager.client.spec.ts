@@ -1695,6 +1695,41 @@ describe('list row scope (F′ flip, session-list-full-slim-1110)', () => {
     await manager.refreshList({ includeArchived: false })
     expect(remote.session.list).toHaveBeenLastCalledWith(THIN)
   })
+
+  it('widens and pulls when a live frame grows a catalog after the thin pull', async ({ mock, remote }) => {
+    remote.session.list.mockResolvedValue(ok({ items: [] }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshList()
+    expect(remote.session.list).toHaveBeenCalledTimes(1)
+    expect(remote.session.list).toHaveBeenLastCalledWith(THIN)
+
+    // An empty roster changes nothing: there are no child rows to deliver.
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 5,
+      changes: [{ key: 'subagentCatalog', val: [] }],
+    })
+    expect(remote.session.list).toHaveBeenCalledTimes(1)
+
+    // The roster grows *after* the thin pull landed (parent spawned children):
+    // those child rows are exactly what this listing never delivered and what
+    // the row's busy count reads, so the widening pulls them now instead of
+    // waiting for an unrelated refresh — green row, busy children otherwise.
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 6,
+      changes: [{ key: 'subagentCatalog', val: [{ id: S2, createdAt: 1, mode: 'continuable' as const, label: 'child' }] }],
+    })
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(remote.session.list).toHaveBeenLastCalledWith({ ...THIN, includeSubagents: true })
+
+    // One-shot: once the scope is wide, later rosters ride the existing scope.
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 7,
+      changes: [{ key: 'subagentCatalog', val: [{ id: S2, createdAt: 1, mode: 'continuable' as const, label: 'child' }] }],
+    })
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    await manager.refreshList()
+  })
 })
 
 describe('list prefetch (f5-list-parallel-1031)', () => {

@@ -83,7 +83,13 @@ describe('SidebarRoot.module.css', () => {
     expect(scrollport?.get('overflow-y')).toBe('auto')
     expect(scrollport?.get('overflow-x')).toBe('hidden')
     expect(scrollport?.get('grid-template-columns')).toBe('4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px)')
-    expect(scrollport?.get('grid-template-rows')).toBe('8px max-content 2px max-content')
+    // The two spacer rows are named so the section can subtract them from its
+    // own height cap; they are this viewport's only remaining slack now that the
+    // navigation lives in the foot ⋯ menu (sticky-list-anchored-1206).
+    expect(scrollport?.get('--dsh-sidebar-scroll-gap-top')).toBe('8px')
+    expect(scrollport?.get('--dsh-sidebar-scroll-gap-bottom')).toBe('2px')
+    expect(scrollport?.get('grid-template-rows'))
+      .toBe('var(--dsh-sidebar-scroll-gap-top) max-content var(--dsh-sidebar-scroll-gap-bottom) max-content')
     expect(declarations('.scrollRegion')?.get('margin-top')).toBe('4px')
     expect(declarations('.collapsed .scrollRegion')?.get('margin-top')).toBe('0')
     expect(scrollport?.get('margin-left')).toBe('-4px')

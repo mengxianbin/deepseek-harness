@@ -1,7 +1,4 @@
-/** Japanese common vocabulary. */
-import type { en } from './en.ts'
-
-/** Japanese copy, checked against the English keys. */
+/** Japanese common vocabulary: retired language kept as inert data (no key constraint). */
 export const ja = {
   'ok': 'OK',
   'cancel': 'キャンセル',
@@ -44,4 +41,4 @@ export const ja = {
   'markdown.truncatedCharacters': '… {total}文字で切り捨て',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

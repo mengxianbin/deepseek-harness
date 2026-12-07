@@ -95,6 +95,7 @@ const LOCALIZED_CAUSES = new Set([
   'restart-storm',
   'restart-no-reason',
   'host-death-unknown',
+  'restart-evidence-gap',
   // 修复工单信封 (期3, auto-repair-impl-1201): ledger state-class causes
   'build-repair-repairing',
   'build-repair-queued',
