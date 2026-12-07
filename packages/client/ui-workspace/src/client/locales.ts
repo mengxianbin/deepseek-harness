@@ -230,6 +230,7 @@ export const zh = {
   'alertInbox.cause.restart-storm': '重启风暴',
   'alertInbox.cause.restart-no-reason': '无因重启',
   'alertInbox.cause.host-death-unknown': '宿主死因不明',
+  'alertInbox.cause.restart-evidence-gap': '重启无通过凭据',
   'alertInbox.close': '关闭',
   'alertInbox.loading': '告警信箱加载中',
   // 改判 G (2026-11-30): 全类名本地化（3 键 → 全 cause 集）+ 一句话 desc + 详情字段.
@@ -244,6 +245,7 @@ export const zh = {
   'alertInbox.cause.restart-storm.desc': '24 小时内重启次数超阈值，会话被反复拉起',
   'alertInbox.cause.restart-no-reason.desc': '会话重启了，但重启原因的三条通道都查不出为什么',
   'alertInbox.cause.host-death-unknown.desc': '宿主进程死了，没有 fatal 记录、没有退出码，死因不明',
+  'alertInbox.cause.restart-evidence-gap.desc': '末次重启拿不到「通过」的凭据——超过 10 分钟仍无终态 VERDICT、或终态判了 FAILED、或启动日志缺该次重启之后的 Done 配对行',
   'alertInbox.cause.zero-token.desc': '一次复活尝试没花任何 token 就失败——多半是探针假绿或分类异常',
   'alertInbox.cause.spend-no-progress.desc': '复活花了 token 却没有任何进展（无助手产出、工具没跑通）',
   'alertInbox.cause.spend-progress.desc': '复活花了 token 且确有进展，但最终失败——会获得一次带冷却的补试机会',
@@ -519,6 +521,7 @@ export const en = {
   'alertInbox.cause.restart-storm': 'Restart storm',
   'alertInbox.cause.restart-no-reason': 'Restart without a reason',
   'alertInbox.cause.host-death-unknown': 'Host death, cause unknown',
+  'alertInbox.cause.restart-evidence-gap': 'No proof the restart passed',
   'alertInbox.close': 'Close',
   'alertInbox.loading': 'Alert inbox loading',
   // 改判 G (2026-11-30): full cause inventory + one-line descs + detail fields.
@@ -533,6 +536,7 @@ export const en = {
   'alertInbox.cause.restart-storm.desc': 'More restarts within 24h than the threshold — the session keeps being pulled back up',
   'alertInbox.cause.restart-no-reason.desc': 'The session restarted, but none of the three restart-reason channels can say why',
   'alertInbox.cause.host-death-unknown.desc': 'The host process died with no fatal line, no EOF and no exit code — cause unknown',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart has no proof of passing — no terminal VERDICT after the 10-minute grace, a terminal VERDICT: FAILED, or no Done pairing line after that episode in the start log',
   'alertInbox.cause.zero-token.desc': 'A revive attempt failed without spending a single token — usually a false-green probe or a classification anomaly',
   'alertInbox.cause.spend-no-progress.desc': 'The revive spent tokens but made no progress (no assistant output, no successful tool call)',
   'alertInbox.cause.spend-progress.desc': 'The revive spent tokens and did make progress, yet still failed — one cooldown-gated progress retry is granted',
