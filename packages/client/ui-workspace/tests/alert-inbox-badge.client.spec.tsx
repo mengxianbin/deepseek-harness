@@ -442,6 +442,7 @@ describe('AlertInboxBadge 改判 G 行内详情展开', () => {
       'zero-token', 'spend-no-progress', 'spend-progress',
       'zero-cost-3strike', 'relay-recidive', 'progress-retry-failed',
       'restart-storm', 'restart-no-reason', 'host-death-unknown',
+      'restart-evidence-gap',
       'build-repair-repairing', 'build-repair-queued', 'build-repair-unmanaged',
       'probe-red-alarm', 'unknown',
       ...liveCauses,

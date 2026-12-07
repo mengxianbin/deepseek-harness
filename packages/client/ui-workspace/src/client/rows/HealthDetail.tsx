@@ -1,28 +1,28 @@
 /**
- * The 安康位 detail body — FIVE sections in ONE surface (批2
+ * The 安康位 detail body — FOUR sections in ONE surface (批2
  * duty-shield-b2-1103, ruling `shield-entry-ruling` A案 淡绿常驻可点:
  * 一个入口多段内容): 会话对账 (the three-invariant difference detail) above
  * 值守清单 (the duty ledger's rows) above 自动路由 (the controller's meter-
  * poll verdict, 2026-11-04 ruling) above 复活机制 (the selflearn revival
- * mechanism's five-fact verdict, 拍板⑭⑮) above 修复信号 (the m-note
- * repair-signal mirror line, 三态账 + 盾挂 segment 4 — read-only counts, and
- * since 期3 (auto-repair-impl-1202) one rendered row per ledger signal with
- * 无人管 rows lit 「需人工」, never an alarm). Shared verbatim by the header
+ * mechanism's five-fact verdict, 拍板⑭⑮). Shared verbatim by the header
  * shield popover and the queue alarm row, so both entrances expand the same
  * segments (step3 §3.3/§5.2 duty extension).
  *
  * 三态纪律 (清单档 §6.3, 警报经济学 archive-seal-light 2026-11-02): healthy
  * items are HIDDEN behind the summary counts (健康隐藏 — nothing to act on),
  * 有意停用 renders grey with its tag and never lights, failed renders red
- * with the collector's per-item reasons (逐项明细). The autoRoute,
- * reviveHealth and repairSignals planes are optional (absent = plugin not
- * wired → quiet line, never broken); a failing poll renders red WITH its raw
- * error and streak age, a red revive bundle with its raw fact tokens — the
- * detail is the on-demand investigation surface, so even a transient miss
- * shows here even though it never sets any ambient alarm. The repairSignals
- * mirror reddens its own line when 无人管 > 0 — and since 期3 each 无人管
- * ROW lights red with its 「需人工」tag — and NOTHING else: it is
- * display-only and feeds no broken verdict anywhere.
+ * with the collector's per-item reasons (逐项明细). The autoRoute and
+ * reviveHealth planes are optional (absent = plugin not wired → quiet line,
+ * never broken); a failing poll renders red WITH its raw error and streak
+ * age, a red revive bundle with its raw fact tokens — the detail is the
+ * on-demand investigation surface, so even a transient miss shows here even
+ * though it never sets any ambient alarm.
+ *
+ * 撤修复信号段 (inbox-shield-split-1206, 2026-12-06): the repair-signal
+ * mirror section is GONE — 信封 `build-repair-*` 条目已承载同类信息（用户
+ * 2026-12-06 裁定「分工，不是包含」，盾不重复红）。报告上的修复信号字段
+ * 保留（服务端 syncAlertInbox 自读 ledger、健康报告 fold 输入零改），
+ * 本明细面零渲染。
  */
 import type { SessionHealthState } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
@@ -43,24 +43,16 @@ const INVARIANT_KEYS = {
   unreadable: 'health.invariant.unreadable',
 } as const satisfies Record<HealthInvariant, WorkspaceKey>
 
-/** The repair-signal state labels this surface's language table carries (盾逐行三态, 期3). */
-const REPAIR_STATE_KEYS = {
-  repairing: 'health.repairSignals.state.repairing',
-  queued: 'health.repairSignals.state.queued',
-  unmanaged: 'health.repairSignals.state.unmanaged',
-} as const satisfies Record<'repairing' | 'queued' | 'unmanaged', WorkspaceKey>
-
 /**
- * Render the five-section detail over one wire report.
- * @param report - the sweep's audit (duty, autoRoute, reviveHealth and repairSignals folds); `undefined` until first frame lands.
+ * Render the four-section detail over one wire report.
+ * @param report - the sweep's audit (duty, autoRoute and reviveHealth folds); `undefined` until first frame lands.
  * @param t - the workspace namespace translator.
- * @returns the sessions + duty + autoRoute + revive + repairSignals sections as one fragment.
+ * @returns the sessions + duty + autoRoute + revive sections as one fragment.
  */
 export function HealthDetail({ report, t }: { report: HealthReport; t: DetailTranslate }) {
   const duty = report?.duty
   const autoRoute = report?.autoRoute
   const revive = report?.reviveHealth
-  const repairSignals = report?.repairSignals
   const failed = duty?.items.filter(item => item.status === 'failed') ?? []
   const disabled = duty?.items.filter(item => item.status === 'disabled') ?? []
   return (
@@ -177,63 +169,10 @@ export function HealthDetail({ report, t }: { report: HealthReport; t: DetailTra
               </div>
             )}
       </section>
-      {/* 三态账 + 盾挂 (segment 4): the m-note repair-signal ledger as a
-          READ-ONLY mirror line — the sweep folds its three counters beside
-          duty/autoRoute/reviveHealth on the SAME tick (no new timer), and
-          this section only displays them. It never feeds the shield's broken
-          verdict nor the queue-alert row: a mirror can count, never alarm.
-          Absent = the writer has not published the ledger → quiet 「未接线」,
-          never broken (optional plane, like autoRoute/reviveHealth). */}
-      <section className={css.section} data-health-section="repairSignals">
-        <div className={css.sectionTitle}>{t('health.repairSignals.title')}</div>
-        {repairSignals === undefined
-          ? <div className={css.quiet}>{t('health.repairSignals.unwired')}</div>
-          : (
-            <>
-              <div
-                className={repairSignals.unmanaged > 0 ? css.dutyUntrusted : css.dutySummary}
-                data-repair-signals={repairSignals.unmanaged > 0 ? 'unmanaged' : 'ok'}
-              >
-                {t('health.repairSignals.line', {
-                  repairing: repairSignals.repairing,
-                  queued: repairSignals.queued,
-                  unmanaged: repairSignals.unmanaged,
-                  oldest: repairSignals.oldestMin,
-                })}
-              </div>
-              {/* 盾逐行三态 (期3, auto-repair-impl-1201): one row per ledger
-                  signal — state label localized, source/alarm/sessionId raw
-                  (collector language, untranslated by policy like duty
-                  reasons), age from the wire's lastSeen. 无人管 rows reuse
-                  the single red notice class + 「需人工」tag; this section is
-                  still display-only and feeds no broken verdict. */}
-              {repairSignals.entries.map((entry, index) => (
-                <div
-                  key={`${entry.source}-${index}`}
-                  className={entry.state === 'unmanaged' ? css.dutyUntrusted : css.dutySummary}
-                  data-repair-signal={entry.state}
-                >
-                  <span className={css.dutyItemName}>{t(REPAIR_STATE_KEYS[entry.state])}</span>
-                  {entry.state === 'unmanaged' && (
-                    <span className={css.dutyItemTag}>{t('health.repairSignals.needsHuman')}</span>
-                  )}
-                  <span className={css.dutyItemReasons}>{entry.source}</span>
-                  {entry.alarm !== undefined && (
-                    <span className={css.dutyItemReasons}>{entry.alarm}</span>
-                  )}
-                  {entry.sessionId !== undefined && (
-                    <span className={css.dutyItemCadence}>{entry.sessionId}</span>
-                  )}
-                  {entry.lastSeen !== undefined && (
-                    <span className={css.dutyItemCadence}>
-                      {formatAgeSec((Date.now() - entry.lastSeen) / 1000)}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </>
-          )}
-      </section>
+      {/* 撤修复信号段 (inbox-shield-split-1206, 2026-12-06): the repair-signal
+          mirror section is GONE — 信封 `build-repair-*` 条目承载同类信息
+          （分工不包含）。报告上的修复信号字段保留（服务端 fold 输入零改），
+          本明细面零渲染。 */}
     </>
   )
 }
