@@ -524,9 +524,22 @@ function linkedManifestTime(repository: string): string | undefined {
   }
 }
 
-/** Fold a captured tail the watchdog way (whitespace collapsed, last 1500). */
+/** Fold a captured tail the watchdog way (whitespace collapsed, 1500 chars total)
+ * — face-by-face (auto-repair-tail-window-1207 defect ②; authorized direction
+ * 「两面各取」): stdout and stderr each keep their OWN tail, so the
+ * heavy-io gate's stderr queue noise (`floor red … holding the queue`) can never
+ * push the build's real error out of the window — the old `stdout + '\n' +
+ * stderr` → last-1500 fold let that noise evict the error every time (12-05
+ * 14:24 evidence: tail was pure queue noise). A single-face run still gets the
+ * whole budget; the own-leg failout already takes `stdout-tail=`/`stderr-tail=`
+ * separately — this aligns the linked leg with that precedent. */
 function foldJournalTail(capture: CapturedRun): string {
-  return `${capture.stdout}\n${capture.stderr}`.replace(/\s+/g, ' ').trim().slice(-LINKED_JOURNAL_TAIL_CHARS)
+  const stdout = capture.stdout.replace(/\s+/g, ' ').trim()
+  const stderr = capture.stderr.replace(/\s+/g, ' ').trim()
+  if (stdout === '') return stderr.slice(-LINKED_JOURNAL_TAIL_CHARS)
+  if (stderr === '') return stdout.slice(-LINKED_JOURNAL_TAIL_CHARS)
+  const budget = Math.floor(LINKED_JOURNAL_TAIL_CHARS / 2)
+  return `stdout: ${stdout.slice(-budget)} | stderr: ${stderr.slice(-budget)}`
 }
 
 /** Alignment-gate HEAD reader (production default): one synchronous

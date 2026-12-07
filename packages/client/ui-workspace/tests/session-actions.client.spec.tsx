@@ -31,6 +31,7 @@ import {
   ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
+import type { SealCriterion } from '../src/client/session-actions/seal.ts'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -475,6 +476,200 @@ describe('SessionArchiveConfirmDialog', () => {
     const { ask } = archiveDialog(stopAndArchiveSession)
     ask([], detail === 'missing' ? { verdict: 'UNSEALED' } : { verdict: 'UNSEALED', detail })
     expect(screen.getByText(line)).toBeTruthy()
+  })
+
+  // archive-seal-criteria-1205: the rule tool's table — a machine verdict line
+  // over one row per dimension, failing dimensions open and the rest folded.
+  // Ids are opaque server tokens (new dimension ids arrive with the gate contract).
+  const criteria: readonly SealCriterion[] = [
+    { id: 'dim-1', name: '① 转录可解', expected: '会话转录可 zstd 解码且事件数 > 0', actual: '解码成功 · 1 284 事件', state: 'pass' },
+    { id: 'dim-2', name: '③ 背书行形态与复算（一票否决）', expected: '背书行七格齐全且每个 hash 可达', actual: 'hash 5e9ab13 不在任一关联仓', state: 'fail' },
+    { id: 'dim-3', name: '⑤ 纪元档', expected: '末次写入 ≥ 哨兵纪元', actual: '豁免不适用', state: 'na' },
+  ]
+
+  it('criteria: the machine token chip, the tally, and the failing dimension open by default', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const dialog = screen.getByRole('dialog', { name: '归档未收口的会话？' })
+    expect(screen.getByText('UNSEALED · no-endorsement')).toBeTruthy()
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeTruthy()
+    expect(screen.getByRole('group', { name: '非法归档判据' })).toBeTruthy()
+    // The failing dimension carries its expected and actual lines and is not a toggle.
+    expect(dialog.textContent).toContain('背书行七格齐全且每个 hash 可达')
+    expect(dialog.textContent).toContain('hash 5e9ab13 不在任一关联仓')
+    expect(screen.queryByRole('button', { name: /背书行形态/ })).toBeNull()
+    // Only the failing dimension is open: one pair of 预期/现状 on screen.
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+    expect(screen.getAllByText('现状')).toHaveLength(1)
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.queryByText('豁免不适用')).toBeNull()
+    expect(screen.getByText('通过')).toBeTruthy()
+    expect(screen.getByText('不通过')).toBeTruthy()
+    expect(screen.getByText('不适用')).toBeTruthy()
+  })
+
+  it('criteria: a folded dimension opens on a row click and folds again', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const row = screen.getByRole<HTMLButtonElement>('button', { name: /① 转录可解/ })
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('解码成功 · 1 284 事件')).toBeTruthy()
+    expect(screen.getAllByText('预期')).toHaveLength(2)
+    expect(screen.getByText('收起 ▴').textContent).toBe('收起 ▴')
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+  })
+
+  it('criteria absent: the single seal status line stays (backward compatible)', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement' })
+    expect(screen.getByText('save 背书复算未通过：背书行缺失或声明 hash 核验失败')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: '非法归档判据' })).toBeNull()
+    expect(screen.queryByText('UNSEALED · no-endorsement')).toBeNull()
+    expect(screen.queryByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeNull()
+  })
+
+  // archive-seal-criteria-1205 × handoff-standard-twolevel-1205: the reader's
+  // fail-closed `unreadable` is a fourth state — its own tag, open by default,
+  // and counted in the tally instead of hiding behind pass/fail.
+  it('criteria: an unreadable dimension opens by default and the tally counts it', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    // Flat (no `layer`) shape: the seal tool's own table. A layered table is
+    // the grouped test below's subject.
+    const table: readonly SealCriterion[] = [
+      { id: 's4', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
+      { id: 'q1', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
+      { id: 's2', name: 'S2 ctx 未提交清零', expected: 'git status --porcelain 为空', actual: '0 脏行', state: 'pass' },
+    ]
+    ask([], { verdict: 'UNKNOWN', criteria: table })
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 0 不通过 / 2 读不出（不通过或读不出即拦截）')).toBeTruthy()
+    // Both blocking readings carry their expected/actual lines without a click…
+    expect(screen.queryByRole('button', { name: /S4 转录可读/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Q1 落点在场/ })).toBeNull()
+    expect(screen.getByText('读不出：decode --check 退出码 65')).toBeTruthy()
+    expect(screen.getByText('读不出：板行 ENOENT')).toBeTruthy()
+    expect(screen.getAllByText('读不出')).toHaveLength(2)
+    // …while the passing dimension stays folded behind its one line.
+    const passRow = screen.getByRole<HTMLButtonElement>('button', { name: /S2 ctx 未提交清零/ })
+    expect(passRow.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('0 脏行')).toBeNull()
+    fireEvent.click(passRow)
+    expect(passRow.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('0 脏行')).toBeTruthy()
+  })
+
+  // archive-handoff-gate-brief-1205 §⑦: a layered table renders the two-level
+  // program — session constants, then one block per anchored line with its six
+  // questions in fixed order (an unreported question stays visible), sources
+  // chips under each question, and line → question two-level folding.
+  it('criteria: a layered table groups by the two-level program and counts every question', () => {
+    const refA = 'content/tech/ai/dsh/tasks.md#alpha-1206'
+    const refB = 'content/tech/ai/dsh/tasks.md#beta-1206'
+    const refC = 'content/tech/ai/dsh/tasks.md#gamma-1206'
+    const row = (
+      question: string, layer: NonNullable<SealCriterion['layer']>, name: string, state: SealCriterion['state'],
+      sources: string[], expected: string, actual: string, lineRef?: string,
+    ): SealCriterion => ({
+      id: question, layer, question, name, state, sources, expected, actual,
+      ...(lineRef === undefined ? {} : { lineRef }),
+    })
+    const session = [
+      row('s1', 'session', 'S1 五清', 'fail', ['handoff-check'], '离场五清', '账清=fail', undefined),
+      row('s2', 'session', 'S2 ctx 清零', 'pass', ['handoff-check'], '未提交 = 0', 'porcelain 空', undefined),
+      row('s3', 'session', 'S3 交接块在场', 'pass', ['grep-presence'], '交接块在场', 'A 段在场', undefined),
+      row('s4', 'session', 'S4 转录可读', 'unreadable', ['handoff-check'], '可解码', '读不出：decode 65', undefined),
+    ]
+    // Line A arrives out of question order (q4 first) and carries a failure
+    // plus an empty source list — the two cases a flat list would hide.
+    const lineA = [
+      row('q4', 'line', 'Q4 还欠什么', 'fail', ['debt', 'handoff-check'], '欠账 = 0', 'count = 3', refA),
+      row('q1', 'line', 'Q1 在哪', 'pass', ['bindings', 'fsm'], '落点在场', 'hash 7fc754ce', refA),
+      row('q2', 'line', 'Q2 做到哪', 'pass', ['e8', 'pushed'], 'done ∧ 入仓', 'state=done · repos=1/1', refA),
+      row('q3', 'line', 'Q3 为什么', 'pass', ['grep-presence'], '判据源在场', '行随注命中', refA),
+      row('q5', 'line', 'Q5 下一步', 'pass', ['handoff-check'], '当前段可定位', '分期 2/4', refA),
+      row('q6', 'line', 'Q6 能不能信', 'unreadable', [], '门禁读数在场', '读不出：debt-scan 挂', refA),
+    ]
+    // Line B stops at q5: q6 never arrived, and the row must still show it.
+    const lineB = ['q1', 'q2', 'q3', 'q4', 'q5'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 在位`, 'pass', ['handoff-check'], '预期', '实际', refB))
+    const lineC = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 绿`, 'pass', ['bindings'], '预期', '实际', refC))
+    const table = [...session, ...lineA, ...lineB, ...lineC]
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria: table })
+
+    // Layer one: the session block and one header per anchored line, each with
+    // its own tally, so the operator can count the dimensions per block.
+    const sessionGroup = screen.getByRole('group', { name: '会话级（常数项）' })
+    expect(screen.getByText('4 项 · 2 通过 / 1 不通过 / 1 读不出')).toBeTruthy()
+    expect(sessionGroup.textContent).toContain('账清=fail')
+    expect(screen.queryByText('porcelain 空')).toBeNull()   // pass row folded
+    expect(screen.getByRole('button', { name: /alpha-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: /beta-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    // A line with every question present and nothing blocking folds to one line.
+    expect(screen.getByRole('button', { name: /gamma-1206/ }).getAttribute('aria-expanded')).toBe('false')
+
+    // Layer two: fixed question order, payload order notwithstanding.
+    const groupA = screen.getByRole('group', { name: refA })
+    const order = ['Q1 在哪', 'Q2 做到哪', 'Q3 为什么', 'Q4 还欠什么', 'Q5 下一步', 'Q6 能不能信']
+    const text = groupA.textContent ?? ''
+    const marks = order.map(name => text.indexOf(name))
+    expect(marks.every(index => index >= 0)).toBe(true)
+    expect(marks).toEqual([...marks].sort((left, right) => left - right))
+    expect(screen.getAllByText('6 项 · 4 通过 / 1 不通过 / 1 读不出')).toHaveLength(1)
+
+    // Layer three: the sources a failing question read — the demoted four-member
+    // tuple rides here, expanded by default because the row blocks.
+    expect(screen.getByText('debt')).toBeTruthy()
+    expect(screen.getAllByText('handoff-check').length).toBeGreaterThan(0)
+
+    // An unreported question renders as its own unreadable row, not a gap, and
+    // the line's tally counts that empty slot (6 items, 1 unreadable).
+    expect(screen.getAllByText('该问未报出')).toHaveLength(1)
+    expect(screen.getByText('q6')).toBeTruthy()
+    expect(screen.getByText('6 项 · 5 通过 / 0 不通过 / 1 读不出')).toBeTruthy()
+
+    // Opening a passing question reveals its sources — the empty list that makes
+    // an under-counted question visible instead of silent.
+    const lineBq4 = screen.getByRole<HTMLButtonElement>('button', { name: /Q4 在位/ })
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineBq4)
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('未列数据源')).toBeTruthy()
+
+    // Line → question: folding a passing question opens its readings.
+    const folded = screen.getByRole<HTMLButtonElement>('button', { name: /beta-1206/ })
+      .parentElement!.querySelectorAll('button')[1]!
+    expect(folded.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(folded)
+    expect(folded.getAttribute('aria-expanded')).toBe('true')
+    // And the whole green line opens on its header click.
+    const lineCHeader = screen.getByRole('button', { name: /gamma-1206/ })
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineCHeader)
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('true')
+    const groupC = screen.getByRole('group', { name: refC })
+    expect(groupC.textContent).toContain('Q6 绿')
+  })
+
+  it('criteria: the reason field is an auto-growing textarea that keeps every typed line', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'sentinel-pending', criteria })
+    const field = screen.getByLabelText<HTMLTextAreaElement>('强制归档原因（可选）')
+    expect(field.tagName).toBe('TEXTAREA')
+    const typed = '背书复算失败的 5e9ab13 是 git 探针超时误判\n30 天内补跑 python scripts/git/save-status.py 回填后撤销归档。'
+    fireEvent.change(field, { target: { value: typed } })
+    expect(field.value).toBe(typed)
+    // The field sizes itself from its scroll height; jsdom reports 0 for an
+    // un-laid-out element, so the grow leaves the inline height untouched.
+    expect(field.style.height).toBe('')
   })
 })
 

@@ -879,6 +879,45 @@ describe('ui-workspace apply', () => {
       expect(archiveSession).not.toHaveBeenCalled()
     })
 
+    // archive-seal-criteria-1205: the rule tool's table rides the parsed row
+    // into the confirmation, and a malformed one degrades to the plain verdict.
+    it('carries a parsed criteria table into the confirmation request', async () => {
+      const { archiveSession, archive, confirm } = await gateBench(['busy'])
+      const criteria = [
+        { id: 'dim-1', name: '① 转录可解', expected: '会话转录可 zstd 解码', actual: '解码成功 · 128 事件', state: 'pass' },
+        { id: 'dim-2', name: '③ 背书行形态与复算', expected: '背书行七格齐全', actual: 'hash 不可达', state: 'fail' },
+      ]
+      stubSealGate({
+        check: { results: [{ id: 'busy', verdict: 'UNSEALED', detail: 'no-endorsement', criteria }] },
+      })
+
+      archive.archiveSession(sid('busy'))
+      await vi.waitFor(() => {
+        expect(confirm.hooks.archiveRequest.getSnapshot()).toMatchObject({
+          sessionId: 'busy',
+          seal: { verdict: 'UNSEALED', detail: 'no-endorsement', criteria },
+        })
+      })
+      // The gate interrupted before the Host call.
+      expect(archiveSession).not.toHaveBeenCalled()
+    })
+
+    it('degrades a malformed criteria table to the plain verdict (fail-open)', async () => {
+      const { archiveSession, archive, confirm } = await gateBench(['busy'])
+      stubSealGate({
+        check: { results: [{ id: 'busy', verdict: 'UNSEALED', detail: 'no-endorsement', criteria: [{ id: 'dim-3', state: 'nope' }] }] },
+      })
+
+      archive.archiveSession(sid('busy'))
+      await vi.waitFor(() => {
+        expect(confirm.hooks.archiveRequest.getSnapshot()).toEqual({
+          sessionId: 'busy', displayTitle: 'busy', activity: [],
+          seal: { verdict: 'UNSEALED', detail: 'no-endorsement' },
+        })
+      })
+      expect(archiveSession).not.toHaveBeenCalled()
+    })
+
     it('a blank placeholder skips the check and archives in one click (FORK blank-row-archive-1026)', async () => {
       const { b, archiveSession, archive, toast } = await gateBench(['fresh'])
       b.setSessions(sessionState([{ ...summary('fresh', 1), blank: true }]))

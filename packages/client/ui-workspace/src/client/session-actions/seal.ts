@@ -28,6 +28,74 @@ export type SessionSealDetail =
   | 'sentinel-stale'
   | 'no-endorsement'
 
+/**
+ * Criterion id vocabulary: an opaque server token, parsed as a non-blank
+ * string. The transcript-layer five-dim ids (`readable|sentinel|endorsement|
+ * stale|era`) were retired by the 2026-12-05 ruling — the new dimension ids
+ * arrive with the new gate contract, and the panel never branches on them
+ * (only `state` drives a row).
+ */
+export type SealCriterionId = string
+
+/**
+ * Contract C1 per-dimension outcome vocabulary: the seal tool's three states
+ * plus the handoff reader's fail-closed `unreadable` — a value-domain
+ * increment, field name unchanged (handoff-standard-twolevel-1205 §五).
+ */
+export type SealCriterionState = 'pass' | 'fail' | 'na' | 'unreadable'
+
+/**
+ * Which layer a reading came from: the session-anchored constant item or one
+ * line's six questions (handoff-standard-twolevel-1205 §五).
+ */
+export type SealCriterionLayer = 'session' | 'line'
+
+/**
+ * One seal-check dimension as contract C1 reports it (archive-seal-criteria-1205):
+ * the rule tool's expected-vs-actual reading. Every field is server wording —
+ * the client renders it verbatim and owns no copy of it (verify-client-ui-i18n).
+ */
+export interface SealCriterion {
+  /** Stable dimension id, also the row's identity in the panel. */
+  id: SealCriterionId
+  /** Dimension name as the rule tool words it. */
+  name: string
+  /** What the rule requires, in the rule tool's words. */
+  expected: string
+  /** What the transcript actually shows, in the rule tool's words. */
+  actual: string
+  /** Whether this dimension passed. */
+  state: SealCriterionState
+  /**
+   * Which layer the reading came from — the session-anchored constant item or
+   * one line's six questions (handoff-standard-twolevel-1205 §五). Optional:
+   * the seal tool's own table carries none, and the panel renders the five
+   * fields above regardless.
+   */
+  layer?: SealCriterionLayer
+  /** The line a line-level reading refers to; absent on session-level items. */
+  lineRef?: string
+  /**
+   * Which question of the two-level total program this reading answers —
+   * `s1`–`s4` (session constants) or `q1`–`q6` (the six per-line questions),
+   * archive-handoff-gate-brief-1205 §⑦. Typed as an opaque token on purpose:
+   * the reader also reports rows outside the brief's list (its line-count
+   * information row) and rejecting those would drop a valid whole table, which
+   * is worse than rendering one more row. Ordering, not validity, is what the
+   * panel uses it for; a present-but-blank one fails the table.
+   */
+  question?: string
+  /**
+   * The data sources this question read (e.g. `bindings`, `fsm`, `save-status`,
+   * `debt-scan`, `handoff-check`, `grep-presence`) — archive-handoff-gate-brief-
+   * 1205 §⑦: the former four-member tuple is demoted to a source, not a
+   * dimension. Optional; an empty array is legitimate and the panel shows it as
+   * such, because a question with no listed source is exactly the "under-counted"
+   * case the operator is asked to spot.
+   */
+  sources?: readonly string[]
+}
+
 /** One Session's seal verdict as C1 reports it. */
 export interface SessionSealInfo {
   /** The six-value group. */
@@ -36,6 +104,12 @@ export interface SessionSealInfo {
   detail?: SessionSealDetail
   /** Messages after the DONE sentinel (stale only). */
   followUpCount?: number
+  /**
+   * The rule tool's per-dimension table, present whenever the server shipped
+   * one (green and UNKNOWN rows included). Absent — after a fail-open parse of
+   * a malformed table — falls the dialog back to the single status line.
+   */
+  criteria?: readonly SealCriterion[]
 }
 
 /** Contract C4 `POST /archive-override` body. */
@@ -69,6 +143,76 @@ const DETAILS: ReadonlySet<SessionSealDetail> = new Set<SessionSealDetail>([
   'sentinel-pending', 'save-tail-no-sentinel', 'save-trace-no-sentinel', 'sentinel-stale',
   'no-endorsement',
 ])
+
+/** The known criterion states, for response parsing. */
+const CRITERION_STATES: ReadonlySet<SealCriterionState> = new Set<SealCriterionState>([
+  'pass', 'fail', 'na', 'unreadable',
+])
+
+/** The known criterion layers, for response parsing (absent is fine). */
+const CRITERION_LAYERS: ReadonlySet<SealCriterionLayer> = new Set<SealCriterionLayer>(['session', 'line'])
+
+/**
+ * Parse one row's `criteria` table (archive-seal-criteria-1205), item by item
+ * against the contract's field vocabulary. The table is dropped as a whole when
+ * any item fails validation (or when it arrives empty or not as an array): a
+ * partially valid table could hide the very dimension that blocks the archive,
+ * so the honest answer is the no-table one — the row keeps its verdict and the
+ * dialog falls back to the single status line. This never drops the row.
+ *
+ * The handoff reader's incremental fields ride along when they are present
+ * and well formed (`layer` ∈ session|line, `lineRef` a non-blank string,
+ * `question` a non-blank token, `sources` an array of non-blank strings — an
+ * empty `sources` array is well formed and means "no source listed"); a
+ * present-but-malformed one fails the table the same way, and unknown fields
+ * are ignored (handoff-standard-twolevel-1205 §五: the door passes the readings
+ * through, the client owns no copy of them).
+ * @param value - the raw `criteria` field.
+ * @returns the parsed table, or nothing when it cannot be trusted as a whole.
+ */
+function parseSealCriteria(value: unknown): readonly SealCriterion[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  const parsed: SealCriterion[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) return undefined
+    const item = entry as {
+      id?: unknown
+      name?: unknown
+      expected?: unknown
+      actual?: unknown
+      state?: unknown
+      layer?: unknown
+      lineRef?: unknown
+      question?: unknown
+      sources?: unknown
+    }
+    if (typeof item.id !== 'string' || item.id === '') return undefined
+    if (typeof item.name !== 'string' || typeof item.expected !== 'string' || typeof item.actual !== 'string') return undefined
+    if (typeof item.state !== 'string' || !CRITERION_STATES.has(item.state as SealCriterionState)) return undefined
+    const layer = item.layer === undefined || item.layer === null ? undefined : item.layer
+    if (layer !== undefined && (typeof layer !== 'string' || !CRITERION_LAYERS.has(layer as SealCriterionLayer))) return undefined
+    const lineRef = item.lineRef === undefined || item.lineRef === null ? undefined : item.lineRef
+    if (lineRef !== undefined && (typeof lineRef !== 'string' || lineRef === '')) return undefined
+    const question = item.question === undefined || item.question === null ? undefined : item.question
+    if (question !== undefined && (typeof question !== 'string' || question === '')) return undefined
+    const sources = item.sources === undefined || item.sources === null ? undefined : item.sources
+    if (sources !== undefined && !Array.isArray(sources)) return undefined
+    if (sources !== undefined && sources.some(source => typeof source !== 'string' || source === '')) return undefined
+    const criterion: SealCriterion = {
+      id: item.id,
+      name: item.name,
+      expected: item.expected,
+      actual: item.actual,
+      state: item.state as SealCriterionState,
+    }
+    if (layer !== undefined) criterion.layer = layer as SealCriterionLayer
+    if (lineRef !== undefined) criterion.lineRef = lineRef
+    if (question !== undefined) criterion.question = question
+    if (sources !== undefined) criterion.sources = Object.freeze([...sources as string[]])
+    parsed.push(criterion)
+  }
+  return Object.freeze(parsed)
+}
 
 /**
  * The stale verdict the one-line notice reports, kept as the single shape the
@@ -139,7 +283,7 @@ export function archiveOverrideRequest(
  */
 function parseSealRow(row: unknown): { id: SessionId; seal: SessionSealInfo } | undefined {
   if (typeof row !== 'object' || row === null) return undefined
-  const candidate = row as { id?: unknown; verdict?: unknown; detail?: unknown; followUpCount?: unknown }
+  const candidate = row as { id?: unknown; verdict?: unknown; detail?: unknown; followUpCount?: unknown; criteria?: unknown }
   if (typeof candidate.id !== 'string' || candidate.id === '') return undefined
   if (typeof candidate.verdict !== 'string') return undefined
   if (!VERDICTS.has(candidate.verdict as SessionSealVerdict)) return undefined
@@ -150,6 +294,10 @@ function parseSealRow(row: unknown): { id: SessionId; seal: SessionSealInfo } | 
   if (typeof candidate.followUpCount === 'number' && Number.isFinite(candidate.followUpCount)) {
     seal.followUpCount = candidate.followUpCount
   }
+  // Whitelist-only: a malformed table drops this field and keeps the row
+  // (fail-open), so verdict/detail/followUpCount decisions stay untouched.
+  const criteria = parseSealCriteria(candidate.criteria)
+  if (criteria !== undefined) seal.criteria = criteria
   return { id: candidate.id as SessionId, seal }
 }
 

@@ -570,15 +570,29 @@
   container-type: size;
 }
 
-/* Both gaps scroll away; ordinary rows do not force overflow when they fit. The
-   trailing column keeps content 8px from the sidebar edge; this viewport draws no
-   scrollbar of its own. */
+/* The two spacer rows below and above the section are the trailing column's
+   8px top room and the section's bottom clearance; ordinary rows do not force
+   overflow when they fit. With no navigation left in this viewport they no
+   longer scroll away — the section subtracts them, so the content fits exactly
+   and the wheel has nothing to move the toolbar or the list top with
+   (sticky-list-anchored-1206). The trailing column keeps content 8px from the
+   sidebar edge; this viewport draws no scrollbar of its own. */
 .scrollArea {
+  /* The two spacer rows above and below the section are the ONLY slack this
+     viewport has left: the navigation that used to scroll away now lives in the
+     foot ⋯ menu (FORK rail-more-sync-1030), so the grid holds no row 2 content.
+     They are published as vars because the section subtracts them from its own
+     height cap (WorkspaceBrowser `.root:not(.rail)`) — keeping the content at
+     exactly the viewport height is what anchors the toolbar and the list top
+     under the controls above them, instead of letting the wheel slide both up
+     10px before the rows scroll (sticky-list-anchored-1206). */
+  --dsh-sidebar-scroll-gap-top: 8px;
+  --dsh-sidebar-scroll-gap-bottom: 2px;
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: 4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px);
-  grid-template-rows: 8px max-content 2px max-content;
+  grid-template-rows: var(--dsh-sidebar-scroll-gap-top) max-content var(--dsh-sidebar-scroll-gap-bottom) max-content;
   align-content: start;
   margin-left: -4px;
   margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
@@ -586,9 +600,12 @@
   overflow-y: auto;
 }
 
-/* Expanded, this viewport only scrolls the navigation away; the section below
-   scrolls its own rows and draws the only visible scrollbar. Descendants query
-   the scroll state to take scrolling once this viewport ends. */
+/* Expanded, this viewport only scrolls the navigation away — which, the
+   navigation having left for the foot ⋯ menu (FORK rail-more-sync-1030), it
+   never does: the query below never matches, so the section's own scroller
+   takes the wheel from the first event and draws the only visible scrollbar.
+   The container query stays for the day a navigation row returns to this grid.
+   Descendants query the scroll state to take scrolling once this viewport ends. */
 .root:not(.collapsed) .scrollArea {
   container-type: scroll-state;
   scrollbar-width: none;
