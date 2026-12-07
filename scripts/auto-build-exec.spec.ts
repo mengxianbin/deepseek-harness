@@ -562,6 +562,32 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     expect(accountOf(root)[tree]).toMatchObject({ outcome: 'failed', failures: 1 })
   })
 
+  it('fold keeps BOTH faces in the window: stdout build error survives stderr queue noise (tail-window-1207 缺陷②)', async () => {
+    const root = tempRoot('auto-build-linked-')
+    const tree = linkedTree(root)
+    // The stderr noise alone exceeds the old 1500-char tail, so the old fold
+    // (`stdout + '\n' + stderr` → last 1500) evicted the real stdout error —
+    // exactly the 12-05 14:24 evidence shape (tail = pure queue noise).
+    const noise = Array.from({ length: 70 }, (_, i) => `floor red ${i} holding the queue`).join(' ')
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async (): Promise<CapturedRun> => ({
+        code: 1,
+        stdout: "src/index.ts(1,1): error TS2345: argument of type 'x' is not assignable\n",
+        stderr: `${noise}\n`,
+      }),
+      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+    })
+    expect(noise.length).toBeGreaterThan(1500) // premise: noise alone blows the old window
+    await expect(h.run()).resolves.toBe(1)
+    const failed = h.lines.find(line => line.includes(`linked-build-failed repo=${tree} `))
+    expect(failed).toBeDefined()
+    const tail = failed?.split('output-tail=')[1] ?? ''
+    expect(tail).toContain('error TS2345') // stdout real error kept
+    expect(tail).toContain('holding the queue') // stderr face kept too
+  })
+
   it('failure cooldown suppresses the next dispatch until it expires (护栏①)', async () => {
     const root = tempRoot('auto-build-linked-')
     const tree = linkedTree(root)
