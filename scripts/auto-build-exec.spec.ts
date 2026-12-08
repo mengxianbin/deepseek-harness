@@ -568,8 +568,8 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     const account = accountOf(root)[tree]
     expect(account).toMatchObject({ outcome: 'failed', failures: 1 })
     // The dedup token binds the TERMINAL moment, not the attempt start.
-    expect(account.failedAt).toEqual(expect.any(String))
-    expect(Date.parse(account.failedAt!)).toBeGreaterThan(0)
+    expect(account?.failedAt).toEqual(expect.any(String))
+    expect(Date.parse(account?.failedAt ?? '')).toBeGreaterThan(0)
   })
 
   it('a building pre-claim (killed/leftover attempt) lands in cooldown — no immediate re-dispatch', async () => {
