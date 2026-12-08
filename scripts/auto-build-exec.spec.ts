@@ -19,7 +19,9 @@
  *   audit line), captures removed either way.
  * - **heartbeat (⑤③)**: while the execution period is held, `heartbeat` lines
  *   keep landing — a silent window is then an observed silence.
- * - **linked leg account (① linked 腿随迁)**: pre-claim before the run,
+ * - **linked leg account (① linked 腿随迁; fire-preclaim-1207 根修)**: the
+ *   in-flight pre-claim books `outcome=building` BEFORE the run, the terminal
+ *   failure books `failed` + `failures+1` + `failedAt` after the journal line,
  *   cooldown / stall suppression, the four lamp-readable journal texts
  *   verbatim (`linked-build repo=` / `-failed` / `-done` / `-stall`), and the
  *   cohort-failure loud path.
@@ -166,6 +168,7 @@ function cohortFor(root: string): readonly CohortEntry[] {
 interface FixtureSeat {
   outcome?: string
   failures?: number
+  failedAt?: string | null
   stall?: unknown
   lastAttemptAt?: string
   lastFailedHead?: string | null
@@ -499,7 +502,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     return { captured, runCaptured }
   }
 
-  it('pre-claims the account BEFORE the run, then records done + account ok (lamp texts verbatim)', async () => {
+  it('in-flight pre-claims `building` BEFORE the run, then records done + account ok (lamp texts verbatim)', async () => {
     const root = tempRoot('auto-build-linked-')
     const tree = linkedTree(root)
     const { captured, runCaptured } = linkedHarness(root, 0)
@@ -514,13 +517,16 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     expect(captured[0]?.command).toContain('heavy-io-gate.ts')
     expect(captured[0]?.command).toContain('"pnpm build"')
     expect(captured[0]?.cwd).toBe(tree)
-    // Pre-claim visible DURING the run (killed builds still land in cooldown).
-    expect(captured[0]?.accountDuringRun).toMatchObject({ outcome: 'failed', failures: 1 })
+    // In-flight pre-claim visible DURING the run: the intermediate `building`
+    // state, no failure booked yet (fire-preclaim-1207 — the watchdog hook
+    // must not see `failed` before the build has actually failed).
+    expect(captured[0]?.accountDuringRun).toMatchObject({ outcome: 'building', failedAt: null })
+    expect((captured[0]?.accountDuringRun as FixtureSeat | undefined)?.failures ?? 0).toBe(0)
     const texts = h.lines.join('\n')
     expect(texts).toContain(`linked-build repo=${tree} reason=linked-drift`)
     expect(texts).toContain(`linked-build-done repo=${tree} manifestTime=${LINKED_NEXT_TIME}`)
     const account = accountOf(root)[tree]
-    expect(account).toMatchObject({ outcome: 'ok', failures: 0, stall: null })
+    expect(account).toMatchObject({ outcome: 'ok', failures: 0, stall: null, failedAt: null })
   })
 
   it('run succeeded but manifest time unmoved → stall recorded + alarmed, next run stays quiet (防无限重建)', async () => {
@@ -547,7 +553,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     expect(second.lines.some(line => line.includes('linked-build repo='))).toBe(false)
   })
 
-  it('a failed linked run journals the lamp failure text + returns 1 (failures pre-claimed)', async () => {
+  it('a failed linked run journals the lamp failure text + returns 1 (terminal books failed/failedAt)', async () => {
     const root = tempRoot('auto-build-linked-')
     const tree = linkedTree(root)
     const { runCaptured } = linkedHarness(root, 3)
@@ -559,7 +565,49 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     })
     await expect(h.run()).resolves.toBe(1)
     expect(h.lines.some(line => line.includes(`linked-build-failed repo=${tree} exit=3 output-tail=fake linked build failed on purpose`))).toBe(true)
-    expect(accountOf(root)[tree]).toMatchObject({ outcome: 'failed', failures: 1 })
+    const account = accountOf(root)[tree]
+    expect(account).toMatchObject({ outcome: 'failed', failures: 1 })
+    // The dedup token binds the TERMINAL moment, not the attempt start.
+    expect(account.failedAt).toEqual(expect.any(String))
+    expect(Date.parse(account.failedAt!)).toBeGreaterThan(0)
+  })
+
+  it('a building pre-claim (killed/leftover attempt) lands in cooldown — no immediate re-dispatch', async () => {
+    const root = tempRoot('auto-build-linked-')
+    const tree = linkedTree(root)
+    mkdirSync(join(root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(root, '.dsh-build', 'linked-build-state.json'), JSON.stringify({
+      version: 1,
+      repos: { [tree]: { failures: 0, outcome: 'building', lastAttemptAt: new Date().toISOString(), failedAt: null, stall: null } },
+    }), 'utf8')
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('in cooldown: no dispatch') },
+      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
+  })
+
+  it('success zeroing clears a planted failedAt (invariant: outcome=failed ⇔ failedAt set)', async () => {
+    const root = tempRoot('auto-build-linked-')
+    const tree = linkedTree(root)
+    const { runCaptured } = linkedHarness(root, 0)
+    mkdirSync(join(root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(root, '.dsh-build', 'linked-build-state.json'), JSON.stringify({
+      version: 1,
+      repos: { [tree]: { failures: 4, outcome: 'failed', failedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-01T00:00:00.000Z', lastFailedHead: 'H-STALE', stall: null } },
+    }), 'utf8')
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      readGitHead: () => 'H-NEW',
+      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(accountOf(root)[tree]).toMatchObject({ outcome: 'ok', failures: 0, failedAt: null, lastFailedHead: null })
   })
 
   it('fold keeps BOTH faces in the window: stdout build error survives stderr queue noise (tail-window-1207 缺陷②)', async () => {
