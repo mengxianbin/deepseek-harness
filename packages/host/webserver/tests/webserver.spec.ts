@@ -182,6 +182,38 @@ async function request(
   return { status: response.status, body: (await response.text()).slice(0, 80), headers: response.headers }
 }
 
+/**
+ * Boot a composition serving POST /api/session/create, post once with the
+ * extra origin `headers`, and return the access line that exchange journaled.
+ * @param headers - origin headers added beyond content-type.
+ * @returns the access line, or undefined when none journaled in the wait bound.
+ */
+async function createAccessLine(headers: Record<string, string>): Promise<string | undefined> {
+  const loaded = await loadComposition()
+  const server = loaded.webServer
+  server.register({ auth: 'anonymous', kind: 'exact', path: '/api/session/create',
+    handler: (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}') } })
+  const written: string[] = []
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+    written.push(String(chunk))
+    return true
+  })
+  try {
+    expect(await request(server.port, '/api/session/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: '{}',
+    })).toMatchObject({ status: 200 })
+    // `finish` can trail the client's body read by a tick; bound the wait.
+    for (let attempt = 0; attempt < 50 && !written.some(line => line.includes('] access POST /api/session/create ')); attempt++) {
+      await new Promise((resolve) => { setTimeout(resolve, 10) })
+    }
+  } finally {
+    spy.mockRestore()
+  }
+  return written.find(entry => entry.includes('] access POST /api/session/create '))
+}
+
 /** Open one raw upgrade request and return after the handler writes its response. */
 async function upgrade(listenerPort: number | undefined, path: string): Promise<ReturnType<typeof connect>> {
   const port = boundPort(listenerPort)
@@ -879,11 +911,32 @@ describe('real Loader composition', () => {
     const lines = written.filter(line => line.includes('] access '))
     expect(lines).toHaveLength(3)
     const rejected = lines.find(line => line.includes('GET /fence 401 '))
-    expect(rejected).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] access GET \/fence 401 127\.0\.0\.1 \d+\n$/u)
+    // The create-origin fields append unconditionally; this fence request
+    // declares neither header, so both read `-`. Prefix and suffix together
+    // pin the whole line: timestamp, method, path, status, remote, ms, fields.
+    expect(rejected).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] access GET \/fence 401 127\.0\.0\.1 \d+/u)
+    expect(rejected).toMatch(/ trigger-source=- intent-timestamp=-\n$/u)
     expect(lines.some(line => line.includes('POST /ok 200 '))).toBe(true)
     expect(lines.some(line => line.includes('GET /no/such/route 404 '))).toBe(true)
     expect(lines.some(line => line.includes('GET /ok 200'))).toBe(false)
     await loaded.fiber.dispose()
+  })
+
+  it('records both create-origin headers on the access line of an attributed session/create', { timeout: 60_000 }, async () => {
+    const line = await createAccessLine({
+      'trigger-source': 'ui-workspace/createNamed',
+      'intent-timestamp': '2026-12-07T00:00:00.000Z',
+    })
+    expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] access POST \/api\/session\/create 200 127\.0\.0\.1 \d+/u)
+    expect(line).toMatch(/ trigger-source=ui-workspace\/createNamed intent-timestamp=2026-12-07T00:00:00\.000Z\n$/u)
+    console.log('create access readout:', line)
+  })
+
+  it('still records an explicit unknown origin for a session/create without origin headers', { timeout: 60_000 }, async () => {
+    const line = await createAccessLine({})
+    expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] access POST \/api\/session\/create 200 127\.0\.0\.1 \d+/u)
+    expect(line).toMatch(/ trigger-source=- intent-timestamp=-\n$/u)
+    console.log('create access readout (no origin):', line)
   })
 
   it('answers resource routes over HTTP with the Fetch response, streamed and cancelled with the client', { timeout: 60_000 }, async () => {

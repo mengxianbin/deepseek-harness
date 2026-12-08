@@ -21,6 +21,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PROBE_RED_CAUSE,
+  REAPER_FAIL_CAUSE,
   acknowledgeAlert,
   foldAlertInbox,
   linkInvestigationSession,
@@ -663,5 +664,123 @@ describe('修复工单信封 (期3): ledger-backed entries + 客观恢复自动�
     expect(after?.unread).toBe(0)
     expect(readInbox().entries[0]?.archived).toBe(true)
     expect(readInbox().entries[0]?.heal).toBe('auto')
+  })
+})
+
+// --- reaper 三轮失败信源 (reaper-retry-inbox-1207 leg ⑤): the m-note
+// worktree-reaper writes `reaper-alert-source.json` only after 3 failed retry
+// rounds; the fold reads it as one more pull input and delivers ONE aggregated
+// `worktree-reaper-fail` category entry (per-tree facts collapse — a badge
+// cause must be a static human name, never a path).
+describe('reaper 信源接线 (reaper-retry-inbox-1207): reaper-alert-source → 单条聚合类目', () => {
+  const NOW = 1_700_000_000_000
+
+  /** The m-note writer's document shape over the given per-tree facts. */
+  const reaperDoc = (facts: Record<string, { lastAt: number; attempts?: number }>) => ({
+    at: NOW,
+    schema: 'reaper-alert-source/1',
+    facts,
+  })
+
+  it('信源缺席 → 不产 worktree-reaper-fail 条目（安静，永不判坏）', () => {
+    const withState = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: NOW, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 } }),
+      undefined,
+      NOW,
+    )
+    expect(withState?.doc.entries).toHaveLength(1)
+    expect(withState?.doc.entries.some(entry => entry.cause === REAPER_FAIL_CAUSE)).toBe(false)
+    // 六个输入全缺席 → 仍然安静 undefined（新输入不破坏既有静默契约）.
+    expect(foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined)).toBeUndefined()
+  })
+
+  it('三棵树的事实 → 恰好 1 条聚合条目 (attempts=3, lastAt=最大, sessionIds 空, 出生即未读)', () => {
+    const source = reaperDoc({
+      'd:\\tech\\m-note\\.wt\\some-wt': { lastAt: NOW - 3_000, attempts: 3 },
+      'd:\\tech\\m-note\\.wt\\other-wt': { lastAt: NOW - 2_000, attempts: 3 },
+      'd:\\tech\\m-note\\.wt\\third-wt': { lastAt: NOW - 1_000, attempts: 3 },
+    })
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    expect(result?.changed).toBe(true)
+    expect(result?.doc.entries).toHaveLength(1)
+    const entry = result?.doc.entries[0]
+    expect(entry?.cause).toBe(REAPER_FAIL_CAUSE)
+    expect(entry?.attempts).toBe(3)
+    expect(entry?.lastAt).toBe(NOW - 1_000)
+    expect(entry?.sessionIds).toEqual([])
+    expect(entry?.unread).toBe(true)
+    expect(entry?.archived).toBe(false)
+  })
+
+  it('第二跳同源 + 更晚 now 不重复——一个 cause 永远只有一条 open 条目', () => {
+    const source = reaperDoc({
+      'd:\\tech\\m-note\\.wt\\a': { lastAt: NOW - 1_000, attempts: 3 },
+      'd:\\tech\\m-note\\.wt\\b': { lastAt: NOW - 500, attempts: 3 },
+      'd:\\tech\\m-note\\.wt\\c': { lastAt: NOW, attempts: 3 },
+    })
+    const first = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    expect(first?.doc.entries).toHaveLength(1)
+    const second = foldAlertInbox(undefined, first?.doc, NOW + 60_000, undefined, undefined, source)
+    expect(second?.doc.entries).toHaveLength(1)
+    expect(second?.doc.entries[0]?.cause).toBe(REAPER_FAIL_CAUSE)
+    expect(second?.doc.entries[0]?.attempts).toBe(3)
+    expect(second?.doc.entries[0]?.lastAt).toBe(NOW)
+    expect(second?.doc.entries[0]?.unread).toBe(true)
+    // 同源同读数 → 零内容翻转 (change-only 不重写).
+    expect(second?.changed).toBe(false)
+  })
+
+  it('容忍读: lastAt <= 0 的事实被忽略；全部无效 → 零条目', () => {
+    const source = reaperDoc({
+      'd:\\tech\\m-note\\.wt\\good': { lastAt: NOW },
+      'd:\\tech\\m-note\\.wt\\also-good': { lastAt: NOW - 1_000 },
+      'd:\\tech\\m-note\\.wt\\zero': { lastAt: 0 },
+      'd:\\tech\\m-note\\.wt\\negative': { lastAt: -1 },
+    })
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    expect(result?.doc.entries).toHaveLength(1)
+    expect(result?.doc.entries[0]?.attempts).toBe(2) // 只数 lastAt > 0 的两条
+    expect(result?.doc.entries[0]?.lastAt).toBe(NOW)
+    const allInvalid = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, reaperDoc({
+      'd:\\tech\\m-note\\.wt\\zero': { lastAt: 0 },
+      'd:\\tech\\m-note\\.wt\\negative': { lastAt: -1 },
+    }))
+    expect(allInvalid?.doc.entries).toHaveLength(0)
+    expect(allInvalid?.changed).toBe(false)
+  })
+
+  it('同步腿: the sweep reads <dsh-home>/reaper-alert-source.json and folds it (single writer)', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-reaper-'))
+    vi.stubEnv('DSH_HOME', home)
+    writeFileSync(join(home, 'reaper-alert-source.json'), JSON.stringify({
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\some-wt': {
+          path: 'D:\\tech\\m-note\\.wt\\some-wt', phase: 'scan', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW - 60_000,
+        },
+        'd:\\tech\\m-note\\.wt\\other-wt': {
+          path: 'D:\\tech\\m-note\\.wt\\other-wt', phase: 'commit', reason: 'TimeoutExpired: git commit',
+          attempts: 3, lastAt: NOW,
+        },
+      },
+    }), 'utf8')
+    const report = syncAlertInbox(NOW)
+    expect(report?.unread).toBe(1)
+    const doc = readInbox()
+    expect(doc.entries).toHaveLength(1)
+    expect(doc.entries[0]).toMatchObject({
+      cause: 'worktree-reaper-fail',
+      attempts: 2,
+      lastAt: NOW,
+      unread: true,
+      archived: false,
+    })
+    expect(doc.entries[0]?.sessionIds).toEqual([])
+    // 损坏的第二信源 → 安静缺席：绝不 throw，既有条目原样保留.
+    writeFileSync(join(home, 'reaper-alert-source.json'), 'not-json{{', 'utf8')
+    expect(syncAlertInbox(NOW + 60_000)).toBeDefined()
+    expect(readInbox().entries[0]?.cause).toBe('worktree-reaper-fail')
   })
 })

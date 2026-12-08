@@ -28,6 +28,9 @@
  *   (`restart-alert-source.json`, writer = `scripts/dsh/restart-alert-source.py`)
  *   is folded here as category entries — sources deliver, only this module
  *   reads-modifies-writes the box.
+ *   The second pull source `reaper-alert-source.json` (m-note
+ *   `scripts/worktree/worktree-reaper.py`, 三轮未过才写) folds as ONE aggregated
+ *   `worktree-reaper-fail` category entry — a badge cause is a fixed human name, never a path.
  * - **修复工单信封 (期3, auto-repair-impl-1201)**: the m-note repair-signal
  *   ledger rides the SAME 15s tick as a fifth input (read through
  *   repair-signals.ts `readRepairSignals` — the ledger keeps its single
@@ -63,6 +66,9 @@ export const REVIVE_V2_STATE_FILE = 'session-revive-v2-state.json'
 /** The m-note restart/death source filename (信源契约, 设计档 §七「重启/死因信源契约」). */
 export const RESTART_ALERT_SOURCE_FILE = 'restart-alert-source.json'
 
+/** The m-note worktree-reaper source filename (信源契约, reaper-retry-inbox-1207 leg ⑤). */
+export const REAPER_ALERT_SOURCE_FILE = 'reaper-alert-source.json'
+
 /** Cooling window (§八 已定: 冷却 10 分钟) — twin of the state machine's cooldown policy. */
 export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
 
@@ -73,6 +79,14 @@ export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
 
 /** The probe-alarm event cause (§五: 探针持续红 → 清单「可能探针自己坏了」). */
 export const PROBE_RED_CAUSE = 'probe-red-alarm'
+
+/**
+ * The worktree-reaper failure cause (reaper-retry-inbox-1207 leg ⑤): ONE fixed
+ * category key for the whole `reaper-alert-source.json` document — the per-tree
+ * facts aggregate into a single row, because a badge cause must be a static
+ * human name (zh/en), never a path.
+ */
+export const REAPER_FAIL_CAUSE = 'worktree-reaper-fail'
 
 /**
  * The repair-envelope causes (信封词表 build/repair 类, 期3): one open entry
@@ -181,6 +195,23 @@ export interface RestartAlertSourceFact {
 
 /** The m-note source document (`{ at, schema, facts: { <cause>: fact } }`, pull 型). */
 export interface RestartAlertSourceDocument {
+  readonly at?: unknown
+  readonly schema?: unknown
+  readonly facts?: unknown
+}
+
+/** One fact object inside the reaper-alert-source document (per normalized tree path, 信源契约). */
+export interface ReaperAlertSourceFact {
+  readonly path?: unknown
+  readonly phase?: unknown
+  readonly reason?: unknown
+  readonly attempts?: unknown
+  /** Epoch ms of the last failed round (same convention as the restart source). */
+  readonly lastAt?: unknown
+}
+
+/** The m-note reaper source document (`{ at, schema, facts: { <tree>: fact } }`, pull 型). */
+export interface ReaperAlertSourceDocument {
   readonly at?: unknown
   readonly schema?: unknown
   readonly facts?: unknown
@@ -523,6 +554,30 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
   return out
 }
 
+/**
+ * Aggregate the reaper source's PER-TREE facts into ONE row (reaper-retry-inbox-1207
+ * leg ⑤, tolerant reader): `count` = the number of facts carrying `lastAt > 0`,
+ * `lastAt` = the newest of those. One category entry per SOURCE, never one per
+ * tree — a badge cause must be a static human name (zh/en), not a path. A fact
+ * without a positive `lastAt` is ignored; a document with none yields `[]`.
+ * @returns the single aggregated row, or `[]` when no fact is usable.
+ */
+export function readReaperFacts(source: ReaperAlertSourceDocument): Array<{ lastAt: number; count: number }> {
+  const raw = source.facts
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
+  let count = 0
+  let lastAt = 0
+  for (const tree of Object.keys(raw)) {
+    const fact = (raw as Record<string, unknown>)[tree]
+    if (typeof fact !== 'object' || fact === null || Array.isArray(fact)) continue
+    const at = numberOr((fact as ReaperAlertSourceFact).lastAt, 0)
+    if (at <= 0) continue
+    count += 1
+    lastAt = Math.max(lastAt, at)
+  }
+  return count > 0 ? [{ lastAt, count }] : []
+}
+
 /** One repair state-class fact derived from the shield fold's per-signal rows. */
 interface RepairCauseFact {
   readonly cause: string
@@ -674,6 +729,10 @@ function deliverRepairSignals(
  *   read from `<dsh-home>/repair-signal-ledger.json` by repair-signals.ts), or
  *   `undefined` when the ledger is not wired — then the envelope skips the
  *   repair plane entirely (absence = 面消失, never a clear).
+ * @param reaperSource - the parsed `reaper-alert-source.json` (m-note
+ *   worktree-reaper, 三轮未过才写; reaper-retry-inbox-1207 leg ⑤), or
+ *   `undefined` when absent — quiet, never broken; its facts deliver ONE
+ *   aggregated {@link REAPER_FAIL_CAUSE} category entry.
  * @returns the next document, or `undefined` when no input exists (the
  *   plane is not attached — quiet, never broken).
  */
@@ -683,8 +742,15 @@ export function foldAlertInbox(
   now: number,
   source?: RestartAlertSourceDocument,
   repairSignals?: RepairSignalReport,
+  reaperSource?: ReaperAlertSourceDocument,
 ): AlertInboxFoldResult | undefined {
-  if (state === undefined && base === undefined && source === undefined && repairSignals === undefined) return undefined
+  if (
+    state === undefined
+    && base === undefined
+    && source === undefined
+    && repairSignals === undefined
+    && reaperSource === undefined
+  ) return undefined
   let entries: readonly AlertInboxEntry[] = base?.entries ?? []
   let seen: Record<string, SeenFact> = { ...(base?.seen ?? {}) }
 
@@ -744,6 +810,15 @@ export function foldAlertInbox(
   if (source !== undefined) {
     for (const [cause, fact] of readSourceFacts(source)) {
       entries = deliverSourceFact(entries, cause, fact.lastAt, fact.count, now)
+    }
+  }
+
+  // --- 第二信源 (reaper-retry-inbox-1207 leg ⑤): the m-note worktree-reaper's
+  // per-tree facts aggregate to ONE row and ride the SAME deliverSourceFact
+  // path (one open entry per cause; the re-arm rule stays in its own ticket).
+  if (reaperSource !== undefined) {
+    for (const fact of readReaperFacts(reaperSource)) {
+      entries = deliverSourceFact(entries, REAPER_FAIL_CAUSE, fact.lastAt, fact.count, now)
     }
   }
 
@@ -824,8 +899,14 @@ function isRestartSourceDoc(value: unknown): value is RestartAlertSourceDocument
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Shape guard for the worktree-reaper source document (pull 型信源, same quiet discipline). */
+function isReaperSourceDoc(value: unknown): value is ReaperAlertSourceDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * One sweep tick: read both documents, fold, write `alert-inbox.json` only on a
+ * One sweep tick: read the input documents (state export, restart source,
+ * reaper source, repair ledger), fold, write `alert-inbox.json` only on a
  * content flip (temp + rename, revive-health writer style), publish the counts.
  * @param now - fold clock (injectable for tests).
  * @returns the badge/duty counts, or `undefined` when the plane is not
@@ -869,12 +950,22 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
   } catch {
     source = undefined
   }
+  // 第二信源 (reaper-retry-inbox-1207 leg ⑤): `<dsh-home>/reaper-alert-source.json`
+  // — absent or malformed reads as quiet absence, the same discipline as the
+  // restart source (面消失 ≠ 面变坏), never a throw.
+  let reaperSource: ReaperAlertSourceDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dshHomePath(REAPER_ALERT_SOURCE_FILE), 'utf8'))
+    if (isReaperSourceDoc(parsed)) reaperSource = parsed
+  } catch {
+    reaperSource = undefined
+  }
   // 修复工单信面 (期3): the SAME tick's repair-signal fold — the ledger keeps
   // its single reader (repair-signals.ts) and its quiet detach; an unwired
   // ledger skips the repair plane (面消失 ≠ 面变坏, never an auto-clear).
   const repairSignals = readRepairSignals(now)
 
-  const result = foldAlertInbox(state, base, now, source, repairSignals)
+  const result = foldAlertInbox(state, base, now, source, repairSignals, reaperSource)
   if (result === undefined) return undefined
   if (result.changed) {
     try {
