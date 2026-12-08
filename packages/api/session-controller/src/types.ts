@@ -26,6 +26,19 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     /** Eligible latest failed turn/end for an empty prompt, or null. */
     conversationContinuation: SessionSeq | null
     /**
+     * Attention temperature stamp (abcd-attention-landing-1206 分期1; 设计
+     * session-row-redesign-1202 §十一 拍板 #1): folded from
+     * `plugin:api-session-controller/attention-tier` whole-value records by
+     * the `attentionTier` unit (attention-tier.ts). The wire resolves the
+     * single default `C`, so a summary holding the cell always ships a
+     * concrete tier; a summary without the key reads `C` at the fold —
+     * fail-open, never null on the wire. Carried in the Session summary
+     * (`summaryKeys()` default) so `session/list` rows read it on the same
+     * channel as the session id. 视图层只读: the only writer is the
+     * `POST /api/session-controller/attention-tier` route.
+     */
+    attentionTier: AttentionTier
+    /**
      * End reason of the most recent completed turn, folded from the transcript
      * so the row-level failure marker survives a refresh and a Host restart
      * (collab step2 §7.2). `null` until a turn has ended.
@@ -1078,6 +1091,21 @@ export interface ReviveHealthReport {
  */
 /** The mailbox panel's HTTP surface (改版 A: 点开信箱的读/动作面). */
 export const ALERT_INBOX_PATH = '/api/session-controller/alert-inbox'
+
+/**
+ * Attention temperature of one Session — the manual ABCD stamp
+ * (abcd-attention-landing-1206; 设计 session-row-redesign-1202 §十一 拍板 #1/#9).
+ * `A` hottest → `D` coldest; `C` is the birth default for every new Session
+ * (no memory — the new-session panel's choice applies to that one create).
+ */
+export type AttentionTier = 'A' | 'B' | 'C' | 'D'
+
+/**
+ * The attention-tier stamp's HTTP surface (abcd-attention-landing-1206 分期1):
+ * `POST { sessionId, tier }` — the ONLY writer of the session-side single
+ * source (裁定① 「ABCD 存储：会话侧 单源」). The browser fold is read-only.
+ */
+export const ATTENTION_TIER_PATH = '/api/session-controller/attention-tier'
 
 /** One mailbox entry as the signal face publishes it (改版 A 双栏视图的读侧形状). */
 export interface AlertInboxEntryView {

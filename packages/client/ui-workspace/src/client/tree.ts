@@ -4,8 +4,10 @@
  * Sessions stay visible alongside ordinary ones.
  */
 import {
+  type AttentionTier,
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+export type { AttentionTier }
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
   SessionCompletionOutcome,
@@ -567,6 +569,11 @@ function sessionNode(
  * @param view - local expansion arrays.
  * @param queued - every queued Session id → its tier (`'p1'` red / `'p0'` yellow),
  *   from {@link deriveQueue}; empty in compositions that queue nothing.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选, 视图选项小面板): rows
+ *   outside the set stay out of the rendered member list. `undefined`/empty =
+ *   全不选 = 不过滤. Counts (`sessionCount`/`queuedRed`/`queuedYellow`) are
+ *   tallied from the UNFILTERED members — 工作区总数与红黄数不随筛选变 (A 全量
+ *   恒显口径, 1202 §十一#5), so a filtered-empty group keeps its header numbers.
  * @returns group sections in render order.
  */
 export function deriveGroups(
@@ -576,6 +583,7 @@ export function deriveGroups(
   statuses: SessionStatuses,
   view: TreeView,
   queued: ReadonlyMap<SessionId, QueueTierId> = new Map(),
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -608,6 +616,7 @@ export function deriveGroups(
       containsCurrent: g.key === currentGroup,
       sessions: expanded
         ? sectionMembers(members)
+          .filter(session => attentionTierPasses(session, tierFilter))
           .map(session => sessionNode(session, list, statuses, pinned, archived, g.label))
         : [],
     })
@@ -653,6 +662,8 @@ export function visibleSessionIds(
  * @param statuses - unified UI status by Session.
  * @param workspaces - Workspace membership for each row's home label (collab step3
  *   §6.1 归宿短标); empty in compositions without the Workspace baseline.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选); `undefined`/empty =
+ *   全不选 = 不过滤. Hides rows only — the supplied order is untouched (正交).
  * @returns flat rows in the supplied order with current status indicators.
  */
 export function deriveFlat(
@@ -661,6 +672,7 @@ export function deriveFlat(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   workspaces: readonly WorkspaceView[] = [],
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -672,6 +684,7 @@ export function deriveFlat(
       : []
   })
   return sectionMembers(members)
+    .filter(session => attentionTierPasses(session, tierFilter))
     .map(session => sessionNode(session, list, statuses, pinned, archived, homeLabels.get(session.id) ?? ''))
 }
 
@@ -730,6 +743,9 @@ export function sessionSearchIndex(
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
  * @param index - {@link sessionSearchIndex} of the same list, Workspaces, and archive choice.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选); `undefined`/empty =
+ *   全不选 = 不过滤. Applied before the `limit` cut so a filtered search still
+ *   fills its page from the rows the human chose to see.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
 export function deriveSearchResults(
@@ -742,6 +758,7 @@ export function deriveSearchResults(
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
   index: TextSearchIndex<SessionSummary>,
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): SearchResultSet {
   if (query.trim() === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
@@ -770,7 +787,7 @@ export function deriveSearchResults(
   }
 
   return {
-    items: ordered.slice(0, limit).map((summary) => {
+    items: ordered.filter(summary => attentionTierPasses(summary, tierFilter)).slice(0, limit).map((summary) => {
       const match = contentBySession.get(summary.id)
       const status = statuses.get(summary.id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
@@ -1054,15 +1071,76 @@ export type SortTier = 'human-thaw' | 'auto' | 'human-freeze'
  */
 export type SortColor = 'red' | 'yellow' | 'green' | 'spinning' | 'gray'
 
-/** The row facts the four-key formula ranks; pure input, no second state. */
+/**
+ * Read a row's 注意力温度 (attention tier) off its projection wire value — the
+ * client-side canonical default for the five-layer ordering (设计
+ * session-row-redesign-1202 §十一 拍板①). The wire value is the session-side
+ * single source (`attentionTier` projection, `?? 'C'` fail-open at the host);
+ * this reader is the client mirror of that same rule: anything missing or
+ * malformed is `C`, so an un-upgraded row keeps today's four-key order (零回归
+ * anchor — every row C ⇒ key ① is constant).
+ * @param value - raw wire value from `projectionValues.attentionTier`.
+ * @returns the tier, failing open to `C`.
+ */
+export function attentionTierFromValue(value: unknown): AttentionTier {
+  return value === 'A' || value === 'B' || value === 'C' || value === 'D' ? value : 'C'
+}
+
+/**
+ * Read a row's attention tier off its list projection — the `FourKeyFacts`
+ * input for key ①. Structural read only: the fold owns the live snapshot, the
+ * sort never holds a second copy (裁定① 单源: 视图层只读).
+ * @param summary - the session list row carrying the projection values.
+ * @returns the tier, failing open to `C`.
+ */
+export function attentionTierOf(summary: Pick<SessionSummary, 'projectionValues'>): AttentionTier {
+  return attentionTierFromValue(
+    (summary.projectionValues as Readonly<Record<string, unknown>> | undefined)?.['attentionTier'],
+  )
+}
+
+/**
+ * The attention-tier row filter predicate (ABCD 筛选, 视图选项小面板): a
+ * whitelist where 全不选 = 不过滤. Applied at row-render level only, AFTER the
+ * group's counts are tallied, so filtering never rewrites a header's numbers
+ * and never reorders members (正交于排序 — 过滤不改组内序).
+ * @param summary - the row's list projection.
+ * @param tierFilter - the active whitelist; `undefined`/empty shows everything.
+ * @returns `true` when the row may render.
+ */
+export function attentionTierPasses(
+  summary: Pick<SessionSummary, 'projectionValues'>,
+  tierFilter: ReadonlySet<AttentionTier> | undefined,
+): boolean {
+  return tierFilter === undefined || tierFilter.size === 0 || tierFilter.has(attentionTierOf(summary))
+}
+
+/**
+ * Rank of each {@link AttentionTier}; lower sorts earlier (A 0 … D 3) — key ①
+ * of the five-layer chain (A ＞ B ＞ C ＞ D, 设计 §十一 拍板②). Default all-C
+ * makes this key constant ⇒ zero regression against today's four-key order.
+ */
+const SORT_ATTENTION_RANK: Readonly<Record<AttentionTier, number>> = {
+  A: 0, B: 1, C: 2, D: 3,
+}
+
+/** The four attention tiers a row can carry, in descending sort order. */
+export const ATTENTION_TIERS: readonly AttentionTier[] = ['A', 'B', 'C', 'D']
+
+/** The row facts the five-layer formula ranks; pure input, no second state. */
 export interface FourKeyFacts {
-  /** 键① 冻结态: `false` (未冻) sorts before `true` (已冻). */
+  /**
+   * 键① 注意力温度: A ＞ B ＞ C ＞ D. Absent ⇒ `C` (fail-open, so every legacy
+   * caller's facts are all-C and key ① never fires — 零回归).
+   */
+  attention?: AttentionTier
+  /** 键② 冻结态: `false` (未冻) sorts before `true` (已冻). */
   frozen: boolean
-  /** 键② 档位: 人解 0 ＞ 托管 1 ＞ 人冻 2. */
+  /** 键③ 档位: 人解 0 ＞ 托管 1 ＞ 人冻 2. */
   tier: SortTier
-  /** 键③ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
+  /** 键④ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
   color: SortColor
-  /** 键④ 最近更新: newer sorts first. */
+  /** 键⑤ 最近更新: newer sorts first. */
   updatedAt: number
 }
 
@@ -1083,23 +1161,28 @@ const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
 }
 
 /**
- * Four-key lexicographic ordering of session rows — the single sorting
+ * Five-layer lexicographic ordering of session rows — the single sorting
  * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
- * §九① 拍板「四键唯一公式」). Keys are compared in order and the first
- * difference decides:
+ * §九① 拍板「四键唯一公式」; §十一 拍板② 扩为五层). Keys are compared in
+ * order and the first difference decides:
  *
- * 1. 冻结态 (处置): 未冻 ＞ 已冻 — freezing is the explicit "leave it for
- *    now", so a frozen row sinks below everything (键① 判据源 = 「有的红灯黄灯，
+ * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D — key ① of the 五层排序链
+ *    (ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间). Fail-open `C` when absent, so an
+ *    all-C field (今天 every row) is constant ⇒ identical output to today's
+ *    four-key order (零回归). The workspace grouping stays the outer loop;
+ *    this key only reorders *inside* one group.
+ * 2. 冻结态 (处置): 未冻 ＞ 已冻 — freezing is the explicit "leave it for
+ *    now", so a frozen row sinks below everything (键② 判据源 = 「有的红灯黄灯，
  *    我也想先冻结」); a frozen row's red/yellow dot still shows, it just does
  *    not rise.
- * 2. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze. With 人解
- *    永不入已冻 / 人冻 永不入未冻, keys ①+② collapse into the four zones
+ * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze. With 人解
+ *    永不入已冻 / 人冻 永不入未冻, keys ②+③ collapse into the four zones
  *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
- * 3. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
+ * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
  *    one whole segment; 红黄 never lifts across tiers.
- * 4. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
+ * 5. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
  *
- * Keys ①+② (处置) therefore always outrank key ③ (状态色) — 处置 ＞ 紧急, the
+ * Keys ②+③ (处置) therefore always outrank key ④ (状态色) — 处置 ＞ 紧急, the
  * ruling carried by ask `four-key-adoption`: 「处置 > 紧急 … 处置才是最大的
  * 【紧急】」(2026-12-02). Pure: the caller feeds the row facts and holds no
  * second state; fully equal facts return 0 (callers tie-break separately).
@@ -1108,15 +1191,18 @@ const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
  * @returns the sort rank: negative when left leads.
  */
 export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): number {
-  // 键① 冻结态: 未冻 ＞ 已冻.
+  // 键① 注意力温度: A ＞ B ＞ C ＞ D (缺省一律 C, 恒等键 — 零回归).
+  const attention = SORT_ATTENTION_RANK[left.attention ?? 'C'] - SORT_ATTENTION_RANK[right.attention ?? 'C']
+  if (attention !== 0) return attention
+  // 键② 冻结态: 未冻 ＞ 已冻.
   if (left.frozen !== right.frozen) return left.frozen ? 1 : -1
-  // 键② 档位: 人解 ＞ 托管 ＞ 人冻 (处置层, 压过状态色).
+  // 键③ 档位: 人解 ＞ 托管 ＞ 人冻 (处置层, 压过状态色).
   const tier = SORT_TIER_RANK[left.tier] - SORT_TIER_RANK[right.tier]
   if (tier !== 0) return tier
-  // 键③ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
+  // 键④ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
   const color = SORT_COLOR_RANK[left.color] - SORT_COLOR_RANK[right.color]
   if (color !== 0) return color
-  // 键④ 最近更新: 新 ＞ 旧, 尾键.
+  // 键⑤ 最近更新: 新 ＞ 旧, 尾键.
   return right.updatedAt - left.updatedAt
 }
 
@@ -1166,32 +1252,38 @@ export function sortColorOf(
 }
 
 /**
- * Project known account members by the four-key formula — the single sorting
- * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
- * §九① 拍板「A 废弃：拖拽与 order-by 一并下岗，四键唯一公式」):
+ * Project known account members by the five-layer formula — the single
+ * sorting formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次
+ * 修订; §九① 拍板「A 废弃：拖拽与 order-by 一并下岗，四键唯一公式」; §十一 拍板
+ * ② 扩为五层「ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间」):
  *
- * 1. 冻结态 (处置): 未冻 ＞ 已冻.
- * 2. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze.
- * 3. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
- * 4. 最近更新: newest first; the Session id tie-break keeps equal facts
+ * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D.
+ * 2. 冻结态 (处置): 未冻 ＞ 已冻.
+ * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze.
+ * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
+ * 5. 最近更新: newest first; the Session id tie-break keeps equal facts
  *    deterministic.
  *
  * Rows without a summary are omitted until it arrives.
  *
- * 数据源 (freeze-exit-fsm-1203 分期3, §6.7.1 B2): 键② 档位 reads the
+ * 数据源 (freeze-exit-fsm-1203 分期3, §6.7.1 B2 + ABCD 落地施工分期1):
+ * 键① 注意力温度 reads the summary's own `projectionValues ['attentionTier']`
+ * — the session-side single source written by
+ * `api-session-controller/attention-tier` (裁定①, no second copy), fail-open
+ * C when absent (零回归: every row C ⇒ key ① constant). 键③ 档位 reads the
  * caller's tier map — the fold of `SessionSummary.projectionValues
  * ['freezeControl']` in `session-actions/fsm-freeze.ts` (an absent control
  * falls back by session class, §6.2 缺省单源一条规则), so every known row
- * carries a tier. 键① reads the caller's frozen-id set (the same summary
+ * carries a tier. 键② reads the caller's frozen-id set (the same summary
  * fold the ❄/🔒 row badge paints).
  * @param sessionIds - authoritative account membership.
  * @param list - current Session list state; `byId` feeds the summary facts,
  *   `projectionsBySession` feeds the running-subagent count the color reads.
  * @param statuses - unified UI status by Session, for the 状态色.
- * @param frozenIds - Sessions currently frozen (键① 已冻); absent = none.
+ * @param frozenIds - Sessions currently frozen (键② 已冻); absent = none.
  *   Keyed by plain string because that is how the fsm-freeze store
  *   (`FrozenMap`) keys its snapshot — SessionId widens to string freely.
- * @returns known members ranked by the four keys, newest first within equal facts.
+ * @returns known members ranked by the five keys, newest first within equal facts.
  */
 export function orderByResting(
   sessionIds: readonly SessionId[],
@@ -1206,8 +1298,11 @@ export function orderByResting(
     return [{
       id,
       facts: {
+        // 键① attention: read straight off the session projection — the
+        // session-side single source (裁定①); no second copy, fail-open C.
+        attention: attentionTierOf(summary),
         frozen: frozenIds?.has(id) ?? false,
-        // 键② tier: the summary freezeControl fold (fsm-freeze tier map);
+        // 键③ tier: the summary freezeControl fold (fsm-freeze tier map);
         // absent = schema default 'auto'.
         tier: tiers?.get(id) ?? 'auto',
         color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),

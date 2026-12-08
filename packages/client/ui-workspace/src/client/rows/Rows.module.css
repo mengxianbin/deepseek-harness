@@ -806,3 +806,46 @@
   border: 1px dashed var(--dsw-alias-state-warn-primary);
   pointer-events: none;
 }
+
+/* abcd-attention-landing-1206 分期3: 行尾分组章 — the bright ABCD tier chip,
+   the harness-owned half of the row's resident 恒双 (亮分组章 + 暗档位钮, no
+   empty slot, no conditional third control). 色值 = 预览定稿 (1202 §十一): A 红
+   / B 黄 / C 蓝 ride the attention-tier aliases (ui-theme color-tokens gate:
+   feature styles stay on alias tokens), D 紫 references its new static step
+   directly (判据 5「分组章经 var() 引用」— token added by 分期6 裁定②).
+   绿禁 — no green face here (状态绿只在行首点, §十一 色值). 只出深色版 (§十一#6).
+   margin-inline-end pairs it with the trailing slot's 档位钮 without touching
+   .rowTrailing's own box (he方 sticky-list-1206 owns a hunk at .sessionRow:160 —
+   this block appends at file end, zero adjacency). */
+.tierChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 4px;
+  margin-inline-end: 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--dsw-alias-label-on-color);
+}
+
+.tierA {
+  background: var(--dsw-alias-attention-tier-a);
+}
+
+.tierB {
+  background: var(--dsw-alias-attention-tier-b);
+  color: var(--dsw-alias-attention-tier-b-ink);
+}
+
+.tierC {
+  background: var(--dsw-alias-attention-tier-c);
+}
+
+.tierD {
+  background: var(--dsw-static-violet-500);
+}

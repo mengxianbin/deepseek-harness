@@ -38,9 +38,9 @@ import type {
 } from '../contract/slots.ts'
 import { mergeHostSeals } from '../session-actions/seal-light.ts'
 import { frozenSnapshot, subscribeFrozen, tiersSnapshot } from '../session-actions/fsm-freeze.ts'
-import type { ArchivedFilter, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
+import type { ArchivedFilter, AttentionTier, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
 import {
-  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
+  ATTENTION_TIERS, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
   owningParentFolder, pinCurrentBlank, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
@@ -67,6 +67,8 @@ const SESSION_WATERMARK_AUTO_MAX = 50
 const SESSION_ROW_HEIGHT_PX = 32
 /** Vertical chrome the fitted watermark cannot cover (group header + overflow button + breathing room), in rows. */
 const SESSION_FIT_CHROME_RESERVE_ROWS = 2
+/** Identity-stable empty attention-tier whitelist: absent filter reads as 全不选 = 不过滤. */
+const EMPTY_TIER_FILTER: readonly AttentionTier[] = []
 
 /** Show the blank row plus the first `watermark` non-blank rows, in list order. */
 function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
@@ -163,15 +165,41 @@ function useNativeDragAcceptance(active: boolean): void {
   }, [active])
 }
 
-/** Grouping and archived-filter menu; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({ groupBy, archivedFilter, onGroupPick, onArchivedFilterPick, t }: {
+/**
+ * Grouping, attention-tier, and archived-filter menu; own open state so it
+ * resets with the wide chrome.
+ *
+ * abcd-attention-landing-1206 分期4: the A/B/C/D filter section rides this
+ * panel (1202 §十一#3 过滤收进列表级【视图选项】, no global filter bar). Tier
+ * items are a multi-select whitelist — 全不选 = 不过滤 — and picking one keeps
+ * the panel open so several tiers can be toggled in one visit; the archived
+ * and grouping picks still close it. The anchor stays icon-only + Tooltip
+ * (§十一#3, 用户 2026-12-06「只要图标 不要文本」— zero text nodes besides the
+ * icon and aria-label).
+ */
+function ViewOptionsMenu({ groupBy, archivedFilter, tierFilter, onGroupPick, onArchivedFilterPick, onTierToggle, openSignal, t }: {
   groupBy: SessionGroupBy
   archivedFilter: ArchivedFilter
+  /** Active attention-tier whitelist; empty = 全不选 = 不过滤. */
+  tierFilter: readonly AttentionTier[]
   onGroupPick: (mode: SessionGroupBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
+  /** Toggle one tier in the whitelist (multi-select, panel stays open). */
+  onTierToggle: (tier: AttentionTier) => void
+  /** 分期4（abcd-1206）：⋯ 菜单「视图选项」入口的开面板信号（host 自增计数）。 */
+  openSignal?: number
   t: WorkspaceBrowserProps['t']
 }) {
   const [open, setOpen] = useState(false)
+  // ⋯ 菜单入口开面板：只响应挂载后的**增量**（挂载时已有的历史值不误开）。
+  const lastOpenSignalRef = useRef(openSignal ?? 0)
+  useEffect(() => {
+    const next = openSignal ?? 0
+    if (next === lastOpenSignalRef.current) return
+    lastOpenSignalRef.current = next
+    if (next > 0) setOpen(true)
+  }, [openSignal])
+  const activeTiers = new Set(tierFilter)
   return (
     <Menu
       open={open}
@@ -181,6 +209,9 @@ function ViewOptionsMenu({ groupBy, archivedFilter, onGroupPick, onArchivedFilte
         { id: 'workspace', label: t('groupBy.workspace'), icon: <IconFolderCloseRegular /> },
         { id: 'workspace-tree', label: t('groupBy.workspaceTree'), icon: <IconWorkspaceTreeOutlineRegular /> },
         { id: 'flat', label: t('groupBy.flat'), icon: <IconFlatListOutlineRegular /> },
+        { type: 'separator' as const, id: 'tier-filter-separator' },
+        { type: 'label' as const, id: 'tier-filter', text: t('viewOptions.tierFilter') },
+        ...ATTENTION_TIERS.map(tier => ({ id: `tier-${tier}`, label: tier })),
         { type: 'separator' as const, id: 'archived-filter-separator' },
         { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
@@ -189,9 +220,15 @@ function ViewOptionsMenu({ groupBy, archivedFilter, onGroupPick, onArchivedFilte
       ]}
       selectedIds={[
         groupBy,
+        ...ATTENTION_TIERS.filter(tier => activeTiers.has(tier)).map(tier => `tier-${tier}`),
         { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
       ]}
       onSelect={(id) => {
+        if (id.startsWith('tier-')) {
+          // Multi-select whitelist: toggle in place, keep the panel open.
+          onTierToggle(id.slice('tier-'.length) as AttentionTier)
+          return
+        }
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
@@ -270,6 +307,8 @@ type SessionTreeProps = Pick<
   workspaces: readonly WorkspaceView[]
   /** Browser-projected order for Sessions outside every Workspace. */
   ungroupedSessionIds: readonly SessionId[]
+  /** Attention-tier whitelist (ABCD 筛选); empty set = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
   /** Whether the current Workspace stream has a complete Host baseline. */
   workspaceReady: boolean
   /** Grouping, ordering, and filter changes replace the view without row motion. */
@@ -374,7 +413,7 @@ function SessionListError({ onRetry, t }: { onRetry: () => void; t: SessionTreeP
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
+  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, tierFilter,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
@@ -456,8 +495,8 @@ function SessionTree({
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
-    }, queue.queued),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued],
+    }, queue.queued, tierFilter),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued, tierFilter],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -720,7 +759,7 @@ function SessionTree({
 
 /** The flat "In one list" body: every session is one draggable top-level row. */
 function FlatList({
-  list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
+  list, sessionIds, tierFilter, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
   watchSessionJobs, seals, sealRows, workspaces,
@@ -745,6 +784,7 @@ function FlatList({
   | 'seals'
   | 'sealRows'
   | 'workspaces'
+  | 'tierFilter'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
@@ -752,8 +792,8 @@ function FlatList({
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const allRows = useMemo(
-    () => deriveFlat(list, sessionIds, rowState, statuses, workspaces),
-    [list, sessionIds, rowState, statuses, workspaces],
+    () => deriveFlat(list, sessionIds, rowState, statuses, workspaces, tierFilter),
+    [list, sessionIds, rowState, statuses, workspaces, tierFilter],
   )
   // queue-zone-1113 归类义 (2026-12-03 对齐四键): no queued band lifts — the
   // flat list renders its four-key order as-is.
@@ -822,6 +862,7 @@ function SearchResults({
   workspaces,
   archivedSessionIds,
   archivedFilter,
+  tierFilter,
   query,
   remote,
   resultLimit,
@@ -837,6 +878,8 @@ function SearchResults({
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
   archivedFilter: ArchivedFilter
+  /** Attention-tier whitelist (ABCD 筛选); empty set = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
   /** Unarchive an archived result row in place. */
   onUnarchive: (id: SessionNode['id']) => void
   query: string
@@ -872,8 +915,9 @@ function SearchResults({
       currentRemote,
       resultLimit,
       index,
+      tierFilter,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
+    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index, tierFilter],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -948,7 +992,7 @@ export function WorkspaceBrowser({
   open,
   requestSessionRename,
   notifyArchivedNotOpenable,
-  renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
+  renameWorkspace, useWorkspaceActionRequest, useViewOptionsRequest, settleWorkspaceAction,
   deleteWorkspace,
   insertWorkspaceBefore,
   unarchiveSession,
@@ -1027,6 +1071,17 @@ export function WorkspaceBrowser({
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
+  // ABCD 筛选 whitelist (abcd-attention-landing-1206 分期4): the view store's
+  // persisted row filter (裁定③ 刷新有记忆、不入仓); absent/empty = 全不选 =
+  // 不过滤. The Set identity only moves when the whitelist itself moves, so
+  // the derive memos below stay still between picks.
+  const tierFilter = useStore(s => s.tierFilter ?? EMPTY_TIER_FILTER)
+  const tierFilterSet = useMemo(() => new Set(tierFilter), [tierFilter])
+  const toggleTierFilter = (tier: AttentionTier): void => {
+    actions.setTierFilter(
+      tierFilter.includes(tier) ? tierFilter.filter(active => active !== tier) : [...tierFilter, tier],
+    )
+  }
   const groupExpansion = useStore(s => s.groupExpansion)
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
@@ -1154,6 +1209,8 @@ export function WorkspaceBrowser({
   const wsPickerOpen = shortcutState.addRequested
   const wsPlusRef = useRef<HTMLButtonElement>(null)
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
+  // 分期4（abcd-1206 会话筛选）：⋯ 菜单「视图选项」入口的开面板信号（host 侧自增计数）。
+  const viewOptionsRequest = useViewOptionsRequest(value => value)
 
   const openSearchResult = (sessionId: SessionId): void => {
     if (archivedSessionIds.includes(sessionId)) {
@@ -1350,8 +1407,11 @@ export function WorkspaceBrowser({
             <ViewOptionsMenu
               groupBy={groupBy}
               archivedFilter={archivedFilter}
+              tierFilter={tierFilter}
               onGroupPick={actions.setGroupBy}
               onArchivedFilterPick={pickArchivedFilter}
+              onTierToggle={toggleTierFilter}
+              openSignal={viewOptionsRequest}
               t={t}
             />
           )}
@@ -1454,6 +1514,7 @@ export function WorkspaceBrowser({
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
+              tierFilter={tierFilterSet}
               query={normalizedQuery}
               remote={remoteSearch}
               resultLimit={searchResultLimit}
@@ -1475,6 +1536,7 @@ export function WorkspaceBrowser({
                   usePanelInfo={usePanelInfo}
                   list={list}
                   sessionIds={orderedFlatSessionIds}
+                  tierFilter={tierFilterSet}
                   rowState={rowState}
                   onLeaveArchivedOnly={leaveArchivedOnly}
                   workspaceReady={workspaceReady}
@@ -1510,6 +1572,7 @@ export function WorkspaceBrowser({
                   useContextMenuTarget={useContextMenuTarget}
                   workspaces={orderedWorkspaces}
                   ungroupedSessionIds={orderedUngroupedSessionIds}
+                  tierFilter={tierFilterSet}
                   workspaceReady={workspaceReady}
                   nestWorkspaces={groupBy === 'workspace-tree'}
                   animationResetKey={`${groupBy}/${archivedFilter}`}

@@ -25,6 +25,12 @@ export type {
   SessionRemote,
 } from './transport.ts'
 export { createScope, scopeOf } from './scope.ts'
+// Attention tier (ABCD) stamp face (abcd-attention-landing-1206 分期1): the
+// browser's ONLY writer of the session-side single source (裁定①); the fold
+// every consumer reads stays read-only.
+export { ATTENTION_TIER_PATH, setSessionAttentionTier } from './attention-tier.ts'
+export type { AttentionTierWriteOptions } from './attention-tier.ts'
+export type { AttentionTier } from '../types.ts'
 export type { AgentContext, AgentScopeHandle } from './scope.ts'
 export { SessionCreateError, SessionForkError } from './sessions/service.ts'
 export type { SessionBinding, SessionListState, SessionSummary } from './sessions/service.ts'

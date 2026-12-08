@@ -31,6 +31,7 @@ import { formatAgeSec } from '../format-age.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
 import { useFrozenSession, wakeFrozen } from '../session-actions/fsm-freeze.ts'
 import type { FrozenSessionView } from '../session-actions/fsm-freeze.ts'
+import { useAttentionTier } from '../session-actions/attention-tier.ts'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -202,6 +203,38 @@ function AttentionBadges({ red, yellow, t }: { red: number; yellow: number; t: R
           {yellow}
         </span>
       )}
+    </span>
+  )
+}
+
+/**
+ * The trailing 分组章 (abcd-attention-landing-1206 分期3): the bright ABCD
+ * attention-tier chip that pairs with the dark tri-state 档位钮 behind the
+ * trailing slot — the row's resident 恒双 (1202 §十一#2: 常驻、无空槽、无条件位;
+ * this chip is harness-owned and always renders for a non-blank row, the
+ * 档位钮 rides the slot it sits beside). Reads the session-side projection
+ * through the read-only fold (裁定① 视图层只读), fail-open `C`, zero timers.
+ * 绿禁: no green face — 状态绿 stays on the row-head dot only (1202 §十一 色值).
+ * @param props.sessionId - the row's Session id.
+ * @param props.t - the browser root's locale seat.
+ * @returns the chip element.
+ */
+function AttentionTierChip({ sessionId, t }: { sessionId: string; t: RowTranslate }) {
+  const tier = useAttentionTier(sessionId)
+  return (
+    <span
+      className={clsx(
+        css.tierChip,
+        tier === 'A' && css.tierA,
+        tier === 'B' && css.tierB,
+        tier === 'C' && css.tierC,
+        tier === 'D' && css.tierD,
+      )}
+      data-tier={tier}
+      role="img"
+      aria-label={t('row.attentionTier', { tier })}
+    >
+      {tier}
     </span>
   )
 }
@@ -1135,8 +1168,17 @@ export function SessionNodeItem({
           session content at all, so the seat stays off there; archived rows
           keep it (归档语义由它的 tooltip 承载, §二#3 — the seat content itself
           decides quiet absence, matching the pre-redesign trailing strip). */}
+      {/* The trailing 恒双 (session-row-redesign-1202 §一 通道③ 随注改版 +
+          abcd-attention-landing-1206 分期3): the bright 分组章 sits BESIDE the
+          slot's dark 档位钮 as the row's resident pair — two always-on seats,
+          no empty slot, no conditional third control (行尾出现第三个常驻控件 =
+          打回). The chip leads so the pair reads group-first, and both stay
+          pinned at the flex end through the hover swap (title flex:1 absorbs
+          it). Blank rows own no session content, so the pair stays off there;
+          archived rows keep it (归档语义由档位钮的 tooltip 承载). */}
       {!row.blank && (
         <span className={css.rowTrailing}>
+          <AttentionTierChip sessionId={node.id} t={t} />
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
         </span>
       )}

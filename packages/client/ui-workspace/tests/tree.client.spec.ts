@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type {
-  SessionListState, SessionProjectionMap, SessionSummary,
+  AttentionTier, SessionListState, SessionProjectionMap, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -10,7 +10,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   type ArchivedFilter, type FourKeyFacts, type RestingState, type SortTier,
-  compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
+  attentionTierOf, compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
   orderByRecency,
   orderByResting, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, restingStateOf, sessionMemberIds, sessionSearchIndex, sortColorOf, visibleSessionIds,
@@ -1718,5 +1718,95 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
     expect(compareFourKeyRows(newer, older)).toBeLessThan(0)
     expect(compareFourKeyRows(older, newer)).toBeGreaterThan(0)
     expect(compareFourKeyRows(newer, { ...newer })).toBe(0)
+  })
+})
+
+// ── abcd-attention-landing-1206 分期2：五层排序链（键① 注意力温度） ──
+describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
+  /** A list row carrying an explicit attention-tier projection (会话侧单源读面). */
+  const tiered = (id: string, tier: AttentionTier, updatedAt: number): SessionSummary => ({
+    ...summary(id, updatedAt),
+    projectionValues: projectionValues({ attentionTier: tier }),
+  })
+
+  it('全 C 输入 → 输出与今日四键序逐位相等（零回归夹具）', () => {
+    // 键① 在全 C 输入下恒定 ⇒ 输出只由键②③④⑤（今日四键）决定。行集刻意覆盖
+    // 各键差异：人解/托管/人冻、未冻/已冻、红/灰、时间差；投影一半缺省
+    // （fail-open C）、一半显式 'C' —— 两条读路都必须落 C。
+    const failed = status(undefined, { completionUnread: true, completionOutcome: 'failed' })
+    const sessions = list(
+      summary('z-human-thaw', 10), // 人解未冻灰（投影缺省 → fail-open C）
+      tiered('y-auto-red-new', 'C', 20), // 托管未冻红（显式 C 投影）
+      summary('x-auto-red-old', 15), // 托管未冻红（旧）
+      summary('w-auto-frozen', 99), // 托管已冻红 —— 键② 已冻沉底（即便最新）
+      summary('v-human-freeze', 40), // 人冻未冻 —— 键③ 档位压过时间
+    )
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('z-human-thaw'), status(undefined)],
+      [sid('y-auto-red-new'), failed],
+      [sid('x-auto-red-old'), failed],
+      [sid('w-auto-frozen'), failed],
+      [sid('v-human-freeze'), status(undefined)],
+    ])
+    const tiers = new Map<string, SortTier>([['z-human-thaw', 'human-thaw'], ['v-human-freeze', 'human-freeze']])
+    const frozenIds = new Set(['w-auto-frozen'])
+    // 输入断言：缺省路与显式路都读成 C（fail-open 不崩、显式不漂）。
+    for (const id of sessions.ids) expect(attentionTierOf(sessions.byId[id]!)).toBe('C')
+    // 今日四键序（手算，独立于实现）：键② 未冻(z,y,x,v) ＞ 已冻(w)；键③
+    // 人解(z) ＞ 托管(y,x) ＞ 人冻(v)；托管段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
+    expect(orderByResting(sessions.ids, sessions, statuses, frozenIds, tiers)).toEqual([
+      sid('z-human-thaw'), sid('y-auto-red-new'), sid('x-auto-red-old'),
+      sid('v-human-freeze'), sid('w-auto-frozen'),
+    ])
+  })
+
+  it('ABCD 组内序 A＞B＞C＞D（键① 首判：四键其余全等仍按档位分）', () => {
+    // 输入顺序 c,a,d,b —— 输出必须是 a,b,c,d，唯一差异就是注意力档位。
+    const sessions = list(
+      tiered('c-cold', 'C', 10), tiered('a-hot', 'A', 10),
+      tiered('d-deep', 'D', 10), tiered('b-warm', 'B', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    expect(orderByResting(sessions.ids, sessions, statuses))
+      .toEqual([sid('a-hot'), sid('b-warm'), sid('c-cold'), sid('d-deep')])
+  })
+
+  it('workspace 外层：区内才比 ABCD（组间顺序照 workspace 数组，A 不越组上浮）', () => {
+    const sessions = list(
+      tiered('cold-d', 'D', 10),
+      tiered('hot-a', 'A', 10), tiered('hot-b', 'B', 10),
+      tiered('hot-c', 'C', 10), tiered('hot-d', 'D', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    const workspaces = [workspace('cold', ['cold-d']), workspace('hot', ['hot-a', 'hot-b', 'hot-c', 'hot-d'])]
+    // WorkspaceBrowser 同构：每组成员各自过 orderByResting；workspace 数组顺序
+    // 即外层顺序 —— 冷组（D）在前，热组的 A 档不因档位上浮越组。
+    const ordered = workspaces.map(ws => ({ ...ws, sessionIds: orderByResting(ws.sessionIds, sessions, statuses) }))
+    const groups = deriveGroups(sessions, ordered, noRows, statuses, view(['cold', 'hot']))
+    expect(groups.map(group => group.key)).toEqual(['cold', 'hot'])
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([sid('cold-d')])
+    expect(groups[1]!.sessions.map(session => session.id))
+      .toEqual([sid('hot-a'), sid('hot-b'), sid('hot-c'), sid('hot-d')])
+  })
+
+  it('ABCD 过滤只藏行：组计数照全量、组内序不因过滤变（正交于排序）', () => {
+    const sessions = list(
+      tiered('a', 'A', 10), tiered('b', 'B', 10), tiered('c', 'C', 10), tiered('d', 'D', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    const workspaces = [workspace('proj', ['a', 'b', 'c', 'd'])]
+    const groupsOf = (tierFilter?: ReadonlySet<AttentionTier>) =>
+      deriveGroups(sessions, workspaces, noRows, statuses, view(['proj']), new Map(), tierFilter)
+    const all = groupsOf()
+    const onlyA = groupsOf(new Set(['A']))
+    const aAndC = groupsOf(new Set(['A', 'C']))
+    expect(all[0]!.sessions.map(session => session.id))
+      .toEqual([sid('a'), sid('b'), sid('c'), sid('d')])
+    // 计数静态：过滤前后 sessionCount 都来自全量成员（拍板#5 预览「总数不随筛选变」）。
+    expect(onlyA[0]!.sessionCount).toBe(all[0]!.sessionCount)
+    expect(aAndC[0]!.sessionCount).toBe(all[0]!.sessionCount)
+    // 过滤只藏行，渲染序 = 全量序的子序列（正交：不重排、不改计数）。
+    expect(onlyA[0]!.sessions.map(session => session.id)).toEqual([sid('a')])
+    expect(aAndC[0]!.sessions.map(session => session.id)).toEqual([sid('a'), sid('c')])
   })
 })
