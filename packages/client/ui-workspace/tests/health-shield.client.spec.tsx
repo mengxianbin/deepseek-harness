@@ -112,17 +112,6 @@ const repairSignalsUnmanaged: SessionHealthState = {
   },
 }
 
-/** Balanced books + a wired ledger that holds no signal (出清后的账). */
-const repairSignalsCleared: SessionHealthState = {
-  report: {
-    ok: true,
-    total: 1,
-    counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
-    issues: [],
-    repairSignals: { repairing: 0, queued: 0, unmanaged: 0, oldestMin: 0, entries: [] },
-  },
-}
-
 /** Balanced books + a SUSTAINED controller poll failure (2026-11-04 ruling: the shield's third alarm). */
 const autoRouteSustained: SessionHealthState = {
   report: {
@@ -314,91 +303,39 @@ describe('HealthShield', () => {
     expect(detail.querySelector('[data-health-section="reviveHealth"]')?.textContent).toContain('复活机制未接入')
   })
 
-  // 三态账 + 盾挂 (segment 4): the repair-signal mirror line is READ-ONLY —
-  // it renders the counts, and even 无人管 > 0 must never light the shield.
-  it('renders the repair-signal counts line when the ledger is wired (三态账 mirror)', () => {
+  // 撤修复信号段 (inbox-shield-split-1206, 2026-12-06): the mirror section is
+  // GONE from the detail — 信封 `build-repair-*` 条目承载同类信息（分工不包
+  // 含）。report 的修复信号字段保留（服务端 fold 输入零改），明细面零渲染；
+  // shield verdict has never read the field and still must not.
+  it('renders NO repair-signal section when the ledger is wired (撤盾·字段仍在)', () => {
     render(<HealthShield useSessionHealth={selector => selector(repairSignalsMirror)} t={t} />)
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
 
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    const section = detail.querySelector('[data-health-section="repairSignals"]') as HTMLElement
-    expect(section.textContent).toContain('修复信号')
-    expect(section.textContent).toContain('在修 2 · 排队 1 · 无人管 0 · 最老 47min')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
+    // 撤的只是这一段：其余四段（会话/值守/自动路由/复活）原样在场。
+    expect(detail.querySelectorAll('[data-health-section]')).toHaveLength(4)
   })
 
-  it('reddens ONLY the mirror line when 无人管 > 0 — the shield stays green (read-only mirror)', () => {
+  it('shield stays green with 无人管 > 0 in the report — the broken verdict ignores the field (read-only)', () => {
     render(<HealthShield useSessionHealth={selector => selector(repairSignalsUnmanaged)} t={t} />)
-    // Never an alarm: the broken verdict ignores repairSignals entirely.
+    // Never an alarm: the broken verdict ignores the repair-signal field entirely.
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
 
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    const line = detail.querySelector('[data-health-section="repairSignals"] [data-repair-signals]') as HTMLElement
-    expect(line.textContent).toContain('无人管 3')
-    expect(line.getAttribute('data-repair-signals')).toBe('unmanaged')
-    // Reuses the existing red notice class (no new CSS): dutyUntrusted, the
-    // single red notice line — never a new style, never an alarm.
-    expect(line.className).toContain('dutyUntrusted')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
   })
 
-  it('shows a quiet not-wired line when the repair-signal ledger is absent (optional plane)', () => {
+  it('renders NO repair-signal section when the ledger is absent either (撤盾·两态一致)', () => {
     render(<HealthShield useSessionHealth={selector => selector(noAutoRoute)} t={t} />)
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    expect(detail.querySelector('[data-health-section="repairSignals"]')?.textContent).toContain('修复信号账未接入')
-  })
-
-  // 盾逐行三态 (期3, auto-repair-impl-1201): the mirror carries one rendered
-  // row per ledger signal — state label localized, source raw, and a 无人管
-  // row lights red with its 「需人工」tag (display-only, shield verdict untouched).
-  it('renders one row per ledger signal under the counts line (盾逐行三态)', () => {
-    render(<HealthShield useSessionHealth={selector => selector(repairSignalsMirror)} t={t} />)
-    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
-    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
-    const rows = section.querySelectorAll('[data-repair-signal]')
-    expect(rows).toHaveLength(3)
-    expect(rows[0]?.getAttribute('data-repair-signal')).toBe('repairing')
-    expect(rows[0]?.textContent).toContain('在修')
-    expect(rows[0]?.textContent).toContain('linked-build:dsh-web:env/abc123')
-    expect(rows[0]?.textContent).toContain('session-repair-1')
-    expect(rows[0]?.textContent).toContain('env is not recognized')
-    expect(rows[0]?.className).not.toContain('dutyUntrusted')
-    expect(rows[2]?.getAttribute('data-repair-signal')).toBe('queued')
-    expect(rows[2]?.textContent).toContain('排队')
-    // The counts line keeps its own summary (in sync with the rows).
-    expect(section.querySelector('[data-repair-signals]')?.textContent).toContain('在修 2 · 排队 1 · 无人管 0 · 最老 47min')
-  })
-
-  it('lights every 无人管 row red with its 「需人工」tag — and the shield stays green (逐行高亮用例)', () => {
-    render(<HealthShield useSessionHealth={selector => selector(repairSignalsUnmanaged)} t={t} />)
-    const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
-    expect(shield.getAttribute('data-health-state')).toBe('ok')
-
-    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
-    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
-    const rows = section.querySelectorAll('[data-repair-signal]')
-    expect(rows).toHaveLength(3)
-    for (const row of rows) {
-      expect(row.getAttribute('data-repair-signal')).toBe('unmanaged')
-      expect(row.className).toContain('dutyUntrusted')
-      expect(row.textContent).toContain('无人管')
-      expect(row.textContent).toContain('需人工')
-    }
-    // The counts line reddens too (existing summary behavior, unchanged).
-    expect(section.querySelector('[data-repair-signals]')?.getAttribute('data-repair-signals')).toBe('unmanaged')
-  })
-
-  it('renders no rows after 出清 — only the zeroed counts line remains', () => {
-    render(<HealthShield useSessionHealth={selector => selector(repairSignalsCleared)} t={t} />)
-    fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
-    const section = document.querySelector('[data-health-section="repairSignals"]') as HTMLElement
-    expect(section.querySelectorAll('[data-repair-signal]')).toHaveLength(0)
-    expect(section.querySelector('[data-repair-signals]')?.textContent).toContain('在修 0 · 排队 0 · 无人管 0 · 最老 0min')
-    expect(section.querySelector('[data-repair-signals]')?.getAttribute('data-repair-signals')).toBe('ok')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
   })
 })

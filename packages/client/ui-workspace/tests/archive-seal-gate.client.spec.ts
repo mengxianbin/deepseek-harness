@@ -8,10 +8,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   archiveOverrideRequest, isGreenSeal, isStaleSeal, postArchiveOverride, requestSealCheck,
-  sealLedgerToken, STALE_SEAL,
+  sealLedgerToken, STALE_SEAL, type SealCriterion,
 } from '../src/client/session-actions/seal.ts'
 
 const sid = (id: string) => id as SessionId
+
+/** One rule-tool table a canned C1 row carries (archive-seal-criteria-1205). Ids are opaque server tokens pending the new gate contract. */
+const criteriaFixture: readonly SealCriterion[] = [
+  { id: 'dim-1', name: '① 转录可解', expected: '会话转录可 zstd 解码且事件数 > 0', actual: '解码成功 · 1 284 事件', state: 'pass' },
+  { id: 'dim-2', name: '③ 背书行形态与复算（一票否决）', expected: '背书行七格齐全且每个 hash 可达', actual: 'hash 5e9ab13 不在任一关联仓', state: 'fail' },
+  { id: 'dim-3', name: '⑤ 纪元档', expected: '末次写入 ≥ 哨兵纪元', actual: '豁免不适用', state: 'na' },
+]
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -90,6 +97,109 @@ describe('requestSealCheck (contract C1)', () => {
     // Unknown detail: the verdict survives, the detail is dropped.
     expect(seals!.get(sid('two'))).toEqual({ verdict: 'UNSEALED' })
     expect(seals!.get(sid('three'))).toEqual({ verdict: 'NEUTRAL' })
+  })
+
+  it('a valid criteria table parses into the row it belongs to (archive-seal-criteria-1205)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'one', verdict: 'UNSEALED', detail: 'no-endorsement', criteria: criteriaFixture },
+      { id: 'two', verdict: 'DONE', criteria: [criteriaFixture[0]] },
+    ] })))
+    const seals = await requestSealCheck([sid('one'), sid('two')])
+    expect(seals).not.toBeNull()
+    expect(seals!.get(sid('one'))).toEqual({
+      verdict: 'UNSEALED', detail: 'no-endorsement', criteria: criteriaFixture,
+    })
+    expect(seals!.get(sid('two'))).toEqual({ verdict: 'DONE', criteria: [criteriaFixture[0]] })
+  })
+
+  it('drops a malformed criteria table but never the row (fail-open)', async () => {
+    const good = { id: 'dim-1', name: '① 转录可解', expected: '解码', actual: '成功', state: 'pass' }
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'bad-state', verdict: 'UNSEALED', criteria: [{ ...good, state: 'maybe' }] },
+      { id: 'bad-item', verdict: 'DONE', criteria: [good, null] },
+      { id: 'not-an-array', verdict: 'NEUTRAL', criteria: { id: 'dim-1' } },
+      { id: 'empty', verdict: 'LEGACY', criteria: [] },
+      { id: 'no-text', verdict: 'UNKNOWN', criteria: [{ id: 'dim-1', name: 'n', state: 'pass' }] },
+      { id: 'no-id', verdict: 'DONE', criteria: [{ name: 'n', expected: 'e', actual: 'a', state: 'pass' }] },
+      { id: 'blank-id', verdict: 'DONE', criteria: [{ id: '', name: 'n', expected: 'e', actual: 'a', state: 'pass' }] },
+      { id: 'bad-layer', verdict: 'DONE', criteria: [{ ...good, layer: 'tree' }] },
+      { id: 'blank-line-ref', verdict: 'DONE', criteria: [{ ...good, layer: 'line', lineRef: '' }] },
+      { id: 'bad-line-ref', verdict: 'DONE', criteria: [{ ...good, lineRef: 7 }] },
+      { id: 'blank-question', verdict: 'DONE', criteria: [{ ...good, question: '' }] },
+      { id: 'bad-question', verdict: 'DONE', criteria: [{ ...good, question: 42 }] },
+      { id: 'bad-sources', verdict: 'DONE', criteria: [{ ...good, sources: 'bindings' }] },
+      { id: 'bad-sources-item', verdict: 'DONE', criteria: [{ ...good, sources: ['bindings', ''] }] },
+      { id: 'bad-sources-entry', verdict: 'DONE', criteria: [{ ...good, sources: [1] }] },
+    ] })))
+    const ids = [
+      'bad-state', 'bad-item', 'not-an-array', 'empty', 'no-text', 'no-id', 'blank-id',
+      'bad-layer', 'blank-line-ref', 'bad-line-ref', 'blank-question', 'bad-question',
+      'bad-sources', 'bad-sources-item', 'bad-sources-entry',
+    ]
+    const seals = await requestSealCheck(ids.map(sid))
+    expect(seals).not.toBeNull()
+    expect(seals!.size).toBe(ids.length)
+    for (const id of ids) expect(seals!.get(sid(id))?.criteria, id).toBeUndefined()
+    // The verdict and every other whitelisted field survive the dropped table.
+    expect(seals!.get(sid('bad-state'))).toEqual({ verdict: 'UNSEALED' })
+    expect(seals!.get(sid('empty'))).toEqual({ verdict: 'LEGACY' })
+    expect(seals!.get(sid('no-id'))).toEqual({ verdict: 'DONE' })
+    expect(seals!.get(sid('bad-layer'))).toEqual({ verdict: 'DONE' })
+  })
+
+  // handoff-standard-twolevel-1205 §五: the reader's layer/lineRef ride along
+  // when well formed, and its fail-closed `unreadable` is a legal state.
+  it('keeps the handoff reader incremental fields and its unreadable state', async () => {
+    const readings = [
+      { id: 's4', layer: 'session', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
+      { id: 'q1', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'one', verdict: 'UNKNOWN', criteria: readings, bogus: 'ignored' },
+    ] })))
+    const seals = await requestSealCheck([sid('one')])
+    expect(seals!.get(sid('one'))).toEqual({ verdict: 'UNKNOWN', criteria: readings })
+    expect(Object.keys(seals!.get(sid('one'))!)).toEqual(['verdict', 'criteria'])
+  })
+
+  // archive-handoff-gate-brief-1205 §⑦: the question token and the source list
+  // ride the readings — an empty source list is well formed (it is the visible
+  // "under-counted" case) and the four-member tuple appears only as a source.
+  it('keeps the question token and the source list, an empty one included', async () => {
+    const readings = [
+      {
+        id: 'q2', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', question: 'q2',
+        name: 'Q2 做到哪', expected: 'state=done 且 history 含 E8', actual: 'state=done · repos=1/1',
+        state: 'pass', sources: ['e8', 'pushed'],
+      },
+      {
+        id: 'q3', layer: 'line', lineRef: 'content/tech/ai/dsh/tasks.md#demo-1206', question: 'q3',
+        name: 'Q3 为什么', expected: '判据源段在场', actual: '在场（行随注命中）',
+        state: 'pass', sources: [],
+      },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'one', verdict: 'UNSEALED', criteria: readings },
+    ] })))
+    const seals = await requestSealCheck([sid('one')])
+    expect(seals!.get(sid('one'))).toEqual({ verdict: 'UNSEALED', criteria: readings })
+    expect(seals!.get(sid('one'))!.criteria![1]?.sources).toEqual([])
+  })
+
+  it('parses a table beside unknown extra fields without swallowing them into the row', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      {
+        id: 'one', verdict: 'UNSEALED', detail: 'sentinel-pending', followUpCount: 0,
+        criteria: criteriaFixture, bogus: 'ignored', extra: { nested: ['x'] },
+      },
+    ] })))
+    const seals = await requestSealCheck([sid('one')])
+    const seal = seals!.get(sid('one'))
+    expect(seal).toEqual({
+      verdict: 'UNSEALED', detail: 'sentinel-pending', followUpCount: 0, criteria: criteriaFixture,
+    })
+    // Whitelist only: the unknown fields never reach the parsed row.
+    expect(Object.keys(seal!)).toEqual(['verdict', 'detail', 'followUpCount', 'criteria'])
   })
 
   it('answers null with a warning on a non-ok status (fail-open, e.g. plugin absent → 404)', async () => {

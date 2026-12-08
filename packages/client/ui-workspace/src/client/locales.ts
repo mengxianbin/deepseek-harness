@@ -118,6 +118,22 @@ export const zh = {
   'archive.seal.reason': '强制归档原因（可选）',
   'archive.seal.action': '强制归档',
   'archive.seal.pending': '正在归档…',
+  'archive.seal.criteria.tally': '判定来自规则判定工具 seal-check：{total} 维判据 · {passed} 通过 / {failed} 不通过 / {unreadable} 读不出（不通过或读不出即拦截）',
+  'archive.seal.criteria.panelLabel': '非法归档判据',
+  'archive.seal.criteria.expected': '预期',
+  'archive.seal.criteria.actual': '现状',
+  'archive.seal.criteria.pass': '通过',
+  'archive.seal.criteria.fail': '不通过',
+  'archive.seal.criteria.na': '不适用',
+  'archive.seal.criteria.unreadable': '读不出',
+  'archive.seal.criteria.tallyNa': '不适用 {na}',
+  'archive.seal.criteria.sessionGroup': '会话级（常数项）',
+  'archive.seal.criteria.groupTally': '{total} 项 · {passed} 通过 / {failed} 不通过 / {unreadable} 读不出',
+  'archive.seal.criteria.missingQuestion': '该问未报出',
+  'archive.seal.criteria.sources': '数据源',
+  'archive.seal.criteria.noSources': '未列数据源',
+  'archive.seal.criteria.expand': '展开',
+  'archive.seal.criteria.collapse': '收起',
   'toast.archivedUndo': '撤销',
   'toast.archivedOr': '或',
   'toast.archivedFilter': '筛选已归档会话',
@@ -215,6 +231,7 @@ export const zh = {
   'alertInbox.cause.restart-storm': '重启风暴',
   'alertInbox.cause.restart-no-reason': '无因重启',
   'alertInbox.cause.host-death-unknown': '宿主死因不明',
+  'alertInbox.cause.restart-evidence-gap': '重启无通过凭据',
   'alertInbox.close': '关闭',
   'alertInbox.loading': '告警信箱加载中',
   // 改判 G (2026-11-30): 全类名本地化（3 键 → 全 cause 集）+ 一句话 desc + 详情字段.
@@ -229,6 +246,7 @@ export const zh = {
   'alertInbox.cause.restart-storm.desc': '24 小时内重启次数超阈值，会话被反复拉起',
   'alertInbox.cause.restart-no-reason.desc': '会话重启了，但重启原因的三条通道都查不出为什么',
   'alertInbox.cause.host-death-unknown.desc': '宿主进程死了，没有 fatal 记录、没有退出码，死因不明',
+  'alertInbox.cause.restart-evidence-gap.desc': '末次重启拿不到「通过」的凭据——超过 10 分钟仍无终态 VERDICT、或终态判了 FAILED、或启动日志缺该次重启之后的 Done 配对行',
   'alertInbox.cause.zero-token.desc': '一次复活尝试没花任何 token 就失败——多半是探针假绿或分类异常',
   'alertInbox.cause.spend-no-progress.desc': '复活花了 token 却没有任何进展（无助手产出、工具没跑通）',
   'alertInbox.cause.spend-progress.desc': '复活花了 token 且确有进展，但最终失败——会获得一次带冷却的补试机会',
@@ -243,6 +261,8 @@ export const zh = {
   'alertInbox.cause.build-repair-repairing.desc': '机器已派工在修，勿重复派工；故障清零后本条自动归档',
   'alertInbox.cause.build-repair-queued.desc': '修理工单在排队等并发闸（N=5）；超 30 分钟未动自动转无人管',
   'alertInbox.cause.build-repair-unmanaged.desc': '派工失败或修理工已结束而故障仍在——需人工介入；故障清零后本条自动归档',
+  'alertInbox.cause.worktree-reaper-fail': 'worktree 收割失败·三轮未过',
+  'alertInbox.cause.worktree-reaper-fail.desc': 'worktree 收割器连试三轮仍失败，需要人工看一眼',
   'alertInbox.detail.window': '起止',
   'alertInbox.detail.attempts': '累计次数',
   'alertInbox.detail.tokens': '消耗 tokens',
@@ -393,6 +413,22 @@ export const en = {
   'archive.seal.reason': 'Force-archive reason (optional)',
   'archive.seal.action': 'Force archive',
   'archive.seal.pending': 'Archiving…',
+  'archive.seal.criteria.tally': 'Verdict from the seal-check rule tool: {total} criteria · {passed} pass / {failed} fail / {unreadable} unreadable (fail or unreadable blocks)',
+  'archive.seal.criteria.panelLabel': 'Archive-blocking criteria',
+  'archive.seal.criteria.expected': 'Expected',
+  'archive.seal.criteria.actual': 'Actual',
+  'archive.seal.criteria.pass': 'Pass',
+  'archive.seal.criteria.fail': 'Fail',
+  'archive.seal.criteria.na': 'N/A',
+  'archive.seal.criteria.unreadable': 'Unreadable',
+  'archive.seal.criteria.tallyNa': '{na} n/a',
+  'archive.seal.criteria.sessionGroup': 'Session level (constants)',
+  'archive.seal.criteria.groupTally': '{total} items · {passed} pass / {failed} fail / {unreadable} unreadable',
+  'archive.seal.criteria.missingQuestion': 'Question not reported',
+  'archive.seal.criteria.sources': 'Sources',
+  'archive.seal.criteria.noSources': 'No sources listed',
+  'archive.seal.criteria.expand': 'expand',
+  'archive.seal.criteria.collapse': 'collapse',
   'toast.archivedUndo': 'undo',
   'toast.archivedOr': ' or ',
   'toast.archivedFilter': 'filter archived sessions',
@@ -490,6 +526,7 @@ export const en = {
   'alertInbox.cause.restart-storm': 'Restart storm',
   'alertInbox.cause.restart-no-reason': 'Restart without a reason',
   'alertInbox.cause.host-death-unknown': 'Host death, cause unknown',
+  'alertInbox.cause.restart-evidence-gap': 'No proof the restart passed',
   'alertInbox.close': 'Close',
   'alertInbox.loading': 'Alert inbox loading',
   // 改判 G (2026-11-30): full cause inventory + one-line descs + detail fields.
@@ -504,6 +541,7 @@ export const en = {
   'alertInbox.cause.restart-storm.desc': 'More restarts within 24h than the threshold — the session keeps being pulled back up',
   'alertInbox.cause.restart-no-reason.desc': 'The session restarted, but none of the three restart-reason channels can say why',
   'alertInbox.cause.host-death-unknown.desc': 'The host process died with no fatal line, no EOF and no exit code — cause unknown',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart has no proof of passing — no terminal VERDICT after the 10-minute grace, a terminal VERDICT: FAILED, or no Done pairing line after that episode in the start log',
   'alertInbox.cause.zero-token.desc': 'A revive attempt failed without spending a single token — usually a false-green probe or a classification anomaly',
   'alertInbox.cause.spend-no-progress.desc': 'The revive spent tokens but made no progress (no assistant output, no successful tool call)',
   'alertInbox.cause.spend-progress.desc': 'The revive spent tokens and did make progress, yet still failed — one cooldown-gated progress retry is granted',
@@ -518,6 +556,8 @@ export const en = {
   'alertInbox.cause.build-repair-repairing.desc': 'A worker is already on it — do not dispatch again; the entry auto-files once the fault clears',
   'alertInbox.cause.build-repair-queued.desc': 'Waiting for a concurrency slot (N=5); over 30 minutes without movement reads unmanaged',
   'alertInbox.cause.build-repair-unmanaged.desc': 'Dispatch failed or the worker ended while the fault persists — a human is needed; the entry auto-files once the fault clears',
+  'alertInbox.cause.worktree-reaper-fail': 'Worktree reaper failed · three rounds',
+  'alertInbox.cause.worktree-reaper-fail.desc': 'The worktree reaper still failed after three retry rounds — a human needs to look',
   'alertInbox.detail.window': 'Window',
   'alertInbox.detail.attempts': 'Attempts',
   'alertInbox.detail.tokens': 'Tokens spent',
@@ -551,7 +591,7 @@ export const en = {
   'time.ago': '{t} ago',
 } satisfies Record<WorkspaceKey, string>
 
-/** Japanese copy, checked against the English keys. */
+/** Japanese copy: retired language kept as inert data (no key constraint). */
 export const ja = {
   'defaultWorkspace.failed': 'デフォルトのワークスペースを作成できません。ワークスペースを選択してフォルダーを選んでください。',
   'draft.workspaceRequired': '先にワークスペースを選択してください。',
@@ -770,6 +810,7 @@ export const ja = {
   'alertInbox.cause.restart-storm': '再起動ストーム',
   'alertInbox.cause.restart-no-reason': '理由のない再起動',
   'alertInbox.cause.host-death-unknown': 'ホスト死因不明',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': '閉じる',
   'alertInbox.loading': 'アラート受信箱を読み込み中',
   // 改判 G (2026-11-30): 全分類名ローカライズ + 一行 desc + 詳細フィールド.
@@ -784,6 +825,7 @@ export const ja = {
   'alertInbox.cause.restart-storm.desc': '24 時間の再起動回数が閾値を超え、セッションが繰り返し引き上げられている',
   'alertInbox.cause.restart-no-reason.desc': 'セッションが再起動したが、原因の 3 チャネルのどれでも理由が特定できない',
   'alertInbox.cause.host-death-unknown.desc': 'ホストプロセスが fatal 行も終了コードもなしに死亡——死因不明',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'トークンを一切消費せずに復活が失敗——概ね偽グリーンのプローブか分類異常',
   'alertInbox.cause.spend-no-progress.desc': 'トークンを消費したが進展ゼロ（アシスタント出力なし・ツール成功なし）',
   'alertInbox.cause.spend-progress.desc': 'トークンを消費し進展もあったが失敗——クールダウン付きの進展リトライが 1 回付与される',
@@ -821,9 +863,9 @@ export const ja = {
   'toast.sealStaleContinue': 'それでもアーカイブする',
   'toast.sealEndorseRetry': 'save の背書再検証に失敗しました。再試行できます（行ランプは緑のまま）',
   'toast.sealEndorseRetryAction': 'アーカイブを再試行',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Spanish dictionary, checked against the English keys. */
+/** Spanish dictionary: retired language kept as inert data (no key constraint). */
 export const es = {
   'defaultWorkspace.failed': 'No se puede crear el espacio de trabajo predeterminado. Utilice Elegir espacio de trabajo para seleccionar una carpeta.',
   'draft.workspaceRequired': 'Elija un espacio de trabajo primero.',
@@ -1042,6 +1084,7 @@ export const es = {
   'alertInbox.cause.restart-storm': 'Tormenta de reinicios',
   'alertInbox.cause.restart-no-reason': 'Reinicio sin motivo',
   'alertInbox.cause.host-death-unknown': 'Muerte del host, causa desconocida',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': 'Cerrar',
   'alertInbox.loading': 'Cargando bandeja de alertas',
   // 改判 G (2026-11-30): inventario completo de clases + descs + campos de detalle.
@@ -1056,6 +1099,7 @@ export const es = {
   'alertInbox.cause.restart-storm.desc': 'Más reinicios en 24 h que el umbral — la sesión se levanta una y otra vez',
   'alertInbox.cause.restart-no-reason.desc': 'La sesión se reinició, pero ninguno de los tres canales de motivo puede decir por qué',
   'alertInbox.cause.host-death-unknown.desc': 'El proceso host murió sin línea fatal, sin EOF y sin código de salida — causa desconocida',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'Una reactivación falló sin gastar ni un token — suele ser sonda falsa-verde o anomalía de clasificación',
   'alertInbox.cause.spend-no-progress.desc': 'La reactivación gastó tokens pero no hubo progreso (sin salida del asistente, sin herramienta correcta)',
   'alertInbox.cause.spend-progress.desc': 'La reactivación gastó tokens e hizo progreso, pero igual falló — se concede un reintento de progreso con enfriamiento',
@@ -1093,9 +1137,9 @@ export const es = {
   'toast.sealStaleContinue': 'Archivar de todos modos',
   'toast.sealEndorseRetry': 'La revalidación del respaldo de save falló; puedes reintentar (la luz de la fila sigue en verde).',
   'toast.sealEndorseRetryAction': 'Reintentar archivo',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** French dictionary, checked against the English keys. */
+/** French dictionary: retired language kept as inert data (no key constraint). */
 export const fr = {
   'defaultWorkspace.failed': 'Impossible de créer un espace de travail par défaut. Utilisez Choisir un espace de travail pour sélectionner un dossier.',
   'draft.workspaceRequired': "Choisissez d'abord un espace de travail.",
@@ -1314,6 +1358,7 @@ export const fr = {
   'alertInbox.cause.restart-storm': 'Tempête de redémarrages',
   'alertInbox.cause.restart-no-reason': 'Redémarrage sans motif',
   'alertInbox.cause.host-death-unknown': 'Décès de l\'hôte, cause inconnue',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': 'Fermer',
   'alertInbox.loading': 'Chargement de la boîte aux alertes',
   // 改判 G (2026-11-30): inventaire complet des classes + descs + champs de détail.
@@ -1328,6 +1373,7 @@ export const fr = {
   'alertInbox.cause.restart-storm.desc': 'Plus de redémarrages en 24 h que le seuil — la session est relancée sans cesse',
   'alertInbox.cause.restart-no-reason.desc': 'La session a redémarré, mais aucun des trois canaux de motif ne peut dire pourquoi',
   'alertInbox.cause.host-death-unknown.desc': 'Le processus hôte est mort sans ligne fatal, sans EOF ni code de sortie — cause inconnue',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'Une relance a échoué sans dépenser le moindre jeton — généralement une fausse verte de sonde ou une anomalie de classification',
   'alertInbox.cause.spend-no-progress.desc': 'La relance a dépensé des jetons mais aucun progrès (aucune sortie assistant, aucun outil réussi)',
   'alertInbox.cause.spend-progress.desc': 'La relance a dépensé des jetons et progressé, mais a quand même échoué — une nouvelle tentative de progrès avec refroidissement est accordée',
@@ -1365,9 +1411,9 @@ export const fr = {
   'toast.sealStaleContinue': 'Archiver quand même',
   'toast.sealEndorseRetry': 'Le recoupement de l’attestation save a échoué ; vous pouvez réessayer (la lampe de la ligne est toujours verte).',
   'toast.sealEndorseRetryAction': 'Réessayer l’archivage',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** German dictionary, checked against the English keys. */
+/** German dictionary: retired language kept as inert data (no key constraint). */
 export const de = {
   'defaultWorkspace.failed': 'Der Standardarbeitsbereich kann nicht erstellt werden. Verwenden Sie „Arbeitsbereich auswählen“, um einen Ordner auszuwählen.',
   'draft.workspaceRequired': 'Wählen Sie zunächst einen Arbeitsbereich.',
@@ -1586,6 +1632,7 @@ export const de = {
   'alertInbox.cause.restart-storm': 'Neusturm',
   'alertInbox.cause.restart-no-reason': 'Neustart ohne Grund',
   'alertInbox.cause.host-death-unknown': 'Host-Tod, Ursache unbekannt',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': 'Schließen',
   'alertInbox.loading': 'Alarmposteingang wird geladen',
   // 改判 G (2026-11-30): vollständige Klassensammlung + Descs + Detailfelder.
@@ -1600,6 +1647,7 @@ export const de = {
   'alertInbox.cause.restart-storm.desc': 'Mehr Neustarts in 24 h als die Schwelle — die Session wird immer wieder hochgezogen',
   'alertInbox.cause.restart-no-reason.desc': 'Die Session ist neu gestartet, aber keiner der drei Grundkanäle kann sagen warum',
   'alertInbox.cause.host-death-unknown.desc': 'Der Host-Prozess starb ohne fatal-Zeile, ohne EOF und ohne Exit-Code — Ursache unbekannt',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'Eine Wiederbelebung scheiterte ohne einen einzigen Token — meist falsch-grüne Sonde oder Klassifizierungsanomalie',
   'alertInbox.cause.spend-no-progress.desc': 'Die Wiederbelebung gab Tokens aus, aber ohne Fortschritt (keine Assistent-Ausgabe, kein erfolgreicher Tool-Aufruf)',
   'alertInbox.cause.spend-progress.desc': 'Die Wiederbelebung gab Tokens aus und machte Fortschritt, scheiterte aber trotzdem — ein Fortschritts-Retry mit Abkühlung wird gewährt',
@@ -1637,9 +1685,9 @@ export const de = {
   'toast.sealStaleContinue': 'Trotzdem archivieren',
   'toast.sealEndorseRetry': 'Save-Bestätigungsprüfung fehlgeschlagen; erneut versuchbar (die Zeilenlampe bleibt grün).',
   'toast.sealEndorseRetryAction': 'Archivierung erneut versuchen',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Russian dictionary, checked against the English keys. */
+/** Russian dictionary: retired language kept as inert data (no key constraint). */
 export const ru = {
   'defaultWorkspace.failed': 'Невозможно создать рабочую область по умолчанию. Используйте «Выбрать рабочее пространство», чтобы выбрать папку.',
   'draft.workspaceRequired': 'Сначала выберите рабочее место.',
@@ -1858,6 +1906,7 @@ export const ru = {
   'alertInbox.cause.restart-storm': 'Шторм перезапусков',
   'alertInbox.cause.restart-no-reason': 'Перезапуск без причины',
   'alertInbox.cause.host-death-unknown': 'Смерть хоста, причина неизвестна',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': 'Закрыть',
   'alertInbox.loading': 'Загрузка ящика оповещений',
   // 改判 G (2026-11-30): полный набор классов + десы + поля деталей.
@@ -1872,6 +1921,7 @@ export const ru = {
   'alertInbox.cause.restart-storm.desc': 'Перезапусков за 24 ч больше порога — сессию поднимают снова и снова',
   'alertInbox.cause.restart-no-reason.desc': 'Сессия перезапустилась, но ни один из трёх каналов причины не может сказать почему',
   'alertInbox.cause.host-death-unknown.desc': 'Процесс хоста умер без строки fatal, без EOF и без кода выхода — причина неизвестна',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'Возрождение упало, не потратив ни одного токена — обычно ложно-зелёная проба или аномалия классификации',
   'alertInbox.cause.spend-no-progress.desc': 'Возрождение потратило токены, но прогресса нет (нет вывода ассистента, нет успешного вызова инструмента)',
   'alertInbox.cause.spend-progress.desc': 'Возрождение потратило токены и сделало прогресс, но всё равно упало — даётся один повтор прогресса с откатом',
@@ -1909,9 +1959,9 @@ export const ru = {
   'toast.sealStaleContinue': 'Всё равно архивировать',
   'toast.sealEndorseRetry': 'Повторная проверка подтверждения save не пройдена; можно повторить (индикатор строки всё ещё зелёный).',
   'toast.sealEndorseRetryAction': 'Повторить архивацию',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Portuguese dictionary, checked against the English keys. */
+/** Portuguese dictionary: retired language kept as inert data (no key constraint). */
 export const pt = {
   'defaultWorkspace.failed': 'Não foi possível criar o espaço de trabalho padrão. Use Escolher espaço de trabalho para selecionar uma pasta.',
   'draft.workspaceRequired': 'Escolha um espaço de trabalho primeiro.',
@@ -2130,6 +2180,7 @@ export const pt = {
   'alertInbox.cause.restart-storm': 'Tempestade de reinícios',
   'alertInbox.cause.restart-no-reason': 'Reinício sem motivo',
   'alertInbox.cause.host-death-unknown': 'Morte do host, causa desconhecida',
+  'alertInbox.cause.restart-evidence-gap': 'Restart verdict missing',
   'alertInbox.close': 'Fechar',
   'alertInbox.loading': 'Carregando caixa de alertas',
   // 改判 G (2026-11-30): inventário completo de classes + descs + campos de detalhe.
@@ -2144,6 +2195,7 @@ export const pt = {
   'alertInbox.cause.restart-storm.desc': 'Mais reinícios em 24 h que o limite — a sessão é levantada vezes sem conta',
   'alertInbox.cause.restart-no-reason.desc': 'A sessão reiniciou, mas nenhum dos três canais de motivo consegue dizer porquê',
   'alertInbox.cause.host-death-unknown.desc': 'O processo host morreu sem linha fatal, sem EOF e sem código de saída — causa desconhecida',
+  'alertInbox.cause.restart-evidence-gap.desc': 'The last restart never got a machine verdict: VERDICT missing past the grace window, FAILED, or the start log never reached Done',
   'alertInbox.cause.zero-token.desc': 'Uma reativação falhou sem gastar um único token — normalmente sonda falsa-verde ou anomalia de classificação',
   'alertInbox.cause.spend-no-progress.desc': 'A reativação gastou tokens sem progresso algum (sem saída do assistente, sem chamada de ferramenta com sucesso)',
   'alertInbox.cause.spend-progress.desc': 'A reativação gastou tokens e teve progresso, mas mesmo assim falhou — concede-se uma nova tentativa de progresso com arrefecimento',
@@ -2181,4 +2233,4 @@ export const pt = {
   'toast.sealStaleContinue': 'Arquivar mesmo assim',
   'toast.sealEndorseRetry': 'A revalidação do endosso do save falhou; pode tentar novamente (a luz da linha continua verde).',
   'toast.sealEndorseRetryAction': 'Tentar arquivar novamente',
-} satisfies Record<keyof typeof en, string>
+}

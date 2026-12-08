@@ -202,7 +202,7 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
     expect(readLinkedBuild(bare, repo)).toBeUndefined()
   })
 
-  it('stays silent unless the account records a failed attempt for that exact tree', () => {
+  it('stays silent unless the account records a failed or in-flight attempt for that exact tree', () => {
     const tree = stampTree()
     writeLinkedAccount(tree, account(3, 'ok'))
     expect(readLinkedBuild(tree, repo)).toBeUndefined()
@@ -213,9 +213,13 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
     expect(readLinkedBuild(tree, 'D:\\tech\\other')).toBeUndefined()
     // No journal witness: the account alone stands as the failed reading.
     expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'failed', linkedBuildFailures: 3 })
+    // The in-flight intermediate state speaks too (fire-preclaim-1207) —
+    // no journal witness needed, the account alone stands as building.
+    writeLinkedAccount(tree, account(3, 'building'))
+    expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'building' })
   })
 
-  it('upgrades the pre-claimed account to building only while the journal shows the attempt open', () => {
+  it('upgrades a pre-fix pre-claimed account to building only while the journal shows the attempt open', () => {
     const tree = stampTree()
     writeLinkedAccount(tree, account(4))
     writeLinkedJournal(tree, [dispatch])
@@ -224,6 +228,23 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
     writeLinkedJournal(tree, [terminalFailed])
     expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'failed', linkedBuildFailures: 4 })
     // A done terminal contradicts a stale failed account — fail open, no seat.
+    writeLinkedJournal(tree, [terminalDone])
+    expect(readLinkedBuild(tree, repo)).toBeUndefined()
+  })
+
+  it('reads the in-flight `building` account directly; journal terminal lines adjudicate (fire-preclaim-1207)', () => {
+    const tree = stampTree()
+    writeLinkedAccount(tree, account(4, 'building'))
+    // No journal witness: the account alone stands as in-flight.
+    expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'building' })
+    writeLinkedJournal(tree, [dispatch])
+    expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'building' })
+    // The terminal failure line closes the attempt: journal evidence wins,
+    // count from the account.
+    writeLinkedJournal(tree, [terminalFailed])
+    expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'failed', linkedBuildFailures: 4 })
+    // A done terminal contradicts a stale in-flight account — fail open, no seat.
+    writeLinkedAccount(tree, account(4, 'building'))
     writeLinkedJournal(tree, [terminalDone])
     expect(readLinkedBuild(tree, repo)).toBeUndefined()
   })
@@ -251,6 +272,11 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
     expect(readLinkedBuild(tree, repo)).toBeUndefined()
     writeLinkedJournal(tree, [dispatch])
     expect(readLinkedBuild(tree, repo)).toEqual({ linkedBuild: 'building' })
+    // An in-flight seat never needs the count (fire-preclaim-1207): unusable
+    // failures + building + NO journal witness still reads as building.
+    const fresh = stampTree()
+    writeLinkedAccount(fresh, account('nine', 'building'))
+    expect(readLinkedBuild(fresh, repo)).toEqual({ linkedBuild: 'building' })
   })
 
   it('keeps recognizing events behind a future journal prefix (format drift fails open, not loud)', () => {
@@ -421,7 +447,9 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(bare.judgment.linkedBuild).toBeUndefined()
     expect(bare.judgment.linkedBuildFailures).toBeUndefined()
 
-    // Account pre-claims the attempt; the open dispatch line proves it in flight.
+    // Pre-fix shape: the old pre-claim wrote `outcome=failed` before the run;
+    // the open dispatch line proves it in flight (transitional accounts kept
+    // readable — fire-preclaim-1207).
     writeLinkedAccount(repositoryRoot, { version: 1, repos: { [linked]: { failures: 1, outcome: 'failed' } } })
     writeLinkedJournal(repositoryRoot, [`2026-11-11T05:31:04.785Z [watchdog] linked-build repo=${linked} reason=linked-drift`])
     const building = await computeJudgment(options)

@@ -76,7 +76,7 @@ import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
 import { bindFreezeSummary, frozenSnapshot, previewSnapshot, subscribeFrozen, subscribePreview } from './session-actions/fsm-freeze.ts'
 import { bindAttentionSummary } from './session-actions/attention-tier.ts'
 import { syncFreezeBlocks } from './session-actions/freeze-block.ts'
-import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
+import { en, zh, type WorkspaceKey } from './locales.ts'
 
 export type { StartSessionOptions, UiWorkspace } from './navigation.ts'
 export type {
@@ -195,7 +195,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         : ctx.remoteAccess.source('workspace', workspaceId, action),
     },
   })
-  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-workspace: dictionaries')
   // §6.7.1 B2 读面 (freeze-exit-fsm-1203 分期3): the badge/tier store folds
   // the session list's own freeze projections — one bind for the plugin's
   // lifetime, change propagation rides the existing list push (the 30s FSM

@@ -304,9 +304,10 @@ function linkedEventOf(line: string): { readonly kind: 'dispatch' | 'failed' | '
 }
 
 /** Last linked-build event for one tree in the journal, oldest line first —
- * `dispatch` with no terminal line after it is the only honest in-flight bit
- * the machine produces (the account pre-claims `outcome=failed` BEFORE the
- * build runs, so the account alone cannot tell building from finished-failed).
+ * a `dispatch` with no terminal line after it is the journal's in-flight
+ * witness (kept for pre-fix accounts, whose pre-claim wrote `outcome=failed`
+ * before the run; since fire-preclaim-1207 the account itself carries the
+ * intermediate `building` state, so the journal is corroborating evidence).
  * @param repositoryRoot - Harness tree whose `.dsh-build` holds the journal.
  * @param linkedRepo - The tree the lamp names.
  * @returns the last event kind; `'none'` when the journal is absent/unreadable or names no event for the tree.
@@ -329,10 +330,14 @@ function lastLinkedEvent(repositoryRoot: string, linkedRepo: string): 'dispatch'
 }
 
 /** One tree's failure account as this collector needs it: `undefined` when the
- * account file is missing, unreadable, or records no failed attempt (fail-open
- * — the plain linked copy keeps the lamp); `failures: undefined` when the
- * count itself is malformed (blocks the `failed` copy but not `building`). */
-function readLinkedAccount(repositoryRoot: string, linkedRepo: string): { readonly failures: number | undefined } | undefined {
+ * account file is missing, unreadable, or records neither a failed attempt nor
+ * an in-flight one (`outcome ∉ {failed, building}` — fail-open: the plain
+ * linked copy keeps the lamp); `failures: undefined` when the count itself is
+ * malformed (blocks the `failed` copy but not `building`). */
+function readLinkedAccount(
+  repositoryRoot: string,
+  linkedRepo: string,
+): { readonly failures: number | undefined; readonly outcome: string } | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(join(repositoryRoot, STAMP_DIR, LINKED_STATE_FILE), 'utf8'))
@@ -347,9 +352,13 @@ function readLinkedAccount(repositoryRoot: string, linkedRepo: string): { readon
   if (key === undefined) return undefined
   const entry: unknown = Reflect.get(repos, key)
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
-  if (Reflect.get(entry, 'outcome') !== 'failed') return undefined
+  const outcome: unknown = Reflect.get(entry, 'outcome')
+  // `building` = the in-flight pre-claim (fire-preclaim-1207); `failed` = the
+  // terminal write. Anything else (ok/null/foreign) confirms no seat.
+  if (outcome !== 'failed' && outcome !== 'building') return undefined
   const failures: unknown = Reflect.get(entry, 'failures')
   return {
+    outcome,
     failures: typeof failures === 'number' && Number.isInteger(failures) && failures >= 0 && Number.isSafeInteger(failures)
       ? failures
       : undefined,
@@ -359,13 +368,15 @@ function readLinkedAccount(repositoryRoot: string, linkedRepo: string): { readon
 /**
  * The data-confirmed machine build state for the tree the lamp names
  * (linked-lamp-twostate-1111), fail-open to `undefined` at every step:
- * missing/malformed account → no seat; the account's pre-claimed
- * `outcome=failed` is upgraded to `building` only when the journal proves the
- * attempt still open (dispatch with no terminal line), downgraded past a
- * terminal `done`/`stall` (contradiction = stale account = no seat), and
- * reported as `failed` (with the account count) once a terminal failure or an
- * unreadable journal leaves the account as the only witness. Never guesses —
- * an unconfirmed state falls back to the plain linked copy.
+ * missing/malformed account → no seat; the journal's terminal `done`/`stall`
+ * line contradicts a stale account → no seat; a `dispatch` line (no terminal
+ * after it) → `building` — that also covers pre-fix accounts whose pre-claim
+ * wrote `outcome=failed` before the run; a terminal `failed` line → `failed`
+ * with the account count (journal evidence wins; the count trails by the
+ * ms between the line and the account write); with no journal witness at all
+ * the account alone stands — `building` reads as `building`, `failed` as
+ * `failed`. Never guesses — an unconfirmed state falls back to the plain
+ * linked copy.
  * @param repositoryRoot - Harness tree whose `.dsh-build` holds both files.
  * @param linkedRepo - The tree the lamp names (first drifted component).
  * @returns the confirmed pair, or `undefined` when nothing is confirmed.
@@ -376,7 +387,10 @@ export function readLinkedBuild(repositoryRoot: string, linkedRepo: string): Lin
   const event = lastLinkedEvent(repositoryRoot, linkedRepo)
   if (event === 'dispatch') return { linkedBuild: 'building' }
   if (event === 'closed') return undefined
-  // 'failed' terminal, or no journal witness at all: the account stands.
+  if (event === 'failed') return account.failures === undefined ? undefined : { linkedBuild: 'failed', linkedBuildFailures: account.failures }
+  // No journal witness: the account alone stands — an in-flight pre-claim
+  // reads as `building`, the terminal write as `failed`.
+  if (account.outcome === 'building') return { linkedBuild: 'building' }
   return account.failures === undefined ? undefined : { linkedBuild: 'failed', linkedBuildFailures: account.failures }
 }
 

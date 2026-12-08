@@ -36,9 +36,12 @@
  *    (auto-build-check-split-1201) — each leg serializes machine-wide through
  *    the gate; no lock pre-probe here — the gate's queue is the coordination
  *    (协调不重复造).
- * 4. **Linked leg account follows execution authority** (裁决档 件①): the
- *    pre-claim (`outcome=failed` BEFORE the run — a killed build still lands
- *    in cooldown), the success/failure/stall updates and the four journal
+ * 4. **Linked leg account follows execution authority** (裁决档 件①;
+ *    fire-preclaim-1207 根修 = 中间态预记账): the pre-claim books
+ *    `outcome=building` BEFORE the run (a killed build still lands in cooldown
+ *    — the cooldown predicate covers `building` too), the terminal failure
+ *    writes `failed` + `failures+1` + `failedAt` AFTER the `linked-build-failed`
+ *    journal line, and the success/failure/stall updates and the four journal
  *    texts (`linked-build repo=` / `-failed` / `-done` / `-stall`, verbatim
  *    from the watchdog — the linked lamp's regex reads them, plus
  *    `linkedBuild` seat compatibility) all moved here from m-note's
@@ -182,6 +185,13 @@ export interface LinkedRepoState {
   failures?: number
   lastAttemptAt?: string | null
   outcome?: string | null
+  /** Terminal-failure write time (fire-preclaim-1207 根修): set together with
+   * `outcome='failed'`, nulled by the in-flight pre-claim (`building`) and by
+   * success/stall zeroing — invariant `outcome==='failed' ⇔ failedAt!=null` for
+   * accounts written by this executor. The watchdog hook's dedup token binds
+   * THIS terminal moment (not the attempt start); pre-fix accounts lack the
+   * field and fall back to `lastAttemptAt`. */
+  failedAt?: string | null
   stall?: { readonly manifestTime: string } | null
   driftLogged?: unknown
   /** git HEAD at the last failed attempt (pre-claim writes it; every success
@@ -524,9 +534,22 @@ function linkedManifestTime(repository: string): string | undefined {
   }
 }
 
-/** Fold a captured tail the watchdog way (whitespace collapsed, last 1500). */
+/** Fold a captured tail the watchdog way (whitespace collapsed, 1500 chars total)
+ * — face-by-face (auto-repair-tail-window-1207 defect ②; authorized direction
+ * 「两面各取」): stdout and stderr each keep their OWN tail, so the
+ * heavy-io gate's stderr queue noise (`floor red … holding the queue`) can never
+ * push the build's real error out of the window — the old `stdout + '\n' +
+ * stderr` → last-1500 fold let that noise evict the error every time (12-05
+ * 14:24 evidence: tail was pure queue noise). A single-face run still gets the
+ * whole budget; the own-leg failout already takes `stdout-tail=`/`stderr-tail=`
+ * separately — this aligns the linked leg with that precedent. */
 function foldJournalTail(capture: CapturedRun): string {
-  return `${capture.stdout}\n${capture.stderr}`.replace(/\s+/g, ' ').trim().slice(-LINKED_JOURNAL_TAIL_CHARS)
+  const stdout = capture.stdout.replace(/\s+/g, ' ').trim()
+  const stderr = capture.stderr.replace(/\s+/g, ' ').trim()
+  if (stdout === '') return stderr.slice(-LINKED_JOURNAL_TAIL_CHARS)
+  if (stderr === '') return stdout.slice(-LINKED_JOURNAL_TAIL_CHARS)
+  const budget = Math.floor(LINKED_JOURNAL_TAIL_CHARS / 2)
+  return `stdout: ${stdout.slice(-budget)} | stderr: ${stderr.slice(-budget)}`
 }
 
 /** Alignment-gate HEAD reader (production default): one synchronous
@@ -739,10 +762,16 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
     // ② 收敛护栏: still stalled — already alarmed once, stay quiet.
     if (seat.stall !== undefined && seat.stall !== null) continue
     // ③ per-tree failure cooldown: 10min × 2^(failures−1) capped at 60min.
-    if (seat.outcome === 'failed' && typeof seat.lastAttemptAt === 'string') {
+    //    fire-preclaim-1207: the predicate covers `building` too — a killed
+    //    build leaves the in-flight pre-claim behind and must still land in
+    //    cooldown; `building` with failures=0 takes the base floor (same
+    //    linkedCooldownMs(1), zero new thresholds) or the extension would be
+    //    a no-op on a first-ever attempt.
+    if ((seat.outcome === 'failed' || seat.outcome === 'building') && typeof seat.lastAttemptAt === 'string') {
       const ageMs = isoAgeMs(seat.lastAttemptAt)
       const failures = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
-      if (ageMs !== undefined && ageMs < linkedCooldownMs(failures)) continue
+      const cooldownFailures = seat.outcome === 'building' ? Math.max(failures, 1) : failures
+      if (ageMs !== undefined && ageMs < linkedCooldownMs(cooldownFailures)) continue
     }
 
     // ④ alignment gate (linked-build-retry-align-1201): the dispatch condition
@@ -791,15 +820,18 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       }, repo)
     }
 
-    // ⑤ pre-claim BEFORE the run (build killed mid-flight still lands in cooldown),
-    //    then the dispatch line the linked lamp reads (`linkedEventOf`).
-    const failuresBefore = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
+    // ⑤ in-flight pre-claim BEFORE the run: books the INTERMEDIATE state
+    //    `building` (fire-preclaim-1207 根修 — the old pre-claim wrote `failed`
+    //    before the run, so the watchdog hook fired on start regardless of the
+    //    build outcome). A killed build still lands in cooldown: the account
+    //    keeps `building` behind and the cooldown predicate covers it.
+    //    `failures+1` and `failedAt` move to the TERMINAL failure write below.
     await mutateLinkedState(o.stampDirectory, (target) => {
       // Machine facts keep WALL time (the watchdog's _utc_stamp mirror) —
       // the injected clock only drives windows/heartbeats, never the account.
       target.lastAttemptAt = new Date().toISOString()
-      target.outcome = 'failed'
-      target.failures = failuresBefore + 1
+      target.outcome = 'building'
+      target.failedAt = null
       // The alignment anchor: this attempt is dispatched FOR this HEAD — a
       // later failure compares against it; success zeroing clears it.
       target.lastFailedHead = head
@@ -811,7 +843,15 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
 
     const result = await o.runCaptured(linkedCommandLine(o), { cwd: repo })
     if (result.code !== 0) {
+      // Terminal failure lands the journal line FIRST (the watchdog hook reads
+      // the account's `failed` and then classifies THIS line's tail — journal
+      // before account closes that race), then books the terminal state.
       o.journal(`linked-build-failed repo=${repo} exit=${String(result.code)} output-tail=${foldJournalTail(result)}`)
+      await mutateLinkedState(o.stampDirectory, (target) => {
+        target.outcome = 'failed'
+        target.failures = (typeof target.failures === 'number' && Number.isFinite(target.failures) ? target.failures : 0) + 1
+        target.failedAt = new Date().toISOString()
+      }, repo)
       exitCode = 1
       continue
     }
@@ -828,6 +868,7 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
         target.lastFailedHead = null
         target.align = null
         target.giveUp = false
+        target.failedAt = null
       }, repo)
       o.journal(`linked-build-stall repo=${repo} manifestTime=${manifestTime ?? 'unknown'} (manifest time did not move; stop dispatching this tree)`)
       continue
@@ -842,6 +883,7 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       target.lastFailedHead = null
       target.align = null
       target.giveUp = false
+      target.failedAt = null
     }, repo)
     o.journal(`linked-build-done repo=${repo} manifestTime=${timeAfter}`)
   }

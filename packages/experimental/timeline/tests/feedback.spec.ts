@@ -281,7 +281,7 @@ describe('user-owned Timeline feedback', () => {
   it('summarizes a P0 notice in the app language when following the chat', async () => {
     const f = await fixture({ language: 'chat' })
     try {
-      f.ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: 'ja' } }] } as never)
+      f.ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: 'zh' } }] } as never)
       f.start()
       await f.adapter.ready.promise
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -289,7 +289,7 @@ describe('user-owned Timeline feedback', () => {
       await vi.advanceTimersByTimeAsync(750)
       expect(
         f.agent.inbox.nextStep.find(message => message.source.kind === 'timeline-priority')?.source,
-      ).toMatchObject({ summary: languageText.ja.priority })
+      ).toMatchObject({ summary: languageText['zh-CN'].priority })
     } finally {
       vi.useRealTimers()
       await f.close()

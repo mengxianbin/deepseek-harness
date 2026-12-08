@@ -83,7 +83,12 @@ describe('WorkspaceBrowser.module.css list', () => {
     const expanded = declarations('.root:not(.rail)')
     expect(root?.get('position')).toBe('relative')
     expect(expanded?.get('flex')).toBe('none')
-    expect(expanded?.get('max-height')).toBe('100cqh')
+    // One shell viewport minus the shell's own spacer rows: the section then
+    // fills the scrollport exactly, so the wheel has no shell slack to move the
+    // toolbar or the list top with (sticky-list-anchored-1206). Outside the
+    // sidebar the vars are unset and the cap falls back to a bare 100cqh.
+    expect(expanded?.get('max-height'))
+      .toBe('calc(100cqh - var(--dsh-sidebar-scroll-gap-top, 0px) - var(--dsh-sidebar-scroll-gap-bottom, 0px))')
     expect(expanded?.get('height')).toBeUndefined()
     expect(declarations('.root:not(.rail):has(.searchExpanded)')?.get('height')).toBe('100cqh')
     expect(declarations('.sectionHeader')?.get('background')).toBeUndefined()
@@ -93,6 +98,21 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(declarations('.sectionHeader')?.get('margin-bottom')).toBe('var(--workspace-toolbar-gap)')
     expect(declarations('.searchExpanded')?.get('width')).toBe('100%')
     expect(declarations('.searchExpanded')?.get('margin-inline')).toBe('0')
+  })
+
+  it('keeps a keyboard-scrolled row clear of the workspace header pinned over it', () => {
+    // Home/End/arrows focus a row, and the focus scroll subtracts the target's
+    // scroll-margin — without it the first session landed behind the group's
+    // pinned header and only a manual wheel pulled it back out.
+    expect(rowDeclarations('.sessionRow')?.get('scroll-margin-top')).toBe('var(--dsh-workspace-header-clear, 0px)')
+    expect(declarations('.groupSection > .sessionOverflowButton')?.get('scroll-margin-top')).toBe('var(--dsh-workspace-header-clear, 0px)')
+    // The clearance is the header box plus the gap the rows keep under it, so
+    // both stay in step with the layout the group section actually paints.
+    expect(declarations('.groupSection')?.get('--dsh-workspace-header-clear')).toBe('calc(32px + 2px)')
+    expect(rowDeclarations('.projectRow')?.get('height')).toBe('32px')
+    // Only a grouped body publishes the var: flat and search rows keep a zero
+    // margin and still scroll flush to the seat top.
+    expect(rowDeclarations('.flatList .sessionRow')).toBeUndefined()
   })
 
   it('keeps 2px between rows and 4px between workspace groups', () => {

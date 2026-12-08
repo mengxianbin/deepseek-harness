@@ -29,6 +29,14 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 const sid = (id: string): SessionId => brandString<SessionId>(id)
 const wid = (id: string): WorkspaceId => id as WorkspaceId
 
+/**
+ * create-origin-instr-1204 (Q3 ruling): the loud refusal a startup selection
+ * that cannot open as-is now settles empty with, instead of minting a Host
+ * Session it has no send intent behind.
+ */
+const REFUSED_TO_MINT =
+  'ui-workspace: startup selection restored no Session; refusing to mint one, settling empty'
+
 const contexts: Context[] = []
 
 afterEach(async () => {
@@ -420,25 +428,34 @@ describe('UiWorkspaceService', () => {
     expect(b.notify).not.toHaveBeenCalled()
   })
 
-  it.each([false, true])('reports Session failure without a directory error and retains the Workspace (superseded: %s)', async (superseded) => {
+  it.each([false, true])('reports no Session failure without a directory error and retains the Workspace (superseded: %s)', async (superseded) => {
+    // create-origin-instr-1204 (Q3 ruling): a stale selection no longer falls
+    // through to a mint, so there is no Session failure left to report — the
+    // bootstrap still prepares the directory, and the startup settles empty
+    // (or stays silent when a later navigation supersedes it mid-bootstrap).
     persistSelection({ sessionId: sid('gone') })
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const created = Promise.withResolvers<SessionId>()
+    const prepared = Promise.withResolvers<WorkspaceView>()
     const b = bench({ workspaces: workspaceState(), sessions: sessionState(), configureWorkspaces: (workspaces) => {
       workspaces.initializeDefault.mockImplementationOnce(async () => {
         const item = workspace('default')
         workspaces.list.set(workspaceState([item]))
-        return item
+        return prepared.promise
       })
-    }, configureSessions: (sessions) => { sessions.create.mockReturnValueOnce(created.promise) } })
-    await vi.waitFor(() => { expect(b.sessions.create).toHaveBeenCalledOnce() })
+    } })
+    await vi.waitFor(() => { expect(b.workspaces.initializeDefault).toHaveBeenCalledOnce() })
     if (superseded) b.layout.selectPanel('other-panel' as MainPanelId)
-    const failure = new Error('session failed')
-    created.reject(failure)
-    await vi.waitFor(() => {
-      expect(warning).toHaveBeenCalledExactlyOnceWith('initial Session restoration failed:', failure)
-    })
+    prepared.resolve(workspace('default'))
+    await setImmediate()
+    if (superseded) {
+      expect(warning).not.toHaveBeenCalled()
+      expect(b.selectPanel).not.toHaveBeenCalledWith(null)
+    } else {
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('gone'), blank: undefined })
+      expect(b.selectPanel).toHaveBeenCalledWith(null)
+    }
     expect(b.workspaces.list.getSnapshot().items).toEqual([workspace('default')])
+    expect(b.sessions.create).not.toHaveBeenCalled()
     expect(b.notify).not.toHaveBeenCalled()
     expect(b.sessions.retain).not.toHaveBeenCalled()
   })
@@ -694,23 +711,31 @@ describe('UiWorkspaceService', () => {
     expect(b.notify).not.toHaveBeenCalled()
   })
 
-  it('ignores a rejected startup blank restoration and stale catalog callbacks after disposal', async () => {
-    const created = Promise.withResolvers<SessionId>()
+  it('settles a saved blank into the empty state and ignores stale catalog callbacks after disposal', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the saved blank is no longer
+    // reclaimed, so there is no in-flight restoration left to reject — the
+    // startup settles empty on its own, and a stale catalog callback after
+    // disposal stays silent on top of that refusal.
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     persistSelection({ sessionId: sid('blank'), blank: true })
     const b = bench({
       workspaces: workspaceState([workspace('a', [sid('blank')])], [], 'ready'),
       sessions: sessionState([summary('blank', { blank: true, cwd: '/w/a' })], 'ready'),
-      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
-    await vi.waitFor(() => { expect(b.sessions.create).toHaveBeenCalledOnce() })
+    await vi.waitFor(() => {
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('blank'), blank: true })
+    })
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
     const staleReconcile = b.sessions.list.listenersSnapshot()[0]!
+    warning.mockClear()
     await b.ctx.fiber.dispose()
     staleReconcile()
-    created.reject(new Error('late failure'))
     await Promise.resolve()
 
     expect(warning).not.toHaveBeenCalled()
+    expect(b.sessions.create).not.toHaveBeenCalled()
   })
 
   it('does not run startup selection after a main Session was chosen while catalogs loaded', () => {
@@ -1243,15 +1268,21 @@ describe('UiWorkspaceService', () => {
     { archived: true, cwd: '/w/a' },
     { archived: false, cwd: '/other' },
   ])('does not reclaim an ineligible saved blank: %j', async ({ archived, cwd }) => {
+    // create-origin-instr-1204 (Q3 ruling): an ineligible saved blank no longer
+    // falls through to a fresh mint either — nothing is created or opened, and
+    // the startup settles empty.
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     persistSelection({ sessionId: sid('saved') })
     const b = bench({
       sessions: sessionState([summary('saved', { blank: true, cwd })]),
       workspaces: workspaceState([workspace('a', [sid('saved')])], archived ? [sid('saved')] : []),
     })
     await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('created-a'), { source: 'mainView', facets: { conversation: true } })
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
     })
-    expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a') })
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
   })
 
   it('restores a saved ungrouped blank directly', () => {
@@ -1292,19 +1323,27 @@ describe('UiWorkspaceService', () => {
       )
     })
 
-    it('keeps a persisted blank on the catalog path until its row lands', async () => {
+    it('settles a persisted blank empty once its row lands, without reclaiming it', async () => {
+      // create-origin-instr-1204 (Q3 ruling): the catalog row landing used to
+      // trigger the reclaim (createNamed carrying the saved id); it now only
+      // lets the startup settle empty — the row itself stays untouched.
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
       persistSelection({ sessionId: sid('saved'), blank: true })
       const b = bench({
         workspaces: workspaceState([workspace('a', [sid('saved')])]),
         sessions: sessionState([], 'pending'),
       })
       expect(b.sessions.retain).not.toHaveBeenCalled()
+      expect(b.sessions.create).not.toHaveBeenCalled()
 
       b.sessions.list.set(sessionState([summary('saved', { blank: true, cwd: '/w/a' })]))
       await vi.waitFor(() => {
-        expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('saved') })
+        expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
       })
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('saved'), { source: 'mainView', facets: { conversation: true } })
+      expect(b.sessions.create).not.toHaveBeenCalled()
+      expect(b.sessions.retain).not.toHaveBeenCalled()
+      expect(b.sessions.list.getSnapshot().byId[sid('saved')]).toBeDefined()
+      expect(b.selectPanel).toHaveBeenCalledWith(null)
     })
 
     it('keeps a selection persisted before blank knowledge on the catalog path', async () => {
@@ -1347,29 +1386,31 @@ describe('UiWorkspaceService', () => {
     })
   })
 
-  it('reclaims the saved blank before opening history, even when another blank is listed first', async () => {
+  it('leaves the saved blank in the list instead of reclaiming it before opening history', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the reclaim that used to win the
+    // race against the other listed blank is gone — neither blank is created
+    // or opened, both stay listed as they were, and the startup settles empty.
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     persistSelection({ sessionId: sid('saved') })
-    const acquired = Promise.withResolvers<SessionId>()
     const b = bench({
       sessions: sessionState([
         summary('other', { blank: true, cwd: '/w/a' }),
         summary('saved', { blank: true, cwd: '/w/a' }),
       ]),
       workspaces: workspaceState([workspace('a', [sid('other'), sid('saved')])]),
-      configureSessions: (sessions) => { sessions.create.mockReturnValue(acquired.promise) },
     })
     await vi.waitFor(() => {
-      expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('saved') })
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
     })
+    expect(b.sessions.create).not.toHaveBeenCalled()
     expect(b.sessions.retain).not.toHaveBeenCalled()
-    acquired.resolve(sid('saved'))
-    await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('saved'), { source: 'mainView', facets: { conversation: true } })
-    })
+    expect(b.sessions.list.getSnapshot().ids).toEqual([sid('other'), sid('saved')])
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
   })
 
-  it.each(['saved', 'workspace'])('opens the Session the Host returns for the selected %s blank', async (source) => {
+  it.each(['saved', 'workspace'])('creates for the selected %s blank only through an explicit connect', async (source) => {
     if (source === 'saved') persistSelection({ sessionId: sid('held') })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const b = bench({
       sessions: sessionState([
         summary('held', { blank: true, cwd: '/w/a' }),
@@ -1379,13 +1420,18 @@ describe('UiWorkspaceService', () => {
       configureSessions: (sessions) => { sessions.create.mockResolvedValueOnce(sid('created-a')) },
     })
     if (source === 'saved') {
+      // create-origin-instr-1204 (Q3 ruling): the persisted blank is no longer
+      // reclaimed at startup — nothing is created, and the startup settles empty.
       await vi.waitFor(() => {
-        expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('created-a'), { source: 'mainView', facets: { conversation: true } })
+        expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('held'), blank: true })
       })
+      expect(b.sessions.create).not.toHaveBeenCalled()
+      expect(b.sessions.retain).not.toHaveBeenCalled()
+      expect(b.selectPanel).toHaveBeenCalledWith(null)
     } else {
       await expect(b.uiWorkspace.connectWorkspace(wid('a'))).resolves.toBe(sid('created-a'))
+      expect(b.sessions.create.mock.calls).toEqual([[{ workspaceId: wid('a'), sessionId: sid('held') }]])
     }
-    expect(b.sessions.create.mock.calls).toEqual([[{ workspaceId: wid('a'), sessionId: sid('held') }]])
   })
 
   it('reloads the projections of a blank the Host declined so a stale blank row is corrected', async () => {
@@ -1430,19 +1476,31 @@ describe('UiWorkspaceService', () => {
     })
   })
 
-  it('restores a saved blank under the preset it recorded', async () => {
+  it('leaves a saved blank under the preset it recorded untouched at startup', async () => {
+    // create-origin-instr-1204 (Q3 ruling): restoreBlank's recorded-preset
+    // reclamation is gone — the listed blank keeps its recorded preset value,
+    // nothing is created or reloaded, and the startup settles empty.
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     persistSelection({ sessionId: sid('saved') })
     const b = bench({
       sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a', projectionValues: { agentPreset: 'ptc' } })]),
       workspaces: workspaceState([workspace('a', [sid('saved')])]),
     })
     await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('saved'), { source: 'mainView', facets: { conversation: true } })
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
     })
-    expect(b.sessions.create.mock.calls).toEqual([[{ workspaceId: wid('a'), sessionId: sid('saved'), agentPreset: 'ptc' }]])
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.refreshProjections).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.sessions.list.getSnapshot().byId[sid('saved')]!.projectionValues).toEqual({ agentPreset: 'ptc' })
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
   })
 
-  it('restores a saved blank under the preset its log recorded when the listed value lags', async () => {
+  it('leaves a lagging listed preset untouched at startup instead of re-reading the log', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the projection reload that fed
+    // restoreBlank's recorded-preset reclaim never runs — the listed hint
+    // keeps its value, no create happens, and the startup settles empty.
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     persistSelection({ sessionId: sid('saved') })
     const b = bench({
       sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a', projectionValues: { agentPreset: 'standard' } })]),
@@ -1457,15 +1515,22 @@ describe('UiWorkspaceService', () => {
       },
     })
     await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('saved'), { source: 'mainView', facets: { conversation: true } })
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
     })
-    expect(b.sessions.refreshProjections).toHaveBeenCalledExactlyOnceWith(sid('saved'))
-    expect(b.sessions.create.mock.calls).toEqual([[{ workspaceId: wid('a'), sessionId: sid('saved'), agentPreset: 'ptc' }]])
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.refreshProjections).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.sessions.list.getSnapshot().byId[sid('saved')]!.projectionValues).toEqual({ agentPreset: 'standard' })
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
   })
 
   it.each(['agent-preset/not-found', 'agent-preset/invalid'] as const)(
-    'restores a saved blank under the default when its recorded preset fails with %s',
+    'does not claim a saved blank whose recorded preset fails with %s',
     async (code) => {
+      // create-origin-instr-1204 (Q3 ruling): the recorded-preset claim (and
+      // its default-fallback retry) never starts — the queued refusal below is
+      // never spent, no notice is raised, and the startup settles empty.
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
       persistSelection({ sessionId: sid('saved') })
       const b = bench({
         sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a', projectionValues: { agentPreset: 'liangshen' } })]),
@@ -1478,17 +1543,19 @@ describe('UiWorkspaceService', () => {
         },
       })
       await vi.waitFor(() => {
-        expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('saved'), { source: 'mainView', facets: { conversation: true } })
+        expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
       })
-      expect(b.sessions.create.mock.calls).toEqual([
-        [{ workspaceId: wid('a'), sessionId: sid('saved'), agentPreset: 'liangshen' }],
-        [{ workspaceId: wid('a'), sessionId: sid('saved') }],
-      ])
+      expect(b.sessions.create).not.toHaveBeenCalled()
+      expect(b.sessions.retain).not.toHaveBeenCalled()
       expect(b.notify).not.toHaveBeenCalled()
+      expect(b.selectPanel).toHaveBeenCalledWith(null)
     },
   )
 
-  it('does not retry a saved blank restoration refused for another reason', async () => {
+  it('does not attempt the saved blank restoration that used to be refused for another reason', async () => {
+    // create-origin-instr-1204 (Q3 ruling): with no attempt there is no
+    // refusal left to report or retry — the queued gateway refusal is never
+    // spent, and the startup settles empty instead.
     persistSelection({ sessionId: sid('saved') })
     const refused = new SessionCreateError(new RemoteError('gateway/internal', 'read failed', {}), sid('saved'))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1497,9 +1564,12 @@ describe('UiWorkspaceService', () => {
       workspaces: workspaceState([workspace('a', [sid('saved')])]),
       configureSessions: (sessions) => { sessions.create.mockRejectedValueOnce(refused) },
     })
-    await vi.waitFor(() => { expect(warn).toHaveBeenCalledWith('initial Session restoration failed:', refused) })
-    expect(b.sessions.create).toHaveBeenCalledOnce()
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
+    })
+    expect(b.sessions.create).not.toHaveBeenCalled()
     expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
   })
 
   it('requests the New Session preset from the Host with the reusable blank', async () => {
@@ -1551,27 +1621,33 @@ describe('UiWorkspaceService', () => {
     await expect(Promise.all([plain, creator, latest])).resolves.toEqual([sid('blank'), sid('blank'), sid('blank')])
   })
 
-  it.each(['workspace', 'panel'])('does not let saved blank restoration replace a later %s navigation', async (target) => {
+  it.each(['workspace', 'panel'])('does not let a saved blank startup replace a later %s navigation', async (target) => {
+    // create-origin-instr-1204 (Q3 ruling): there is no startup acquisition
+    // left to supersede — the startup settles empty first, and the later
+    // navigation owns the main panel on its own.
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     persistSelection({ sessionId: sid('saved') })
-    const acquired = Promise.withResolvers<SessionId>()
     const created = Promise.withResolvers<SessionId>()
-    const acquisitionDone = vi.fn()
     const b = bench({
       sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a' })]),
       workspaces: workspaceState([workspace('a', [sid('saved')]), workspace('b')]),
-      configureSessions: (sessions) => {
-        sessions.create.mockImplementation(options => options?.sessionId === sid('saved')
-          ? acquired.promise.then((id) => { acquisitionDone(); return id }) : created.promise)
-      },
+      configureSessions: (sessions) => { sessions.create.mockImplementation(() => created.promise) },
     })
+    await vi.waitFor(() => {
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('saved'), blank: true })
+    })
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
     const opening = target === 'workspace' ? b.uiWorkspace.openWorkspace(wid('b')) : undefined
     if (target === 'panel') b.layout.selectPanel('other-panel' as MainPanelId)
-    acquired.resolve(sid('saved'))
-    await vi.waitFor(() => { expect(acquisitionDone).toHaveBeenCalledOnce() })
-    expect(b.sessions.retain).not.toHaveBeenCalled()
     created.resolve(sid('created-b'))
     await opening
     expect(b.sessions.retain.mock.calls.map(([id]) => id)).toEqual(target === 'workspace' ? [sid('created-b')] : [])
+    if (target === 'workspace') {
+      expect(b.sessions.create.mock.calls).toEqual([[{ workspaceId: wid('b') }]])
+    } else {
+      expect(b.sessions.create).not.toHaveBeenCalled()
+    }
   })
 
   it('coalesces overlapping blank acquisitions before starting history', async () => {
@@ -1603,7 +1679,11 @@ describe('UiWorkspaceService', () => {
     expect(b.sessions.retain).not.toHaveBeenCalled()
   })
 
-  it('waits for a new catalog before retrying failed startup blank acquisition', async () => {
+  it('does not acquire a startup blank, and a later catalog does not restart the attempt', async () => {
+    // create-origin-instr-1204 (Q3 ruling): the startup never acquires the
+    // saved blank, so the queued rejection is never spent and there is no
+    // failed attempt to retry — a later catalog update leaves the settled
+    // empty state alone.
     persistSelection({ sessionId: sid('blank') })
     const failure = new Error('read failed')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -1613,23 +1693,25 @@ describe('UiWorkspaceService', () => {
       configureSessions: (sessions) => { sessions.create.mockRejectedValueOnce(failure) },
     })
     await vi.waitFor(() => {
-      expect(warning).toHaveBeenCalledWith('initial Session restoration failed:', failure)
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('blank'), blank: true })
     })
+    expect(b.sessions.create).not.toHaveBeenCalled()
     expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(b.selectPanel).toHaveBeenCalledWith(null)
     b.sessions.list.set(b.sessions.list.getSnapshot())
-    await vi.waitFor(() => {
-      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('blank'), { source: 'mainView', facets: { conversation: true } })
-    })
+    await setImmediate()
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
   })
 
-  it('keeps an explicit creation failure visible after a failed startup and a catalog update', async () => {
-    // FORK dsh-local (blank-restore-lazy-a-1026, 0.2.2-alpha.2): a selectionless
-    // startup now settles into the empty state and never pre-creates a blank, so
-    // it cannot fail-and-warn on its own. The "failed startup" premise is driven
-    // via a saved blank instead — the explicit-creation-failure visibility this
-    // test guards is unchanged.
+  it('keeps an explicit creation failure visible after a refused startup and a catalog update', async () => {
+    // create-origin-instr-1204 (Q3 ruling): startup no longer fails — it
+    // refuses to mint and settles empty — so the "startup" leg of this test is
+    // now that refusal warning, spent with zero create calls. The
+    // explicit-creation-failure visibility this test guards is unchanged: a
+    // later New Session still fails through the Workspace notice while the
+    // refusal stays a console diagnostic.
     persistSelection({ sessionId: sid('blank') })
-    const startupFailure = new Error('startup failed')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const creating = Promise.withResolvers<undefined>()
     const created = Promise.withResolvers<SessionId>()
@@ -1637,15 +1719,16 @@ describe('UiWorkspaceService', () => {
       sessions: sessionState([summary('blank', { blank: true, cwd: '/w/a' })]),
       workspaces: workspaceState([workspace('a', [sid('blank')])]),
       configureSessions: (sessions) => {
-        sessions.create.mockRejectedValueOnce(startupFailure).mockImplementationOnce(() => {
+        sessions.create.mockImplementationOnce(() => {
           creating.resolve(undefined)
           return created.promise
         })
       },
     })
     await vi.waitFor(() => {
-      expect(warning).toHaveBeenCalledExactlyOnceWith('initial Session restoration failed:', startupFailure)
+      expect(warning).toHaveBeenCalledExactlyOnceWith(REFUSED_TO_MINT, { sessionId: sid('blank'), blank: true })
     })
+    expect(b.sessions.create).not.toHaveBeenCalled()
 
     b.uiWorkspace.startSession(wid('a'))
     await creating.promise
@@ -1655,10 +1738,10 @@ describe('UiWorkspaceService', () => {
     await vi.waitFor(() => {
       expect(b.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'createFailed', message: 'creation refused' })
     })
-    expect(b.sessions.create).toHaveBeenCalledTimes(2)
+    expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('blank') })
     expect(b.sessions.retain).not.toHaveBeenCalled()
     expect(warning.mock.calls).toEqual([
-      ['initial Session restoration failed:', startupFailure],
+      [REFUSED_TO_MINT, { sessionId: sid('blank'), blank: true }],
       ['new session failed:', expect.any(Error)],
     ])
   })

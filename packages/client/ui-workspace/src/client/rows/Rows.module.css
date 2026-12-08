@@ -160,6 +160,14 @@
 .sessionRow {
   height: 32px;
   gap: 0;
+  /* Keyboard focus (Home / End / the arrow walk) scrolls the row into view
+     flush with the seat top, which the group's pinned header already covers —
+     Home therefore landed the first session behind the workspace row and a
+     manual wheel was needed to pull it back out (sticky-list-anchored-1206).
+     The group section publishes its header's 32px + 2px clearance; only rows
+     inside a group inherit it, so the flat and search bodies scroll to the top
+     edge as before. */
+  scroll-margin-top: var(--dsh-workspace-header-clear, 0px);
 }
 
 .sessionRow .title {

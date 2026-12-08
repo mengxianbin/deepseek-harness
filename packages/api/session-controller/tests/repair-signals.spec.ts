@@ -89,12 +89,16 @@ describe('foldRepairSignals (facts in, three counters + oldest age out)', () => 
           alarm: 'linked-drift repo=dsh-web',
           sessionId: 'session-abc',
           lastSeen: NOW,
+          // 新信号判据随 wire 同行 (inbox-shield-split-1206): the envelope
+          // compares this against the human's read time to auto-复亮.
+          firstSeen: NOW - 60 * 60_000,
         },
         {
           source: 'watchdog:kick-failed',
           state: 'queued',
           alarm: 'kick-failed error=...',
           lastSeen: NOW - 5 * 60_000,
+          firstSeen: NOW - 5 * 60_000,
         },
       ],
     })
@@ -161,12 +165,16 @@ describe('readRepairSignals (presence/parse — read-time demotion, no mtime)', 
           alarm: 'linked-drift repo=dsh-web',
           sessionId: 'session-abc',
           lastSeen: NOW,
+          // 新信号判据随 wire 同行 (inbox-shield-split-1206): the envelope
+          // compares this against the human's read time to auto-复亮.
+          firstSeen: NOW - 60 * 60_000,
         },
         {
           source: 'watchdog:kick-failed',
           state: 'queued',
           alarm: 'kick-failed error=...',
           lastSeen: NOW - 5 * 60_000,
+          firstSeen: NOW - 5 * 60_000,
         },
       ],
     })
@@ -228,6 +236,9 @@ describe('盾逐行三要素 (期3): 触发 / 携带 / 出清', () => {
       alarm: 'env is not recognized',
       sessionId: 'session-repair-1',
       lastSeen: NOW - 60_000,
+      // 新信号判据随 wire 同行 (inbox-shield-split-1206): the envelope compares
+      // this against the human's read time to auto-复亮 (persistence never does).
+      firstSeen: NOW - 4 * 60_000,
     })
   })
 
@@ -250,6 +261,7 @@ describe('盾逐行三要素 (期3): 触发 / 携带 / 出清', () => {
       state: 'unmanaged',
       alarm: 'error ts 2304',
       lastSeen: NOW - 30 * 60_000,
+      firstSeen: NOW - 45 * 60_000,
     }])
   })
 
