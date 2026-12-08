@@ -2,9 +2,12 @@
  * The alert-inbox write side (设计档 `session-revival-v2-alert-inbox-1116.md`
  * §七, alert-inbox-signal-face-1116): the fold clusters state-export flips
  * into event families ONCE (机检2: 168 attempts → 1 entry), folds the pull-型
- * restart/death source (改判 D), retires the auto channels (改判 C: no entry
- * ever flips on its own), and keeps the published counts
- * equal to the file's `unread && !archived` predicate (机检1 对账基准 — the
+ * restart/death source (改判 D), retires the AGE auto channels (改判 C: no
+ * entry ever flips on its own for mere age) while new events auto-复亮
+ * (inbox-shield-split-1206: revive attempt / source-fact occurrence / repair
+ * signal landing after the read re-arm the entry; persistence alone never
+ * does), and keeps the published counts equal to the file's
+ * `unread && !archived` predicate (机检1 对账基准 — the
  * badge and duty read the same document). The action-face writers prove归档
  * ≠ 物理删 (机检3) and the `resolution` read/write loop (机检4).
  *
@@ -384,7 +387,7 @@ describe('信源接入 (改判 D, restart-alert-source) + 人工两动作 (改�
     expect(entry?.lastAt).toBe(at)
   })
 
-  it('再犯刷新 lastAt 与计数（浮顶），但**不翻 unread**——已读后保持已读、待人工恢复', () => {
+  it('新发生自动复亮: 已读之后 fact 再现（lastAt > endedAt）→ unread 翻回（inbox-shield-split-1206）', () => {
     home = mkdtempSync(join(tmpdir(), 'alert-inbox-src-'))
     vi.stubEnv('DSH_HOME', home)
     const at = 1_700_000_000_000
@@ -396,16 +399,38 @@ describe('信源接入 (改判 D, restart-alert-source) + 人工两动作 (改�
     doc = JSON.parse(readFileSync(inboxPathOf(), 'utf8')) as AlertInboxDocument
     expect(doc.entries[0]?.unread).toBe(false)
 
-    // 再犯：lastAt/计数刷新，已读位不被信源自动翻回（红归人手）.
+    // 新发生：lastAt 落在已读时刻（at+1）之后 → 自动复亮，浮顶与计数照常刷新.
     const later = at + 60 * 60 * 1000
     doc = foldAlertInbox(undefined, doc, later, fact(later, { rle24: 7 }))?.doc
     expect(doc?.entries).toHaveLength(1)
     expect(doc?.entries[0]?.lastAt).toBe(later)
     expect(doc?.entries[0]?.attempts).toBe(7)
-    expect(doc?.entries[0]?.unread).toBe(false)
+    expect(doc?.entries[0]?.unread).toBe(true)
+    expect(doc?.entries[0]?.archived).toBe(false)
+    expect(doc?.entries[0]?.endedAt).toBeNull()
+    expect(doc?.entries[0]?.heal).toBeNull()
+  })
 
-    // 恢复 = 第二个人工动作：翻回未读、退出归档位、条目体（含结论）原样.
-    expect(restoreAlert(id, inboxPathOf(), later + 1)).toBe(true)
+  it('同一发生持续不骚扰: fact 的 lastAt ≤ 已读时刻 → 保持已读，人工恢复仍可用', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-src-'))
+    vi.stubEnv('DSH_HOME', home)
+    const at = 1_700_000_000_000
+    let doc = foldAlertInbox(undefined, undefined, at, fact(at))?.doc
+    writeFileSync(inboxPathOf(), `${JSON.stringify(doc)}
+`, 'utf8')
+    const id = doc?.entries[0]?.id as string
+    // 人读后同一发生仍在（lastAt=at ≤ 已读时刻）：只刷 body，红不回翻.
+    const readAt = at + 60 * 60 * 1000
+    expect(acknowledgeAlert(id, inboxPathOf(), readAt)).toBe(true)
+    doc = JSON.parse(readFileSync(inboxPathOf(), 'utf8')) as AlertInboxDocument
+    doc = foldAlertInbox(undefined, doc, readAt + 60_000, fact(at, { rle24: 7 }))?.doc
+    expect(doc?.entries).toHaveLength(1)
+    expect(doc?.entries[0]?.unread).toBe(false)
+    expect(doc?.entries[0]?.archived).toBe(true)
+    expect(doc?.entries[0]?.attempts).toBe(7) // body 照刷（计数 = 本窗读数）
+
+    // 恢复 = 人工通道：翻回未读、退出归档位、条目体（含结论）原样.
+    expect(restoreAlert(id, inboxPathOf(), readAt + 120_000)).toBe(true)
     const restored = JSON.parse(readFileSync(inboxPathOf(), 'utf8')) as AlertInboxDocument
     expect(restored.entries[0]).toMatchObject({ id, unread: true, archived: false, endedAt: null })
   })
@@ -547,7 +572,7 @@ describe('修复工单信封 (期3): ledger-backed entries + 客观恢复自动�
     expect(entry?.resolution).toBeNull()
   })
 
-  it('人工已读不复活: a human-filed entry (heal=manual) stays filed even while the signal lives (改判 D)', () => {
+  it('同一信号持续不骚扰: heal=manual 条目在 firstSeen ≤ 已读时刻时保持已读（改判 D 例外·反例面）', () => {
     const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
     expect(open).toBeDefined()
     // The exact shape acknowledgeAlert leaves behind (human read → filed manual).
@@ -562,14 +587,41 @@ describe('修复工单信封 (期3): ledger-backed entries + 客观恢复自动�
         heal: 'manual',
       })),
     }
+    // 同一信号：firstSeen（NOW-60_000）在已读时刻（NOW+1_000）之前 → 只刷 body.
     const withSignal = foldAlertInbox(undefined, read, NOW + 60_000, undefined, repairReport([
-      { ...repairingRow, lastSeen: NOW },
+      { ...repairingRow, firstSeen: NOW - 60_000, lastSeen: NOW },
     ]))
     const entry = withSignal?.doc.entries[0]
     expect(entry?.archived).toBe(true)
     expect(entry?.unread).toBe(false)
-    expect(entry?.heal).toBe('manual') // re-occurrence never flips a human's read
+    expect(entry?.heal).toBe('manual') // 持续不复亮——骚扰面反例
     expect(entry?.attempts).toBe(1) // …but the body still refreshes
+  })
+
+  it('新信号自动复亮: firstSeen > 已读时刻 → heal=manual 条目翻回未读（inbox-shield-split-1206）', () => {
+    const open = foldAlertInbox(undefined, undefined, NOW, undefined, repairReport([repairingRow]))?.doc
+    const read: AlertInboxDocument = {
+      at: open?.at ?? 0,
+      seen: open?.seen ?? {},
+      entries: (open?.entries ?? []).map(entry => ({
+        ...entry,
+        unread: false,
+        archived: true,
+        endedAt: NOW + 1_000,
+        heal: 'manual',
+      })),
+    }
+    // 新信号：firstSeen（NOW+30_000）晚于已读时刻（NOW+1_000）→ 自动复亮.
+    const withNew = foldAlertInbox(undefined, read, NOW + 60_000, undefined, repairReport([
+      { ...repairingRow, firstSeen: NOW + 30_000, lastSeen: NOW + 30_000 },
+    ]))
+    const entry = withNew?.doc.entries[0]
+    expect(withNew?.changed).toBe(true)
+    expect(entry?.unread).toBe(true)
+    expect(entry?.archived).toBe(false)
+    expect(entry?.endedAt).toBeNull()
+    expect(entry?.heal).toBeNull()
+    expect(entry?.lastAt).toBe(NOW + 30_000)
   })
 
   it('态随账走: the cause follows the READ-time state — a demoted row files under unmanaged', () => {
