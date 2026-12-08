@@ -42,18 +42,15 @@
  * Detail + failure semantics = `scripts/heavy-io-freeze.ts` (state read error
  * = frozen, fail-safe, loud `freeze-state-error` line).
  *
- * Queue release additionally requires a green memory floor
- * (heavy-admit-floor-1124 · 口子②): a waiter polls `os.freemem()` against the
- * floor — 10% of physical total, the same line as the dispatch pre-read
- * (16108MB → 1611MB here; `DSH_HEAVY_IO_FLOOR_MB` overrides it in MB so
- * fixtures can pin red/green) — and while the floor is red it stays queued
- * (`floor-red` history lines, own 60s rate limit): 处置 A = 留队等待至绿, never a
- * mid-queue refusal, so a floor-red wait can never pollute a caller's failure
- * accounting. Cheap in-process read only — ⛔ never a spawned subprocess.
- * The check sits inside the queue path only: CI/off/held passthroughs (the
- * audited 抢修口, pagein-storm-rootcause-1124 ruling ④) and the full-cold
- * refusal order are untouched, and a live holder still keeps the queue waiting
- * exactly as before (地板红管「不起新活」，不管已在跑的).
+ * Queue release no longer consults a memory reading: the admission check that
+ * heavy-admit-floor-1124 · 口子② once added (poll `os.freemem()` against 10%
+ * of physical total, 处置 A = 留队等待至绿) was retired by
+ * heavyio-floor-retire-1207 — memory management belongs to the freeze system
+ * now (档1 黄 段边界协作停 / 档2 杀 / E7·E4 冻醒), so the gate is back to the
+ * 2026-11-12 pure-queue semantics: it watches the lock only, never the RAM.
+ * CI/off/held passthroughs (the audited 抢修口, pagein-storm-rootcause-1124
+ * ruling ④) and the full-cold refusal order are untouched, and a live holder
+ * still keeps the queue waiting exactly as before.
  *
  * A job may declare an ordered stage list (heavy-io-stage-split-1129): the gate
  * then runs one stage — or one atomic group of stages — per lock hold and
@@ -64,10 +61,10 @@
  * through a fair queue (`./heavy-io-queue.ts`: round-robin across task streams
  * + FIFO inside a stream), and a broad command that was never declared gets a
  * one-shot `nudge` on the holder's own stderr — advice only: never a refusal,
- * never a kill, never a bypass of the floor / full-cold / passthrough order.
+ * never a kill, never a bypass of the full-cold / passthrough order.
  *
  * Every transition also appends one observation line to a history.log kept
- * outside the lock directory (acquire / waiting / floor-red / stale-break /
+ * outside the lock directory (acquire / waiting / tier1-hold / stale-break /
  * release / passthrough / refused / stage / nudge, each with ISO time, pid and
  * command). Pure observation:
  * no gate decision reads it and every write failure is swallowed, so a full disk
@@ -83,7 +80,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { freemem, homedir, totalmem, tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { killAuditRef, memorySnapshot, recordDie } from './die-log.ts'
@@ -192,7 +189,7 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * Every failure path (full disk, missing permission, bad override path) is
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
- * @param event - Event name (acquire / waiting / floor-red / tier1-hold / stale-break / release / passthrough /
+ * @param event - Event name (acquire / waiting / tier1-hold / stale-break / release / passthrough /
  *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
@@ -553,32 +550,6 @@ export async function fullcheckTicketStatus(
   return { ok: true, detail: `valid (${Math.round(ttlSec - age)}s left)` }
 }
 
-/** Memory floor as a share of physical total — the dispatch pre-read line (FreeMB ≥10%). */
-const DEFAULT_FLOOR_RATIO = 0.10
-
-/**
- * Memory floor state at the moment a queued waiter would be released
- * (heavy-admit-floor-1124 · 口子② 放行前内存复核).
- * Floor = 10% of `os.totalmem()` (16108MB → 1611MB on this machine, matching
- * the board reading), overridable in MB via `DSH_HEAVY_IO_FLOOR_MB` so red/green
- * fixtures pin deterministically (huge value = always red, `0` = always green).
- * Cheap in-process reads only (`os.freemem()` / `os.totalmem()`) — ⛔ never a
- * spawned subprocess (spawn-to-read-memory is the availability-gate anti-pattern).
- * @param env - Environment supplying the floor override.
- * @returns whether the floor is green plus the readings behind the verdict.
- */
-export function memoryFloorState(env: NodeJS.ProcessEnv): { green: boolean; freeMb: number; floorMb: number } {
-  const totalMb = Math.round(totalmem() / (1024 * 1024))
-  // Empty string must NOT read as 0 (Number('') === 0 would silently pin green).
-  const raw = env.DSH_HEAVY_IO_FLOOR_MB
-  const override = raw !== undefined && raw.trim() !== '' ? Number(raw) : Number.NaN
-  const floorMb = Number.isFinite(override) && override >= 0
-    ? Math.round(override)
-    : Math.round(totalMb * DEFAULT_FLOOR_RATIO)
-  const freeMb = Math.round(freemem() / (1024 * 1024))
-  return { green: freeMb >= floorMb, freeMb, floorMb }
-}
-
 /**
  * Observation-only snapshot of the lock holder a passthrough jumps past.
  * This is a logging input, not a gate decision: it never influences whether the
@@ -752,8 +723,7 @@ export interface HeavyIoGateOptions extends HeavyIoAcquireOptions {
 /**
  * Queue for the machine-wide heavy lock and hold it until the lease is released.
  * Pure queue (2026-11-12 定稿): no wait bound, no fail-open — a waiter polls
- * until every live holder has released *and* the memory floor reads green
- * (heavy-admit-floor-1124 · 口子②, 处置 A 留队至绿); only a dead owner breaks early.
+ * until every live holder has released; only a dead owner breaks early.
  * Between the two, the fair queue (`heavy-io-queue.ts`) elects who may try the
  * lock: round-robin across task streams, FIFO inside one.
  * When the lease is taken on `process.env` (the in-process sink default), the
@@ -858,15 +828,15 @@ export async function enterHeavyIoGate(
 }
 
 /**
- * Wait until the lock directory is free (or its owner is dead), the memory
- * floor is green, then take it — via the fair queue: register one entry, and
- * only when elected head attempt the `mkdir` (heavy-io-stage-split-1129).
+ * Wait until the lock directory is free (or its owner is dead), then take it —
+ * via the fair queue: register one entry, and only when elected head attempt
+ * the `mkdir` (heavy-io-stage-split-1129).
  * A queue we cannot write or read degrades to the plain arrival race (the
  * pre-queue semantics), never to a blocked gate.
- * Records acquire / waiting / floor-red / stale-break / nudge transitions to the history log.
+ * Records acquire / waiting / tier1-hold / stale-break / nudge transitions to the history log.
  * @param directory - Lock directory path.
  * @param command - The gated command, reported to waiters and the log.
- * @param env - Environment supplying poll interval, floor, nudge and history overrides.
+ * @param env - Environment supplying poll interval, nudge and history overrides.
  * @param options - Stage-declaration fields forwarded to the owner record.
  * @returns the acquire timestamp (ms).
  */
@@ -886,35 +856,14 @@ async function waitForHeavyIoLock(
   const nudgedHolders = new Set<number>()
   const startedAt = Date.now()
   let waitingLoggedAt = 0
-  let floorLoggedAt = 0
   let tier1LoggedAt = 0
   for (;;) {
-    // 地板红 → 不放行（处置 A 留队至绿，heavy-admit-floor-1124 ②）：复核放在
-    // acquire（放行点）之前，红窗内连无争用的首取也拦。独立事件名 + 独立 60s
-    // 限流，不与 waiting 行字段序耦合（既有 spec 正则零回归）。读 = os.freemem()
-    // 廉价读、零 spawn；读失败（抛不出的系统调用）不进此分支 = 天然 fail-open。
-    const floor = memoryFloorState(env)
-    if (!floor.green) {
-      process.stderr.write(
-        `heavy-io-gate: floor red (free ${floor.freeMb}MB < floor ${floor.floorMb}MB) — holding the queue\n`,
-      )
-      if (Date.now() - floorLoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
-        floorLoggedAt = Date.now()
-        recordHistory(history, 'floor-red', command, {
-          waitedMs: Date.now() - startedAt,
-          freeMb: floor.freeMb,
-          floorMb: floor.floorMb,
-        })
-      }
-      await sleep(pollMs + Math.floor(Math.random() * 500))
-      continue
-    }
     // 档1 黄（freeze-phase3-1202, §6.6.6 C 案回执 `yellow-landing-4`）：信号在场 =
     // 下一段不放行（闸级段边界协作停——本函数是 admission 与 staged 每组重入的
     // 唯一共同缝，一处挂点全覆盖）。信号 = watcher 的持续判据（<1600M 满 30s 写 /
-    // ≥1600M 满 30s 删），与地板红的瞬时读数互补：水位回抬但未持续时信号仍在 →
-    // 继续 hold。放在地板检之后 = 重叠窗内 floor-red 遥测原样（纯增量行为）。
-    // 读 = existsSync 廉价、零 spawn；无信号 = 常态直通（既有 spec 零回归）。
+    // ≥1600M 满 30s 删），与闸自身的读数无关（heavyio-floor-retire-1207 起闸不读
+    // 内存，水位管理全归冻结）：读 = existsSync 廉价、零 spawn；无信号 = 常态直通
+    // （既有 spec 零回归）。
     if (existsSync(tier1SignalFile(env))) {
       process.stderr.write('heavy-io-gate: tier1-hold (soft-floor signal on) — holding the queue\n')
       if (Date.now() - tier1LoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
@@ -1078,7 +1027,7 @@ interface StagedRunState {
  * history lines carry each stage's command.
  * @param plan - The resolved declaration (≥1 stage).
  * @param originalCommand - The pre-expansion command recorded in owner.json.
- * @param env - Gate environment (lock / history / queue / floor settings).
+ * @param env - Gate environment (lock / history / queue / nudge settings).
  * @param state - Shared lease/child/signal state for the handler in `runStagedMain`.
  * @returns the exit code of the first failing stage, or 0.
  */
