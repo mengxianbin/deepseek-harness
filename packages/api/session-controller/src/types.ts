@@ -929,6 +929,14 @@ export interface RepairSignalWireEntry {
   readonly sessionId?: string
   /** Epoch ms of the writer's last observation (`lastSeen`), when parseable. */
   readonly lastSeen?: number
+  /**
+   * Epoch ms of the signal's FIRST observation (`firstSeen`), when parseable —
+   * the new-signal marker for the envelope's auto-复亮 (inbox-shield-split-1206):
+   * a class whose newest `firstSeen` lands after the human's read is a NEW
+   * signal and re-arms; `lastSeen` deliberately does NOT carry this judgment
+   * (it advances while a signal merely persists → would harass).
+   */
+  readonly firstSeen?: number
 }
 
 /**

@@ -13,7 +13,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: pulls the `agentPreset` Session projection value into this program.
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
-import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, enqueueCreateIntent, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type {
@@ -67,6 +67,9 @@ export interface UiWorkspace {
    * @param beforeOpen - optional synchronous preparation for the selected Session,
    * skipped after supersession; a throw aborts the open and releases the retained reference.
    * @param options - choices for the Session the connection creates or reuses.
+   * @param origin - create-intent source label recorded on the Host's access
+   *   line for this Session (create-origin-instr-1204); defaults to the
+   *   Workspace-open path when a caller has no finer label.
    * @returns completion; a superseded request may create a Session but does not open it.
    * @throws on failure; a refused creation is also shown through the Workspace
    * notice unless a later navigation or disposal superseded the request.
@@ -75,6 +78,7 @@ export interface UiWorkspace {
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
     options?: Pick<StartSessionOptions, 'agentPreset'>,
+    origin?: string,
   ): Promise<void>
   /**
    * Fork a Session without changing the current selection.
@@ -243,15 +247,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   connectWorkspace(workspaceId: WorkspaceId, options: Pick<StartSessionOptions, 'agentPreset'> = {}): Promise<SessionId> {
-    return this.connectBlank(workspaceId, options)
+    return this.connectBlank(workspaceId, options, 'ui-workspace/connectWorkspace')
   }
 
   /**
    * @param reuse - preset for the reused or created blank.
+   * @param origin - create-intent source label stamped onto the Host's access
+   *   line; create-origin-instr-1204 threads it so a created Session reads
+   *   back as *which* gesture minted it.
    */
   private async connectBlank(
     workspaceId: WorkspaceId,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    origin: string,
   ): Promise<SessionId> {
     const workspace = this.workspaces.list.getSnapshot().items
       .find(item => item.workspaceId === workspaceId)
@@ -261,7 +269,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const inflight = this.connecting.get(workspaceId)
     if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
 
-    const attempt = this.createInWorkspace(workspace, reuse).finally(() => {
+    const attempt = this.createInWorkspace(workspace, reuse, origin).finally(() => {
       if (this.connecting.get(workspaceId)?.attempt === attempt) this.connecting.delete(workspaceId)
     })
     this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, attempt })
@@ -269,7 +277,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
-  private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
+  private createInWorkspace(
+    workspace: WorkspaceView,
+    options: Pick<StartSessionOptions, 'agentPreset'>,
+    origin: string,
+  ): Promise<SessionId> {
     const archived = this.workspaces.list.getSnapshot().archivedSessionIds
     const sessions = this.sessions.list.getSnapshot()
     const blank = sessions.ids.find((id) => {
@@ -283,19 +295,24 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       workspaceId: workspace.workspaceId,
       ...(blank === undefined ? {} : { sessionId: blank }),
       ...(options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset }),
-    })
+    }, origin)
   }
 
   /**
    * Create through the Host. A named blank the Host declined may still read as
    * blank from stale cached list metadata, which hides it from the Session tree;
    * its projections are reloaded so the row reflects its log.
+   * @param origin - create-intent source label; enqueued into the intent
+   *   ledger immediately before the call so the transport can stamp it onto
+   *   the request headers. Fail-open by contract: a ledger fault warns and the
+   *   create still goes out, carrying an `unknown` origin instead.
    */
   private async createNamed(request: {
     readonly workspaceId: WorkspaceId
     readonly sessionId?: SessionId
     readonly agentPreset?: string
-  }): Promise<SessionId> {
+  }, origin: string): Promise<SessionId> {
+    enqueueCreateIntent(origin)
     const sessionId = await this.sessions.create(request)
     // The Host has attached by now, but the row's placeholder arrives on the
     // create result (HTTP) while the Workspace membership arrives on the
@@ -313,26 +330,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return sessionId
   }
 
-  /**
-   * Reopen a saved blank Session under the preset its log recorded, or under
-   * the Host default once that preset no longer activates. Listed values are
-   * cached hints that can lag the log after an unclean Host exit, so the
-   * Session's projections are reloaded before the preset is read; a Session
-   * that still awaits a format migration reloads only those cached hints.
-   */
-  private async restoreBlank(workspaceId: WorkspaceId, sessionId: SessionId): Promise<SessionId> {
-    await this.sessions.refreshProjections(sessionId)
-    const recorded = this.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset
-    const request = { workspaceId, sessionId }
-    if (typeof recorded !== 'string') return this.createNamed(request)
-    try {
-      return await this.createNamed({ ...request, agentPreset: recorded })
-    } catch (error: unknown) {
-      const code = sessionCreateErrorOf(error)?.rpcError.code
-      if (code !== 'agent-preset/not-found' && code !== 'agent-preset/invalid') throw error
-      return this.createNamed(request)
-    }
-  }
+  // create-origin-instr-1204: `restoreBlank` — the saved-blank reclamation
+  // that minted a Host Session during startup restoration under the preset its
+  // log recorded — is removed, not refactored. Under the Q3 ruling (2026-12-06)
+  // a Session may only be created by an explicit send or by dispatch, so a
+  // startup that "reopens" a blank by creating it is a mint with no intent
+  // behind it. The saved blank itself is untouched: it stays in the Session
+  // list, and an explicit gesture (New Session / clicking the row) opens it.
 
   openSession(target: SessionTarget): void {
     this.replaceMain(target, this.lifetime.signal, 'reveal')
@@ -342,22 +346,26 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
     options: Pick<StartSessionOptions, 'agentPreset'> = {},
+    // create-origin-instr-1204: who asked for this Workspace's Session; it
+    // travels as `trigger-source` on the create request.
+    origin = 'ui-workspace/openWorkspace',
   ): Promise<void> {
-    return this.openWorkspaceSession(workspaceId, beforeOpen, options)
+    return this.openWorkspaceSession(workspaceId, beforeOpen, options, origin)
   }
 
   private async openWorkspaceSession(
     workspaceId: WorkspaceId,
     beforeOpen: ((sessionId: SessionId) => void) | undefined,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    origin: string,
   ): Promise<void> {
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
     let sessionId: SessionId
     try {
-      sessionId = await this.connectBlank(workspaceId, reuse)
+      sessionId = await this.connectBlank(workspaceId, reuse, origin)
     } catch (error: unknown) {
-      // Reported here, not in connectWorkspace: startup restoration calls that
-      // directly and stays console-only.
+      // Reported here, not in connectWorkspace: callers that reach for a
+      // Workspace directly stay console-only.
       if (!navigation.aborted) this.notify({ kind: 'createFailed', message: creationFailureMessage(error) })
       throw error
     }
@@ -414,7 +422,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const binding = this.sessions.binding(id)
       if (binding === undefined) this.draftPreparationFailed()
       this.prepareDraft(binding, draftOptions)
-    } : undefined, agentPreset === undefined ? {} : { agentPreset })
+    } : undefined, agentPreset === undefined ? {} : { agentPreset },
+    // create-origin-instr-1204: New Session (button / shortcut / menu) names
+    // itself on the access line, distinct from a hero Workspace pick.
+    'ui-workspace/startSession')
     void opening.catch(
       (reason: unknown) => { console.warn('new session failed:', reason) },
     )
@@ -550,8 +561,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     // into the empty state — restoration never pre-creates a blank Session on
     // the Host, so stateless browser contexts (ego / CDP / remote UI / private
     // windows) no longer leave ghost shells in the ledger. Manual New Session
-    // (startSession → connectBlank) and persisted blank/draft restoration keep
-    // their existing paths below.
+    // (startSession → connectBlank) keeps its explicit path below.
+    // create-origin-instr-1204 (Q3 ruling): the two minting legs that this
+    // A-fix left open — a saved blank reclaimed by `restoreBlank`, and a stale
+    // / foreign selection falling through to `connectWorkspace` — are closed
+    // in the same spirit: no send intent, no Host Session. Everything this
+    // function does now only OPENS Sessions that already exist.
     if (saved.sessionId === undefined) {
       this.clearMain()
       return
@@ -574,23 +589,30 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.replaceMain(summary.id, this.lifetime.signal, 'preserve')
       return
     }
+    // create-origin-instr-1204 (Q3 ruling): everything below used to MINT a
+    // Host Session so a selection the catalog could not open as-is still had
+    // something to show — `restoreBlank` reclaimed the saved blank, and a
+    // stale / foreign id fell through to `connectWorkspace`. That mint is the
+    // unattributable empty session in the ledger (orphan #2, session-3880e0df):
+    // never typed into, never sent, carrying no origin. Both legs are gone — a
+    // selection that cannot be opened as-is settles into the same empty state
+    // as a selectionless startup, and the saved blank stays in the list for an
+    // explicit gesture to open. The default-Workspace bootstrap still runs when
+    // the installation is empty: it creates a directory, never a Session.
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
     this.restorationNavigation = navigation
-    let sessionId: SessionId | undefined
-    if (summary !== undefined && workspace !== undefined && summary.cwd === workspace.path
-      && !workspaces.archivedSessionIds.includes(summary.id)) {
-      sessionId = await this.restoreBlank(workspace.workspaceId, summary.id)
-    }
-    let target = workspace?.workspaceId ?? recentWorkspace(workspaces.items, sessions.byId)
-    if (target === undefined && workspaces.items.length === 0 && sessions.ids.length === 0) {
-      const prepared = await this.initializeDefaultWorkspace(navigation)
+    if (workspaces.items.length === 0 && sessions.ids.length === 0) {
+      await this.initializeDefaultWorkspace(navigation)
       if (navigation.aborted) return
-      target = prepared?.workspaceId
     }
-    if (sessionId === undefined && target !== undefined) sessionId = await this.connectWorkspace(target)
-    if (sessionId !== undefined && !navigation.aborted) {
-      this.replaceMain(sessionId, navigation, 'preserve')
-    }
+    // An already-aborted lease means a later navigation owns the main panel;
+    // settling empty here would fight it.
+    if (navigation.aborted) return
+    console.warn('ui-workspace: startup selection restored no Session; refusing to mint one, settling empty', {
+      sessionId: saved.sessionId,
+      blank: summary?.blank,
+    })
+    this.clearMain()
   }
 
   private async initializeDefaultWorkspace(signal: AbortSignal): Promise<WorkspaceView | undefined> {

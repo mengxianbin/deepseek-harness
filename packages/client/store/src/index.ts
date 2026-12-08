@@ -248,3 +248,10 @@ export function defineStore<T, A extends ActionsDecl<T>>(
     },
   }
 }
+
+// `session/create` origin ledger (create-origin-instr-1204): lives here as
+// the shared, shell-seeded platform module so the feature layer enqueues and
+// the transport stamps one ledger instance per page; both sides import this
+// row instead of each other (bundle purity). Rationale in ./intent-queue.ts.
+export { beginCreateSend, createIntentLedger, enqueueCreateIntent, latestCreateIntent } from './intent-queue.ts'
+export type { CreateIntentOutcome, CreateIntentRecord, CreateIntentSend } from './intent-queue.ts'

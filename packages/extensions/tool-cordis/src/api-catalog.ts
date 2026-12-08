@@ -9608,7 +9608,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RepairSignalWireEntry',
-    declaration: 'export interface RepairSignalWireEntry {\n    readonly source: string;\n    readonly state: \'repairing\' | \'queued\' | \'unmanaged\';\n    readonly alarm?: string;\n    readonly sessionId?: string;\n    readonly lastSeen?: number;\n}',
+    declaration: 'export interface RepairSignalWireEntry {\n    readonly source: string;\n    readonly state: \'repairing\' | \'queued\' | \'unmanaged\';\n    readonly alarm?: string;\n    readonly sessionId?: string;\n    readonly lastSeen?: number;\n    readonly firstSeen?: number;\n}',
   },
   {
     name: 'ReplayEnvelope',
