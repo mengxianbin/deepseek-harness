@@ -14,7 +14,7 @@ import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { deriveEventMessage, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-session'
-import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionInspection, SessionWriteLaneService } from '@deepseek-ai/dsh-session-persistence'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   MessageFeedbackDeleteRequest,
@@ -228,59 +228,73 @@ export class MessageFeedbackService extends TypertRemoteService {
       && this.ctx.sessions.get(sessionId) === undefined) {
       return rejected({ code: 'session-not-found', sessionId })
     }
-    const live = this.ctx.sessions.get(sessionId)
-    if (live !== undefined) {
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      return operation(live.snapshotEvents(), async (event) => {
-        if (event !== undefined) {
-          live.append(event.type, event.data)
-        }
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        const last = live.snapshotEvents().at(-1)
-        if (!(await this.ctx.sessions.flush(live))) {
-          throw new Error(
-            `message-feedback: no durability listener participated for live session '${sessionId}'`,
-          )
-        }
-        // Listener participation alone does not prove this Session has a persistence writer.
-        const handle = await this.ctx.sessionPersistence.open(sessionId, 'read')
-        try {
-          const { events: stored } = await handle.read(last?.seq ?? 0, 1)
-          if (!isDeepStrictEqual(
-            [handle.header.id, handle.header.createdAt, handle.header.cwd],
-            [live.header.id, live.header.createdAt, live.header.cwd],
-          )
-            || (last !== undefined && !isDeepStrictEqual(stored[0], last))) {
-            throw new Error(`message-feedback: feedback prefix is not durable for live session '${sessionId}'`)
+    // 单写+串行写 (session-write-serialize-1209): both channels ride the Host
+    // write lane — this service's own `enqueue` still serializes ITS ops and
+    // drains handles on disposal; the lane adds the CROSS-writer ordering
+    // (freeze-side / attention-tier / class-projection share the per-id FIFO)
+    // and turns an attach-window busy claim into a live-path switch instead
+    // of the raw `SessionAlreadyOwnedError`.
+    const lane: SessionWriteLaneService | undefined = this.ctx.get('sessionWriteLane')
+    if (lane === undefined) {
+      // Inject guarantees sessionPersistence and every backend mounts the lane
+      // beside itself — absent means a fake surface without the base
+      // constructor: loud, never an unserialized open.
+      throw new Error('message-feedback: sessionWriteLane absent (no serialized write surface)')
+    }
+    return lane.withSessionWrite<T>(sessionId, {
+      live: (live) => {
+        return operation(live.snapshotEvents(), async (event) => {
+          if (event !== undefined) {
+            live.append(event.type, event.data)
           }
+          const last = live.snapshotEvents().at(-1)
+          if (!(await this.ctx.sessions.flush(live))) {
+            throw new Error(
+              `message-feedback: no durability listener participated for live session '${sessionId}'`,
+            )
+          }
+          // Listener participation alone does not prove this Session has a persistence writer.
+          const handle = await this.ctx.sessionPersistence.open(sessionId, 'read')
+          try {
+            const { events: stored } = await handle.read(last?.seq ?? 0, 1)
+            if (!isDeepStrictEqual(
+              [handle.header.id, handle.header.createdAt, handle.header.cwd],
+              [live.header.id, live.header.createdAt, live.header.cwd],
+            )
+              || (last !== undefined && !isDeepStrictEqual(stored[0], last))) {
+              throw new Error(`message-feedback: feedback prefix is not durable for live session '${sessionId}'`)
+            }
+          } finally {
+            await handle.close()
+          }
+        })
+      },
+      cold: async (open) => {
+        const handle = await open(write ? 'write' : 'read')
+        try {
+          const { events } = await handle.read()
+          return await operation(events, async (event) => {
+            const entry: FeedbackEvent | undefined = event === undefined ? undefined
+              : { ...event, seq: SessionSeq(events.length), time: Date.now() }
+            if (entry !== undefined) await handle.append([entry])
+            await handle.flush()
+            if (entry !== undefined) {
+              try {
+                await this.ctx.parallel('feedback/committed', {
+                  meta: handle.header,
+                  inheritedEventCount: handle.inheritedEventCount,
+                  events: [...events, entry],
+                })
+              } catch (error) {
+                this.ctx.logger.warn('message-feedback: committed feedback observer failed', error)
+              }
+            }
+          })
         } finally {
           await handle.close()
         }
-      })
-    }
-    const handle = await this.ctx.sessionPersistence.open(sessionId, write ? 'write' : 'read')
-    try {
-      const { events } = await handle.read()
-      return await operation(events, async (event) => {
-        const entry: FeedbackEvent | undefined = event === undefined ? undefined
-          : { ...event, seq: SessionSeq(events.length), time: Date.now() }
-        if (entry !== undefined) await handle.append([entry])
-        await handle.flush()
-        if (entry !== undefined) {
-          try {
-            await this.ctx.parallel('feedback/committed', {
-              meta: handle.header,
-              inheritedEventCount: handle.inheritedEventCount,
-              events: [...events, entry],
-            })
-          } catch (error) {
-            this.ctx.logger.warn('message-feedback: committed feedback observer failed', error)
-          }
-        }
-      })
-    } finally {
-      await handle.close()
-    }
+      },
+    })
   }
 
   private resolveNote(note: string | undefined): ResolvedNote {
