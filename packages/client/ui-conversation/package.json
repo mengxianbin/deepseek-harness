@@ -29,7 +29,8 @@
   "dsh": {
     "client": {
       "external": [
-        "@deepseek-ai/dsh-client-shortcuts/client"
+        "@deepseek-ai/dsh-client-shortcuts/client",
+        "@deepseek-ai/dsh-api-session-controller/client"
       ],
       "inject": [
         "@deepseek-ai/dsh-api-session-controller",
