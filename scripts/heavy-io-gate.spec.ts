@@ -286,6 +286,17 @@ describe('heavy-io gate wiring', () => {
       ['build', 'tsx scripts/build.ts'],
       ['lint', 'tsx scripts/compile-referenced-projects.ts host-contracts && npm run lint:contracts-ready'],
       ['lint:fix', 'tsx scripts/compile-referenced-projects.ts host-contracts && npm run lint:fix:contracts-ready'],
+      // FORK dsh-local (queue-lightwait-1209, 2026-12-09): the two *-contracts-ready
+      // lint keys were the last bare entries of the lint family — a direct
+      // `pnpm run lint:contracts-ready` queued inside the fully-loaded run-oxlint
+      // tsx process, its whole import graph resident while waiting on the lock.
+      // Wrapped in place so only the gate's own small graph waits; each `inner`
+      // below is the pre-wrap original byte-for-byte (the heavy:* twins at the
+      // top of this list already carry the same strings). Admission judges the
+      // inner command exactly as before (full-cold `run-oxlint.ts .` included),
+      // so CI / off / held passthrough order is unchanged.
+      ['lint:contracts-ready', 'tsx scripts/run-oxlint.ts .'],
+      ['lint:fix:contracts-ready', 'tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json packages/typert/generator/tests/fixtures/type-model --fix && tsx scripts/run-oxlint.ts . --fix'],
       ['test:slowlane', 'tsx scripts/run-slow-lane.ts'],
       // FORK dsh-local (heavy-io-serial-1112): second wiring batch — 30 keys
       // wrapped in package.json (e2e/web/snapshot/expected test families,
