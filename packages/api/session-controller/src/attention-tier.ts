@@ -58,6 +58,8 @@ import {
   type SessionId,
 } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+// Pulls the `sessionWriteLane` Context augmentation (单写者门面, session-write-serialize-1209).
+import type { SessionWriteLaneService } from '@deepseek-ai/dsh-session-persistence'
 import { z } from 'zod'
 import { ATTENTION_TIER_PATH, type AttentionTier } from './types.ts'
 
@@ -199,53 +201,64 @@ export async function createAttentionTier(ctx: Context): Promise<AttentionTierFa
   )
 
   const set = async (sessionId: SessionId, tier: AttentionTier): Promise<AttentionTierWriteResult> => {
-    const live = ctx.sessions.get(sessionId)
-    if (live !== undefined) {
-      const current = resolvedTier(handle.stateOf(live))
-      if (current === tier) return { ok: true, changed: false } // 同值重写 = 幂等零写
-      try {
-        // Cross-copy write: the Host's own public `append`, never the
-        // brand-checking `appendPluginRecord` helper (dual-copy installs).
-        const event = (live as unknown as CrossCopyAppendable)
-          .append(ATTENTION_TIER_RECORD, { tier }, { ignorable: true })
-        if (event?.ignorable !== true) {
-          return { ok: false, reason: 'host append did not stamp the ignorable marker (pre-LogIntent host copy?)' }
+    // 单写+串行写 (session-write-serialize-1209): both channels ride the Host
+    // write lane — FIFO per id, and a busy attach-window claim switches this
+    // stamp to the live path instead of tripping the raw storage error.
+    const lane: SessionWriteLaneService | undefined = ctx.get('sessionWriteLane')
+    if (lane === undefined) {
+      // No lane = no serialized surface — loud, never an unserialized open.
+      return { ok: false, reason: 'no session write surface (sessionWriteLane absent)' }
+    }
+    return lane.withSessionWrite<AttentionTierWriteResult>(sessionId, {
+      live: (live) => {
+        const current = resolvedTier(handle.stateOf(live))
+        if (current === tier) return { ok: true, changed: false } // 同值重写 = 幂等零写
+        try {
+          // Cross-copy write: the Host's own public `append`, never the
+          // brand-checking `appendPluginRecord` helper (dual-copy installs).
+          const event = (live as unknown as CrossCopyAppendable)
+            .append(ATTENTION_TIER_RECORD, { tier }, { ignorable: true })
+          if (event?.ignorable !== true) {
+            return { ok: false, reason: 'host append did not stamp the ignorable marker (pre-LogIntent host copy?)' }
+          }
+        } catch (error) {
+          return { ok: false, reason: errorDetail(error) }
         }
-      } catch (error) {
-        return { ok: false, reason: errorDetail(error) }
-      }
-      return { ok: true, changed: true }
-    }
-    // Cold path: the log is the authority — read it, dedupe, then append,
-    // flush, and write the checkpoint back (an absent key never cues the
-    // controller's cold repair, so the write-back is what makes the stamp
-    // listable at all).
-    const persistence = ctx.get('sessionPersistence')
-    const cache = ctx.get('sessionProjectionCache')
-    if (persistence === undefined || cache === undefined) {
-      return { ok: false, reason: 'no session write surface (sessionPersistence/sessionProjectionCache absent)' }
-    }
-    const snapshot = await persistence.stat(sessionId)
-    if (snapshot === undefined) return { ok: false, reason: 'session-not-found' }
-    const handleWrite = await persistence.open(sessionId, 'write')
-    try {
-      const { events } = await handleWrite.read()
-      if (resolvedTier(tierFromEvents(events)) === tier) {
-        return { ok: true, changed: false }
-      }
-      const last = events.at(-1)
-      const tail = last === undefined ? 0 : last.seq + 1
-      const envelope = attentionEnvelope(tier, tail)
-      await handleWrite.append([envelope])
-      // Durability before the checkpoint: the cache may lag the log, never lead it.
-      await handleWrite.flush()
-      cache.coldSnapshot(handleWrite.header, handleWrite.inheritedEventCount, [...events, envelope])
-      return { ok: true, changed: true }
-    } catch (error) {
-      return { ok: false, reason: errorDetail(error) }
-    } finally {
-      await handleWrite.close()
-    }
+        return { ok: true, changed: true }
+      },
+      cold: async (open) => {
+        // Cold path: the log is the authority — read it, dedupe, then append,
+        // flush, and write the checkpoint back (an absent key never cues the
+        // controller's cold repair, so the write-back is what makes the stamp
+        // listable at all).
+        const persistence = ctx.get('sessionPersistence')
+        const cache = ctx.get('sessionProjectionCache')
+        if (persistence === undefined || cache === undefined) {
+          return { ok: false, reason: 'no session write surface (sessionPersistence/sessionProjectionCache absent)' }
+        }
+        const snapshot = await persistence.stat(sessionId)
+        if (snapshot === undefined) return { ok: false, reason: 'session-not-found' }
+        const handleWrite = await open()
+        try {
+          const { events } = await handleWrite.read()
+          if (resolvedTier(tierFromEvents(events)) === tier) {
+            return { ok: true, changed: false }
+          }
+          const last = events.at(-1)
+          const tail = last === undefined ? 0 : last.seq + 1
+          const envelope = attentionEnvelope(tier, tail)
+          await handleWrite.append([envelope])
+          // Durability before the checkpoint: the cache may lag the log, never lead it.
+          await handleWrite.flush()
+          cache.coldSnapshot(handleWrite.header, handleWrite.inheritedEventCount, [...events, envelope])
+          return { ok: true, changed: true }
+        } catch (error) {
+          return { ok: false, reason: errorDetail(error) }
+        } finally {
+          await handleWrite.close()
+        }
+      },
+    })
   }
 
   return { set }
