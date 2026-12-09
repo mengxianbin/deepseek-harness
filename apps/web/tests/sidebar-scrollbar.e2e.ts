@@ -306,13 +306,18 @@ async function pointAt(page: Page, where: 'list' | 'away'): Promise<void> {
  * @param page - the page under test.
  */
 async function expandSeededSessions(page: Page): Promise<void> {
-  const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
+  // Anchor the bucket as THE group treeitem: session rows carry their
+  // workspace label segment (五段行, session-row-build-1202), so a bare
+  // `getByText('Ungrouped', { exact: true })` also matches the chip inside
+  // every visible row once the group expands — six matches, strict-mode
+  // violation. The group row's accessible name stays unique.
+  const bucket = page.getByRole('treeitem', { name: /^Ungrouped \d+ sessions/ })
   await bucket.waitFor({ timeout: 15_000 })
   const rows = page.locator('[role="tree"][aria-label="Sessions"] [role="treeitem"]')
   const deadline = Date.now() + 30_000
   for (;;) {
     if (await bucket.getAttribute('aria-expanded') !== 'true') {
-      await page.getByText('Ungrouped', { exact: true }).click()
+      await bucket.click()
     }
     const showMore = page.getByRole('button', { name: /Show \d+ more sessions/ })
     if (await bucket.getAttribute('aria-expanded') === 'true'
@@ -338,16 +343,21 @@ function nestedScrollGeometry(page: Page) {
     const viewport = document.querySelector<HTMLElement>('[data-sidebar-scrollport]')!
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')!
     const column = viewport.closest('[class*="sidebarCol"]')!
-    const edge = (selector: string) => column.querySelector(selector)!.getBoundingClientRect()
+    // A fixed control may legitimately be absent on this surface: the fork's
+    // sidebar-layout round 2 folded the wide non-darwin New Session capsule
+    // into the footer ⋯ menu, so `button[class*="newSession"]` has no node
+    // there (macOS and the rail keep it). Report null instead of throwing so
+    // the paired before/after assertions stay intact and equal on both sides.
+    const edge = (selector: string) => column.querySelector(selector)?.getBoundingClientRect() ?? null
     return {
       viewportTop: viewport.getBoundingClientRect().top,
       viewportScroll: viewport.scrollTop,
       viewportRange: viewport.scrollHeight - viewport.clientHeight,
       listScroll: list.scrollTop,
       listRange: list.scrollHeight - list.clientHeight,
-      headerTop: edge('[data-sidebar-workspace-header]').top,
-      buttonTop: edge('button[class*="newSession"]').top,
-      footerTop: edge('[class*="footArea"]').top,
+      headerTop: edge('[data-sidebar-workspace-header]')?.top ?? null,
+      buttonTop: edge('button[class*="newSession"]')?.top ?? null,
+      footerTop: edge('[class*="footArea"]')?.top ?? null,
     }
   })
 }
@@ -481,7 +491,7 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     const viewport = page.locator('[data-sidebar-list-area]')
     const height = await viewport.evaluate(el => el.scrollHeight)
     expect(await measureRowInset(page)).toEqual({ overflows: true, rowEdgeInset: 8, rowPaintInset: 11 })
-    const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
+    const bucket = page.getByRole('treeitem', { name: /^Ungrouped \d+ sessions/ })
     await bucket.click()
     try {
       await expect.poll(async () => viewport.evaluate(el => el.scrollHeight)).toBeLessThan(height)
