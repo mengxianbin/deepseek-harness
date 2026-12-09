@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
+import {
+  setSessionAttentionTier,
+  type AttentionTier,
+} from '@deepseek-ai/dsh-api-session-controller/client'
+import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
@@ -42,6 +47,41 @@ export function ConversationContent(props: ConversationContentProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
   const pickerAnchor = useRef<HTMLButtonElement>(null)
+
+  // 新建面板【C ⬇️】分组按钮 (abcd-attention-landing-1206 分期5, 1202 §十一#9):
+  // the create-time attention tier. 无记忆 — every fresh 新建 attempt starts at
+  // C, so the state resets on a Session switch (the `activity` reset-on-switch
+  // pattern), EXCEPT the cold leg undefined → id: that is the same attempt's
+  // blank Session landing, which keeps the pick so it can stamp it then.
+  // 选档只作用本次新建 (stamped onto this Session's log projection through the
+  // Host's single writer), 不阻断发送 — no pick means no write at all, and the
+  // fail-open default reads C.
+  const [heroTier, setHeroTier] = useState<AttentionTier>('C')
+  const [heroTierMenuOpen, setHeroTierMenuOpen] = useState(false)
+  // A pick made before the attempt's Session exists (true cold start) flushes
+  // here the moment the id lands; picks with an id already stamp inline.
+  const [pendingTierStamp, setPendingTierStamp] = useState<AttentionTier | undefined>(undefined)
+  const previousHeroSessionRef = useRef(sessionId)
+  useEffect(() => {
+    const previous = previousHeroSessionRef.current
+    previousHeroSessionRef.current = sessionId
+    if (previous === sessionId) return
+    if (previous === undefined && sessionId !== undefined) return
+    setHeroTier('C')
+    setPendingTierStamp(undefined)
+    setHeroTierMenuOpen(false)
+  }, [sessionId])
+  useEffect(() => {
+    if (pendingTierStamp === undefined || sessionId === undefined) return
+    void setSessionAttentionTier(sessionId, pendingTierStamp)
+    setPendingTierStamp(undefined)
+  }, [pendingTierStamp, sessionId])
+  const pickHeroTier = (tier: AttentionTier): void => {
+    setHeroTier(tier)
+    setHeroTierMenuOpen(false)
+    if (sessionId !== undefined) void setSessionAttentionTier(sessionId, tier)
+    else setPendingTierStamp(tier)
+  }
 
   // The toolbar activity (`conversation.input.activity` expansion) lives at
   // the seat layer with the dock row it hides: the row is no longer inside
@@ -147,6 +187,42 @@ export function ConversationContent(props: ConversationContentProps) {
         menuOpen={pickerOpen}
         onClick={() => { setPickerOpen(open => !open) }}
         t={t}
+      />
+      {/* 新建面板【C ⬇️】分组按钮 (abcd-attention-landing-1206 分期5, 1202
+          §十一#9): sits right of the workspace chip, opens the four-tier menu
+          (文案 = 拍板原话), 无记忆 (state resets per 新建 attempt), 选档只作用
+          本次新建 (stamped through the Host's single writer), 不阻断发送 —
+          type="button" keeps it out of the composer's submit path and it never
+          takes focus from the input. */}
+      <Menu
+        open={heroTierMenuOpen}
+        onClose={() => { setHeroTierMenuOpen(false) }}
+        items={(['A', 'B', 'C', 'D'] as const).map(tier => ({
+          id: `hero-tier-${tier}`,
+          label: t(`hero.tier.${tier}`),
+        }))}
+        selectedIds={[`hero-tier-${heroTier}`]}
+        onSelect={(id) => {
+          if (!id.startsWith('hero-tier-')) return
+          pickHeroTier(id.slice('hero-tier-'.length) as AttentionTier)
+        }}
+        align="start"
+        dense
+        portal
+        anchor={(
+          <button
+            type="button"
+            className={css.heroTierButton}
+            data-tier={heroTier}
+            aria-label={t('hero.tier.button', { tier: heroTier })}
+            aria-haspopup="menu"
+            aria-expanded={heroTierMenuOpen}
+            onClick={() => { setHeroTierMenuOpen(v => !v) }}
+          >
+            <span className={clsx(css.heroTierFace, css[`heroTier${heroTier}`])} aria-hidden="true">{heroTier}</span>
+            <span className={css.heroTierCaret} aria-hidden="true">⬇️</span>
+          </button>
+        )}
       />
       {renderSlot('conversation.hero.workspace', {
         open: pickerOpen,

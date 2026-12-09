@@ -124,6 +124,8 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
   const store = createWorkspaceViewStore().create()
   const props: WorkspaceBrowserProps = {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
+    // 分期4（abcd-1206）：⋯ 菜单入口的开面板信号（默认 0 = 不开）。
+    useViewOptionsRequest: bindSnapshotSelector(createSnapshotStore(0)),
     settleWorkspaceAction: () => { request.set(null) },
     useContextMenuTarget: selector => selector(null),
     useShortcuts: select => select([]),
@@ -567,9 +569,9 @@ describe('WorkspaceBrowser', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
-    expect(screen.getAllByRole('separator')).toHaveLength(1)
+    expect(screen.getAllByRole('separator')).toHaveLength(2)
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
+      '按工作区', '按工作区树', '单列表', 'A', 'B', 'C', 'D', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '单列表' }).querySelector('svg')).toBeTruthy()
@@ -596,6 +598,63 @@ describe('WorkspaceBrowser', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
+  })
+
+  it('锚钮仅图标：DOM 无文本节点（svg + aria-label + Tooltip，abcd-1206 分期4）', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    // 用户原话「只要图标 不要文本，可以有 hover 说明，这样节省 UI 水平空间」。
+    const anchor = screen.getByRole('button', { name: '视图选项' })
+    expect(anchor.textContent).toBe('')
+    const kids = [...anchor.childNodes]
+    expect(kids).toHaveLength(1)
+    expect(kids[0]?.nodeType).toBe(Node.ELEMENT_NODE)
+    expect((kids[0] as Element).tagName.toLowerCase()).toBe('svg')
+    expect(anchor.getAttribute('aria-label')).toBe('视图选项')
+    // hover 说明走 Tooltip（label = viewOptions.label）；面板本单只加过滤钮，
+    // 锚钮形态零改。
+  })
+
+  it('ABCD 过滤：选 A 只显 A 行、过滤不改组内序（正交，abcd-1206 分期4）', () => {
+    const tiered = (id: string, tier: 'A' | 'B' | 'C' | 'D', updatedAt: number) =>
+      summary(id, updatedAt, { projectionValues: { attentionTier: tier } })
+    const b = mount({
+      useSessions: hook(sessionState([
+        tiered('a-hot', 'A', 10), tiered('c-new', 'C', 30),
+        tiered('c-old', 'C', 10), tiered('d-deep', 'D', 20),
+      ])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['a-hot', 'c-new', 'c-old', 'd-deep'])])),
+    })
+    fireEvent.click(screen.getByText('alpha'))
+    const rowIds = () => screen.getAllByRole('treeitem')
+      .filter(row => row.getAttribute('aria-expanded') === null)
+      .map(row => ['a-hot', 'c-new', 'c-old', 'd-deep'].find(name => row.textContent?.includes(name)))
+    // 无过滤：五层序 A ＞ C(新＞旧) ＞ D。
+    expect(rowIds()).toEqual(['a-hot', 'c-new', 'c-old', 'd-deep'])
+
+    // 打开小面板选 A（多选白名单：toggle 不关面板）——只显 A 行。
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'A' }))
+    expect(b.store.getSnapshot().tierFilter).toEqual(['A'])
+    expect(rowIds()).toEqual(['a-hot'])
+
+    // 加选 C：渲染序 = 全量序的子序列（过滤不改组内序，正交于排序）。
+    fireEvent.click(screen.getByRole('menuitem', { name: 'C' }))
+    expect(b.store.getSnapshot().tierFilter).toEqual(['A', 'C'])
+    expect(rowIds()).toEqual(['a-hot', 'c-new', 'c-old'])
+
+    // 取消 A：只剩 C，且 C 段新旧序不因过滤翻转。
+    fireEvent.click(screen.getByRole('menuitem', { name: 'A' }))
+    expect(rowIds()).toEqual(['c-new', 'c-old'])
+
+    // 全不选 = 不过滤：四行回齐、原序保持。
+    fireEvent.click(screen.getByRole('menuitem', { name: 'C' }))
+    expect(b.store.getSnapshot().tierFilter).toEqual([])
+    expect(rowIds()).toEqual(['a-hot', 'c-new', 'c-old', 'd-deep'])
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('picking 全部对话（显示已归档） keeps existing rows and reveals archived ones in place', () => {

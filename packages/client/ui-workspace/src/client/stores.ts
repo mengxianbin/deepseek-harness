@@ -6,7 +6,7 @@
  * share from the return type.
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { AttentionTier, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
 
@@ -25,13 +25,20 @@ type WorkspaceViewState = {
    * Saved order accounts: the pin action fronts a Session into its group and
    * the flat list (`pinSessionOrder`). The manual/updated order switch and
    * its drag writer retired with session-row-redesign-1202 §九① — the list
-   * itself always ranks by the four-key formula (`orderByResting`), so these
+   * itself always ranks by the five-layer formula (`orderByResting`), so these
    * saved positions no longer drive display order; they survive only for the
    * pin write's own reconciliation.
    */
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  /**
+   * Attention-tier row whitelist (ABCD 筛选, 视图选项小面板; 裁定③ = 刷新有记忆、
+   * 不入仓 — this store persists to browser localStorage only). `[]`/absent =
+   * 全不选 = 不过滤. Filter state only: the row labels themselves live solely in
+   * the session log projection (裁定① 单源, 视图层只读 — this file never writes them).
+   */
+  tierFilter?: readonly AttentionTier[]
 }
 
 type SessionOrderSource = {
@@ -55,6 +62,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  setTierFilter: (draft: WorkspaceViewState, tiers: readonly AttentionTier[]) => void
 }
 
 /**
@@ -68,6 +76,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       groupExpansion: {},
       sessionOrderByAccount: {},
       archivedFilter: 'default',
+      tierFilter: [],
     }),
     persist: 'dsh.workspace.view.v5',
     actions: {
@@ -91,6 +100,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }))
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      setTierFilter: (d, tiers: readonly AttentionTier[]) => { d.tierFilter = [...tiers] },
     },
   })
 }

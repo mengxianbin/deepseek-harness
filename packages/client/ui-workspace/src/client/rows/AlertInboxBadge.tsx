@@ -48,8 +48,8 @@
  * changes NO state: 已读 / 恢复 remain the only two moves (展开 ≠ 标已读; the
  * red-green predicate `unread && !archived` is untouched), and the row's
  * action button stops propagation so a 【已读】 click never toggles the row.
- * Every class name is localized now (`LOCALIZED_CAUSES` = the full cause
- * inventory) with a one-line human explanation
+ * Every class name is localized now: a one-line human name
+ * (`alertInbox.cause.<key>`) plus its explanation
  * (`alertInbox.cause.<key>.desc`); a cause the dictionaries do not know still
  * falls back to its raw key (never a wrong translation).
  */
@@ -76,37 +76,7 @@ type AlertInboxBadgeProps = {
 /** 24h view window (改判 A): matches the fold report's `entries` filter. */
 const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000
 
-/**
- * Source classes with a localized name (改判 G: 3 键 → 全 cause 集 — the
- * inventory = `alert-inbox.json` 实存 cause ∪ `V2FailureForm` 全集 ∪ stopped
- * 停用原因 ∪ restart 信源 cause ∪ 探针告警 ∪ `unknown` 兜底); any cause
- * outside this set still falls back to its raw key (never a wrong translation).
- */
-const LOCALIZED_CAUSES = new Set([
-  // V2FailureForm 全集 (dsh-web classifyAttempt)
-  'zero-token',
-  'spend-no-progress',
-  'spend-progress',
-  // stopped 停用原因 (cause = lastFailureForm ?? stopped ?? unknown)
-  'zero-cost-3strike',
-  'relay-recidive',
-  'progress-retry-failed',
-  // restart-alert-source 信源事实
-  'restart-storm',
-  'restart-no-reason',
-  'host-death-unknown',
-  'restart-evidence-gap',
-  // 修复工单信封 (期3, auto-repair-impl-1201): ledger state-class causes
-  'build-repair-repairing',
-  'build-repair-queued',
-  'build-repair-unmanaged',
-  // 探针告警 + 未分类兜底
-  'probe-red-alarm',
-  'unknown',
-])
-
 function causeLabel(t: WorkspaceBrowserProps['t'], cause: string): string {
-  if (!LOCALIZED_CAUSES.has(cause)) return cause
   const label = t(`alertInbox.cause.${cause}` as Parameters<typeof t>[0])
   return label === `alertInbox.cause.${cause}` ? cause : label
 }

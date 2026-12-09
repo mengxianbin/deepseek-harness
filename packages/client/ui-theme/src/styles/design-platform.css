@@ -84,7 +84,12 @@ body {
   --dsw-static-red-600-a08: rgb(236 19 19 / 8%);
   --dsw-static-red-900: rgb(87, 12, 12);
   --dsw-static-violet-400: rgb(167, 139, 250);
+  /* ABCD 分组章 D 档紫补两档 (abcd-attention-landing-1206 分期6, 裁定②「补新紫
+     token」): defined once on body — the dark-theme block re-declares only the
+     steps whose values differ, so both faces read the same value (深浅同值). */
+  --dsw-static-violet-500: rgb(139, 92, 246);
   --dsw-static-violet-600: rgb(124, 58, 237);
+  --dsw-static-violet-700: rgb(109, 40, 217);
 }
 
 body[data-ds-dark-theme] {
@@ -174,6 +179,17 @@ body[data-ds-dark-theme] {
 }
 
 body {
+  /* abcd-attention-landing-1206: attention-tier chip faces (1202 §十一 色值,
+     预览定稿). A/B/C ride their static steps through these aliases so feature
+     stylesheets stay on alias tokens (ui-theme color-tokens gate); the D face
+     references its step directly in the chip stylesheet. */
+  --dsw-alias-attention-tier-a: var(--dsw-static-red-400);
+  --dsw-alias-attention-tier-b: var(--dsw-static-amber-500);
+  --dsw-alias-attention-tier-b-ink: rgb(38, 26, 0);
+  --dsw-alias-attention-tier-c: var(--dsw-static-blue-400);
+  /* D 档紫同值镜像 (kept in step with the violet step 分期6 added): the hero
+     button's face rides the alias; the row 分组章 references the step itself. */
+  --dsw-alias-attention-tier-d: rgb(139, 92, 246);
   --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-bg-document-preview: var(--dsw-static-neutral-bluish-100);
   --dsw-alias-bg-document-selection: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);
@@ -326,6 +342,13 @@ body {
 }
 
 body[data-ds-dark-theme] {
+  /* abcd-attention-landing-1206: attention-tier chip faces — same values on
+     both faces (色值不随主题变, 只出深色版 §十一#6); see the body block note. */
+  --dsw-alias-attention-tier-a: var(--dsw-static-red-400);
+  --dsw-alias-attention-tier-b: var(--dsw-static-amber-500);
+  --dsw-alias-attention-tier-b-ink: rgb(38, 26, 0);
+  --dsw-alias-attention-tier-c: var(--dsw-static-blue-400);
+  --dsw-alias-attention-tier-d: rgb(139, 92, 246);
   --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-bg-document-preview: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-bg-document-selection: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);

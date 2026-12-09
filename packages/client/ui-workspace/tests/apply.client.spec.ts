@@ -1545,10 +1545,15 @@ it('captures Workspace menu requests, rechecks mutable access, and withdraws reg
   const target = { kind: 'workspace' as const, value: { workspaceId: 'alpha' as WorkspaceId, path: '/projects/alpha', displayTitle: 'Alpha' } }
   const menu = b.ctx.contextMenus.resolve(target)
   await menu.ready
-  expect(menu.source.getSnapshot().map(item => item.id)).toEqual(['workspace.rename/rename', 'workspace.delete/delete'])
+  expect(menu.source.getSnapshot().map(item => item.id)).toEqual(['workspace.viewOptions/viewOptions', 'workspace.rename/rename', 'workspace.delete/delete'])
   menu.select('workspace.rename/rename')
   expect(browser.hooks.workspaceActionRequest.getSnapshot()).toEqual({ action: 'rename', workspaceId: 'alpha', displayTitle: 'Alpha', storedTitle: 'alpha' })
   browser.settleWorkspaceAction()
+  // 分期4（abcd-1206）：⋯ 菜单「视图选项」入口自增开面板信号（host→浏览器）。
+  const viewOptionsMenu = b.ctx.contextMenus.resolve(target)
+  await viewOptionsMenu.ready
+  viewOptionsMenu.select('workspace.viewOptions/viewOptions')
+  expect(browser.hooks.viewOptionsRequest.getSnapshot()).toBe(1)
   const removed = b.ctx.contextMenus.resolve(target)
   await removed.ready
   b.setWorkspaces(workspaceState([]))

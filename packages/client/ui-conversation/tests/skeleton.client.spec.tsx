@@ -6,7 +6,16 @@ import { createContext, useContext, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
+import { setSessionAttentionTier } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+
+// abcd-1206 分期5: the hero tier's write face is the Host's single writer —
+// mock it at the package boundary so the stamp call itself is observable and
+// no real fetch leaves the page.
+vi.mock('@deepseek-ai/dsh-api-session-controller/client', async importOriginal => ({
+  ...(await importOriginal<typeof import('@deepseek-ai/dsh-api-session-controller/client')>()),
+  setSessionAttentionTier: vi.fn(async () => true),
+}))
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   allowAllAccess, bindSnapshotSelector, makeTranslate, RemoteError, sessionSnapshot as sessionFixture,
@@ -1109,5 +1118,86 @@ describe('ConversationRoot resident composer', () => {
   it('hero phase renders no width handles (no transcript to size)', () => {
     const b = mount(sessionSnapshotOf({ blank: true }))
     expect(b.view.container.querySelector('[data-width-handle]')).toBeNull()
+  })
+})
+
+// ── abcd-attention-landing-1206 分期5：新建面板【C ⬇️】默认档 ──
+describe('新建面板 C 档（abcd-1206 分期5）', () => {
+  beforeEach(() => {
+    vi.mocked(setSessionAttentionTier).mockClear()
+    vi.mocked(setSessionAttentionTier).mockResolvedValue(true)
+  })
+
+  const heroAnchor = (b: ReturnType<typeof mount>) =>
+    b.view.container.querySelector<HTMLButtonElement>('[data-tier]')
+
+  it('默认态显 C（无记忆：每次打开恒 C，记住上次选择 = 打回）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const anchor = heroAnchor(b)!
+    expect(anchor).toBeTruthy()
+    expect(anchor.getAttribute('data-tier')).toBe('C')
+    expect(anchor.getAttribute('aria-label')).toContain('C')
+    expect(anchor.textContent).toContain('C') // 面字 C ＋ ⬇️ 箭头
+    expect(anchor.type).toBe('button')
+    expect(vi.mocked(setSessionAttentionTier)).not.toHaveBeenCalled()
+
+    // 选 A 后按钮面翻 A（只作用本次新建）……
+    fireEvent.click(anchor)
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+
+    // ……但卸载重开的新面板仍是 C —— 无记忆（反例判据：记住上次选择 = 打回）。
+    b.view.unmount()
+    const fresh = mount(sessionSnapshotOf({ blank: true }))
+    expect(heroAnchor(fresh)?.getAttribute('data-tier')).toBe('C')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+  })
+
+  it('选 A 建出的会话标签 = A（写面只走会话日志单写者，视图层零写）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    fireEvent.click(heroAnchor(b)!)
+    // 四档菜单文案 = 拍板原话（A 注意力热 · 立刻要处理 …）。
+    expect(b.view.getByRole('menuitem', { name: /注意力热/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /稍后要看/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /正常（默认）/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /先放放/ })).toBeTruthy()
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    // 单写者：唯一一次写 = setSessionAttentionTier(SID, 'A')（裁定① 单源）。
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+    expect(b.view.queryByRole('menu')).toBeNull() // 选后即关
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
+  })
+
+  it('直发（不碰按钮）标签 = C：发送不被打断、零写面（fail-open 按 C 归组）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('C')
+    const box = b.view.getByRole('textbox')
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    // 不阻断发送：sink 照常收到草稿。
+    expect(b.sink).toHaveBeenCalledWith('ordinary draft', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+    // 零写面：没碰按钮就没有 stamp —— 会话标签走缺省 C（fail-open 的 C 由
+    // tree.client.spec「全 C 输入」断言同链路证明：缺省投影读 C）。
+    expect(vi.mocked(setSessionAttentionTier)).not.toHaveBeenCalled()
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('C')
+  })
+
+  it('按钮不挡输入焦点（type=button、选档后输入仍可聚焦可发送）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const box = b.view.getByRole('textbox')
+    act(() => { box.focus() })
+    expect(document.activeElement).toBe(box)
+
+    fireEvent.click(heroAnchor(b)!)
+    expect(b.view.getByRole('menu')).toBeTruthy()
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    expect(b.view.queryByRole('menu')).toBeNull()
+
+    // 选档不把焦点困在按钮/菜单里：输入照常可聚焦。
+    act(() => { box.focus() })
+    expect(document.activeElement).toBe(box)
+    // 且发送通路完好（选档不阻断发送）。
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    expect(b.sink).toHaveBeenCalledWith('ordinary draft', [], 'queue', expect.any(AbortSignal), expect.any(Function))
   })
 })
