@@ -6,7 +6,7 @@ import {
   setSessionAttentionTier,
   type AttentionTier,
 } from '@deepseek-ai/dsh-api-session-controller/client'
-import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
@@ -48,7 +48,9 @@ export function ConversationContent(props: ConversationContentProps) {
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
   const pickerAnchor = useRef<HTMLButtonElement>(null)
 
-  // 新建面板【C ⬇️】分组按钮 (abcd-attention-landing-1206 分期5, 1202 §十一#9):
+  // 新建面板【C ▾】分组按钮 (abcd-attention-landing-1206 分期5, 1202 §十一#9;
+  // 下拉箭头 = 工作区 chip 同款 chevron —— 用户 2026-12-09 实机反馈裁定弃 ⬇️
+  // emoji、改普通下拉按钮, abcd-tier-ui-1209 迭代):
   // the create-time attention tier. 无记忆 — every fresh 新建 attempt starts at
   // C, so the state resets on a Session switch (the `activity` reset-on-switch
   // pattern), EXCEPT the cold leg undefined → id: that is the same attempt's
@@ -188,12 +190,13 @@ export function ConversationContent(props: ConversationContentProps) {
         onClick={() => { setPickerOpen(open => !open) }}
         t={t}
       />
-      {/* 新建面板【C ⬇️】分组按钮 (abcd-attention-landing-1206 分期5, 1202
-          §十一#9): sits right of the workspace chip, opens the four-tier menu
-          (文案 = 拍板原话), 无记忆 (state resets per 新建 attempt), 选档只作用
-          本次新建 (stamped through the Host's single writer), 不阻断发送 —
-          type="button" keeps it out of the composer's submit path and it never
-          takes focus from the input. */}
+      {/* 新建面板【C ▾】分组按钮 (abcd-attention-landing-1206 分期5, 1202
+          §十一#9; 箭头 = 工作区 chip 同款 chevron 图标, abcd-tier-ui-1209 用户
+          2026-12-09 反馈弃 ⬇️ emoji): sits right of the workspace chip, opens
+          the four-tier menu (文案 = 拍板原话), 无记忆 (state resets per 新建
+          attempt), 选档只作用本次新建 (stamped through the Host's single
+          writer), 不阻断发送 — type="button" keeps it out of the composer's
+          submit path and it never takes focus from the input. */}
       <Menu
         open={heroTierMenuOpen}
         onClose={() => { setHeroTierMenuOpen(false) }}
@@ -220,7 +223,7 @@ export function ConversationContent(props: ConversationContentProps) {
             onClick={() => { setHeroTierMenuOpen(v => !v) }}
           >
             <span className={clsx(css.heroTierFace, css[`heroTier${heroTier}`])} aria-hidden="true">{heroTier}</span>
-            <span className={css.heroTierCaret} aria-hidden="true">⬇️</span>
+            <IconChevronDownOutlineRegular className={css.heroTierCaret} size={12} />
           </button>
         )}
       />
