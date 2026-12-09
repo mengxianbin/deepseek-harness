@@ -889,8 +889,8 @@ describe('real Loader composition', () => {
     // The 401 fence models the production auth exit: a request arriving
     // without a token must still leave one `[ts] access …` journal line on
     // stdout, the stream the launcher captures as the host log.
-    server.register({ kind: 'exact', path: '/fence', handler: (_req, res) => { res.writeHead(401); res.end('no token\n') } })
-    server.register({ kind: 'exact', path: '/ok', handler: (_req, res) => { res.writeHead(200); res.end('OK') } })
+    server.register({ auth: 'anonymous', kind: 'exact', path: '/fence', handler: (_req, res) => { res.writeHead(401); res.end('no token\n') } })
+    server.register({ auth: 'anonymous', kind: 'exact', path: '/ok', handler: (_req, res) => { res.writeHead(200); res.end('OK') } })
     const written: string[] = []
     const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
       written.push(String(chunk))

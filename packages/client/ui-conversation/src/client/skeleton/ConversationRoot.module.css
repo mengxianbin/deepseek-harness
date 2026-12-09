@@ -756,3 +756,64 @@
 .embeddedBody[data-content-phase='settling'] .composerSeat {
   visibility: hidden;
 }
+
+/* abcd-attention-landing-1206 分期5: 新建面板【C ⬇️】分组按钮 (1202 §十一#9) —
+   right of the workspace chip on the hero row; the face wears the tier color
+   through the attention-tier aliases (ui-theme color-tokens gate: feature
+   styles stay on alias tokens), 绿禁 (no green face), 只出深色版. The button is
+   a plain type=button outside the composer's form path, so it never blocks
+   sending or the input's focus. */
+.heroTierButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding-inline: 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.heroTierButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.heroTierFace {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 3px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--dsw-alias-label-on-color);
+}
+
+.heroTierA {
+  background: var(--dsw-alias-attention-tier-a);
+}
+
+.heroTierB {
+  background: var(--dsw-alias-attention-tier-b);
+  color: var(--dsw-alias-attention-tier-b-ink);
+}
+
+.heroTierC {
+  background: var(--dsw-alias-attention-tier-c);
+}
+
+.heroTierD {
+  background: var(--dsw-alias-attention-tier-d);
+}
+
+.heroTierCaret {
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary);
+}

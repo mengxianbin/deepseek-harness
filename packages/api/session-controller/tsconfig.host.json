@@ -23,6 +23,7 @@
     "src/repair-signals.ts",
     "src/alert-inbox.ts",
     "src/alert-inbox-route.ts",
+    "src/attention-tier.ts",
     "src/history.ts",
     "src/history/controller.ts",
     "src/history/listener.ts",

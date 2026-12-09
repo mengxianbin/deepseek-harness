@@ -295,13 +295,13 @@ export class BrowserAuth {
     // The first activation publishes itself process-wide: the Connection
     // `/refresh` route re-issues through this owner, so a later create (a test
     // helper, a Token reload) never swaps the configured cookie window
-    // underneath the page heartbeat. The Context identity check is realm-safe
-    // rather than `instanceof`: a composition whose application context comes
-    // from source while plugins load built artifacts (the web e2e scaffold)
-    // yields a Context from another class instance, and a cross-realm
-    // `instanceof` silently skipped the publish, turning every page heartbeat
-    // into a structured 401. `Context.is` reads the `Symbol.for('cordis.is')`
-    // prototype marker, which both realms share.
+    // underneath the page heartbeat.
+    // Brand check, not instanceof: the test/scaffold graph can hold a second
+    // copy of cordis (vite tsconfigPaths resolves src while the loader's
+    // native resolution lands on lib), and instanceof silently fails across
+    // module instances — skipping the publish leaves the /refresh route's
+    // ctx.get('browserAuth') undefined (401 unauthorized). Context.is reads
+    // the global Symbol.for('cordis.is') brand and works across instances.
     if (Context.is(processOwner) && processOwner.get('browserAuth') === undefined) {
       processOwner.provide('browserAuth', auth)
     }

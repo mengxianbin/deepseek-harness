@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
@@ -434,6 +435,23 @@ describe('workspace browser rows', () => {
     // …and zero overall removes the badge entirely.
     view.rerender(<ProjectRowItem group={group(0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     expect(screen.queryByRole('img', { name: /待裁决/ })).toBeNull()
+  })
+
+  it('A 会话红黄徽标全量数字（fmtN 不截断、v+h 双显，abcd-1206 分期3）', () => {
+    // 设计 §十一#5: A 档（注意力热）的红/黄计数徽标全量恒显 —— 大数逐位落地，
+    // 无 99+ / 1.2k 式截断；红黄双段同徽标并立（双显），不折叠不淡出。
+    const group: GroupNode = {
+      key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
+      sessionCount: 12345, queuedRed: 1234, queuedYellow: 5678, expanded: true, containsCurrent: false, sessions: [],
+    }
+    render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const badge = screen.getByRole('img', { name: '待裁决 1234 · 待回话 5678' })
+    expect(badge.querySelector('[data-attention="failed"]')?.textContent).toBe('1234')
+    expect(badge.querySelector('[data-attention="pending"]')?.textContent).toBe('5678')
+    expect(badge.textContent).toContain('1234')
+    expect(badge.textContent).toContain('5678')
+    // 会话总数同口径全量（同一 fmtN 无截断约定）。
+    expect(screen.getByRole('img', { name: '12345 个会话' })).toBeTruthy()
   })
 
   it('shows the session total left of the attention counts, dot-marked, zero kept visible (session-count-badge-1122)', () => {
@@ -1827,6 +1845,52 @@ describe('session row decoration seats', () => {
     expect(segmentsOf(view.container)).toEqual(['slot', 'title', 'rowActions'])
     expect(view.container.querySelector('[class*="rowResting"]')).toBeNull()
     expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
+  })
+
+  it('静息行尾 = 分组章 + 档位钮两常驻（无空槽无条件位，abcd-1206 分期3）', () => {
+    const renderSlot = seatSpy()
+    const view = renderRow(idle, renderSlot)
+    const pair = () => [...(view.container.querySelector('[class*="rowTrailing"]')?.children ?? [])]
+    // 恒双 = 亮分组章（ABCD 色章, data-tier）+ 暗档位钮（trailing seat 槽位）：
+    // 静息行上恰好两员、次序章在前钮在后。
+    expect(pair()).toHaveLength(2)
+    expect(pair()[0]?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+    expect(pair()[0]?.getAttribute('role')).toBe('img')
+    expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
+    // 无条件位：翻遍行旗（归档/置顶/已读/失败/运行中）恒是这两员——
+    // 行尾出现第三个常驻控件或任一员条件性消失 = 打回。
+    // 元素逐个按 SessionNode 上下文类型检查（联合数组会把字面量 `true` 拓宽成 boolean）。
+    const flagFlips: readonly SessionNode[] = [
+      { ...idle, archived: true },
+      { ...idle, pinned: true },
+      { ...idle, readMarked: true },
+      { ...idle, failed: true },
+      { ...idle, running: true },
+    ]
+    for (const node of flagFlips) {
+      view.rerender(<SessionNodeItem node={node} currentId={undefined} now={0}
+        onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+      expect(pair()).toHaveLength(2)
+      expect(pair()[0]?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+      expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
+    }
+    // 空行整段不渲染（无空槽 = absent，不是空盒；与五段恒定断言同口径）。
+    view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
+      onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
+  })
+
+  it('行高 32px 零变（分组章自持尺寸、不改行高，abcd-1206 分期3）', () => {
+    // jsdom 不级联样式表：直读 Rows.module.css 源文本 —— 行高规则仍是 32px
+    // （零变），分组章带自己的高度（chip 自持）而非借行高撑位。
+    // jsdom 下 import.meta.url 非 file scheme，按仓根相对路径读（vitest cwd = 仓根；
+    // 同 alert-inbox-badge.client.spec.tsx 先例）.
+    const css = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.module.css', 'utf8')
+    const rowBlocks = [...css.matchAll(/\.sessionRow\s*\{[^}]*\}/g)].map(match => match[0])
+    expect(rowBlocks.some(block => /height:\s*32px/.test(block))).toBe(true)
+    const chipBlocks = [...css.matchAll(/\.tierChip\s*\{[^}]*\}/g)].map(match => match[0])
+    expect(chipBlocks).toHaveLength(1)
+    expect(/height:\s*\d+px/.test(chipBlocks[0]!)).toBe(true)
   })
 
   it('opens a focused row with Enter or Space without handling its action buttons', () => {
