@@ -96,12 +96,19 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
   // covers a pre-p50 state key; the no-data face shows `--`, never a
   // fabricated reading.
   const p50 = loop.dataMs === null || loop.p50 == null ? '--' : formatDelay(loop.p50)
+  // The single-core CPU reading rides the hover as its THIRD line
+  // (cpu-hover-live-1209;裁定 T3 = 「药丸不变，cpu% 只加 hover」): the ratio
+  // already travels the shared pull as `elu` (server-side `host_cpu_ratio`),
+  // so this seat only renders it — body, the single lamp and the 250/2000 p99
+  // criteria all stay untouched (⛔ no threshold copy, no second face).
+  const cpu = `${Math.round(loop.elu * 100)}%`
   const light = t(LIGHT_KEYS[loop.light])
   return (
     <Tooltip
       label={() => [
         t('eventLoop.pill.label', { value, light }),
         t('eventLoop.pill.p50', { p50 }),
+        t('eventLoop.pill.cpu', { cpu }),
         t('eventLoop.pill.tooltip'),
       ].join('\n')}
       delayMs={500}
