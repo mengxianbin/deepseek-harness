@@ -518,7 +518,7 @@ function buildQuanta(repositoryRoot: string): SplitQuantum[] {
     label: `host slice ${config}`,
     display: `tsc -b ${config}`,
     command: process.execPath,
-    args: ['--max-old-space-size=6144', tscPath, '-b', config],
+    args: ['--max-old-space-size=3072', tscPath, '-b', config],
     independent: true,
   }))
   const clientSlices: SplitQuantum[] = CLIENT_SLICE_CONFIGS.map(config => ({
@@ -526,7 +526,7 @@ function buildQuanta(repositoryRoot: string): SplitQuantum[] {
     label: `client slice ${config}`,
     display: `tsc -b ${config}`,
     command: process.execPath,
-    args: ['--max-old-space-size=6144', tscPath, '-b', config],
+    args: ['--max-old-space-size=3072', tscPath, '-b', config],
     independent: true,
   }))
   return [...contract, ...hostSlices, ...clientSlices]

@@ -4,7 +4,7 @@
  * 用法：`pnpm exec tsx scripts/absorb.ts`
  *
  * 对每份 `tsconfig.split.<f>.json`：循环（≤5 轮）spawn 子 tsc（`node
- * --max-old-space-size=6144 <repo>/node_modules/typescript/bin/tsc -b <cfg>`），
+ * --max-old-space-size=3072 <repo>/node_modules/typescript/bin/tsc -b <cfg>`），
  * 解析 `error TS6307: File '<path>' is not listed` → 绝对路径转仓相对 → 并入该片
  * `include`（去重，重写 JSON 配置：配置无注释，直接 `JSON.stringify(cfg, null, 2)`）
  * → 下一轮；无新 6307 即收敛，最后一轮输出 = 残余错误记录。车引文件

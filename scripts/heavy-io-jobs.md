@@ -64,7 +64,7 @@
 
 1. **块间交接**：每块独立走闸（独立进程 = 独立 pid），块 A `release` → 块 B `acquire`，history.log 出现不同 pid 的 acquire/release 交接行即为锁易主证据。
 2. **插队窗口**：拆分的收益不止避收割——块间锁空窗允许小单（staged lint 等 hot-path）插入排队，整活不再独占机器数小时。
-3. **地板协同**：开火前读 avail ≥3450MB（聚合腿绿窗）或 ≥1611MB（普通闸）；红窗内块留队（floor-red 留队至绿，处置 A）。
+3. **地板协同**：**2026-12-09 起闸侧地板准入已退役**（`heavyio-floor-retire-1207`，`scripts/heavy-io-gate.ts:48`/`:864`「起闸不读内存，水位管理全归冻结」）——原「开火前读 avail ≥3450MB（聚合腿绿窗）或 ≥1611MB（普通闸）」判据随卸，**水位管理全归冻结**（档1 黄 段边界协作停 / 档2 杀 / E7·E4 冻醒）。**块留队的现行判据** = 冻结档1 信号在场（`tier1SignalFile` 存在）→ `tier1-hold … holding the queue`（`heavy-io-gate.ts:864-874`），信号撤则放行；闸自身零内存读数。
 4. **死因留痕**：每块的 exit 路径 + 内存快照落 die-log（腿①），块被收割时 kill-audit 交叉引用给出 killedBy + tier——拆分块若仍被杀，说明块定标错了，回表修上界。
 
 ## 四、拆分跑通证据（机检B 回填，2026-11-28 实跑）
