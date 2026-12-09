@@ -344,14 +344,69 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
   if (left.size !== right.size) return false
   for (const [id, status] of left) {
     const candidate = right.get(id)
+    // Every field `publishStatus` folds into a row has to be compared here
+    // (statusdot-fold-gate-1209): this gate is the only thing standing between
+    // a fork-only change and the rows. The fork side's twin
+    // (`ui-session/src/client/index.ts` `sameSessionStatus`) already compares
+    // all of them; this face used to compare five, so a background-job count, a
+    // completion-outcome refinement, the wake-up mark, the archive-seal verdict
+    // or the staleness ring changed underneath a still-published snapshot and
+    // the row kept painting the last seat it heard about — until an unrelated
+    // fact changed somewhere in the table and the whole map went out at once,
+    // which is what made the status icon jump on its own.
     if (candidate === undefined
       || candidate.running !== status.running
       || candidate.pendingInteraction !== status.pendingInteraction
       || candidate.completionUnread !== status.completionUnread
       || candidate.completionFailed !== status.completionFailed
+      || candidate.completionOutcome !== status.completionOutcome
+      || candidate.completionInterrupted !== status.completionInterrupted
+      || candidate.activeJobCount !== status.activeJobCount
+      || candidate.pendingWakeup !== status.pendingWakeup
+      || candidate.statusStale !== status.statusStale
+      || candidate.heartbeatStale !== status.heartbeatStale
+      || candidate.heartbeatStaleSeconds !== status.heartbeatStaleSeconds
       // 点名不改态 (collab step3 §四): the row-end read mark must flush on its
       // own — the open path no longer flips completionUnread to carry it.
-      || candidate.readMarked !== status.readMarked) return false
+      || candidate.readMarked !== status.readMarked
+      || !sameReceipt(candidate.deliverableReceipt, status.deliverableReceipt)
+      || !sameSeal(candidate.seal, status.seal)) return false
   }
   return true
+}
+
+/**
+ * Field-wise deliverable-receipt equality: the fold rebuilds the receipt object
+ * on every publish, so identity would report a change that carries none.
+ * @param left - receipt from the published snapshot.
+ * @param right - receipt freshly folded from the fork row.
+ * @returns whether both carry the same verdict, summary, and evidence anchors.
+ */
+function sameReceipt(
+  left: SessionDeliverableReceipt | undefined,
+  right: SessionDeliverableReceipt | undefined,
+): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  if (left.verdict !== right.verdict || left.summary !== right.summary) return false
+  if (left.evidence === right.evidence) return true
+  if (left.evidence === undefined || right.evidence === undefined) return false
+  return left.evidence.length === right.evidence.length
+    && left.evidence.every((anchor, index) => anchor === right.evidence?.[index])
+}
+
+/**
+ * Field-wise archive-seal equality, mirroring the fork side's `sameSeal`
+ * (`ui-session/src/client/index.ts`): the fold passes the fork row's object
+ * through unchanged, so identity already covers the common path.
+ * @param left - seal from the published snapshot.
+ * @param right - seal freshly folded from the fork row.
+ * @returns whether both carry the same verdict, detail, and follow-up count.
+ */
+function sameSeal(left: SessionSealState | undefined, right: SessionSealState | undefined): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return left.verdict === right.verdict
+    && left.detail === right.detail
+    && left.followUpCount === right.followUpCount
 }
