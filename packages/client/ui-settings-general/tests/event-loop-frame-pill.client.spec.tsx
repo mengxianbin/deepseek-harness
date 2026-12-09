@@ -214,3 +214,41 @@ describe('EventLoopFramePill hover p50 (freshness-pill-1201)', () => {
     expect(pill.textContent).not.toContain('p99')
   })
 })
+
+describe('EventLoopFramePill hover CPU (cpu-hover-live-1209)', () => {
+  it('carries the single-core CPU reading in the hover text with the body untouched', async () => {
+    // 判据① 三断言：hover 含 CPU 读数 + 药丸仍恰一灯 + body 仍零 p50 文字。
+    // 裁定 T3 = 「药丸不变，cpu% 只加 hover」——CPU 是 hover 第三行，不进 body。
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    vi.stubGlobal('fetch', vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse(VALID_LOOP)
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    )))
+
+    const { container } = render(<EventLoopFramePill t={t} />)
+    const pill = await waitFor(() => {
+      const node = container.querySelector('[data-event-loop-pill]')
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.focus(pill)
+    const bubble = container.querySelector('[role="tooltip"]')
+    expect(bubble).not.toBeNull()
+    const hover = bubble?.textContent ?? ''
+    // ① hover 含 CPU 读数：VALID_LOOP.elu = 0.12 → Math.round(0.12 * 100) = 12%.
+    expect(hover).toContain('12%')
+    expect(hover).toContain('CPU')
+    // ② 反例判据（禁双灯）: exactly ONE lamp element on the pill body.
+    expect(pill.querySelectorAll('[class*="dot"]')).toHaveLength(1)
+    // ③ body 零改：单值、零百分位文字（p50 只活在 hover）。
+    expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
+    expect(pill.textContent).not.toContain('p50')
+    expect(pill.textContent).not.toContain('12%')
+  })
+})

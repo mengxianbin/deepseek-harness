@@ -130,8 +130,15 @@ const SEAL_CHECK_ROUTE = '/api/dsh-session-archive/seal-check'
 /** Same-origin ledger write-back the plugin host half serves (contract C4). */
 const ARCHIVE_OVERRIDE_ROUTE = '/api/dsh-session-archive/archive-override'
 
-/** Request ceiling: a stalled seal service must not hold the archive click hostage. */
-const SEAL_GATE_TIMEOUT_MS = 5_000
+/**
+ * Request ceiling: a stalled seal service must not hold the archive click hostage.
+ *
+ * 15s 兜底上限（archive-stall-fix-1209 第③项）：服务端 `seal-check` 实测 11.35–12.57s
+ * （2026-12-09 实读，热 11.35 / 冷 12.57，无跨请求缓存），旧 5s 预算永远等不到判决、
+ * 每次点击都白等 5 秒后 fail-open。15s ≥ 实测 p95 12.57s 并留余量；待服务端降本
+ * （总单①）把常态压进预算后再回落。taskRef: content/tech/ai/dsh/tasks.md#archive-stall-fix-1209
+ */
+const SEAL_GATE_TIMEOUT_MS = 15_000
 
 /** The known verdict vocabulary, for response parsing. */
 const VERDICTS: ReadonlySet<SessionSealVerdict> = new Set<SessionSealVerdict>([

@@ -259,7 +259,13 @@ describe('requestSealCheck (contract C1)', () => {
           init?.signal?.addEventListener('abort', () => { reject(new Error('aborted by the ceiling')) })
         })))
       const pending = requestSealCheck([sid('one')])
+      let settled = false
+      void pending.then(() => { settled = true })
+      // The old 5s budget is retired (archive-stall-fix-1209): past it the
+      // request must still be alive — the server needs 11.35–12.57s (2026-12-09).
       await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(await pending).toBeNull()
       expect(spy).toHaveBeenCalledWith('seal check rejected:', expect.any(Error))
     } finally {
@@ -303,7 +309,12 @@ describe('postArchiveOverride (contract C4)', () => {
           init?.signal?.addEventListener('abort', () => { reject(new Error('aborted by the ceiling')) })
         })))
       const pending = postArchiveOverride({ ids: [sid('one')], mode: 'note', seal: 'stale' })
+      let settled = false
+      void pending.then(() => { settled = true })
+      // Same shared ceiling as the seal check (archive-stall-fix-1209): alive past 5s.
       await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(await pending).toBe(false)
       expect(spy).toHaveBeenCalledWith('archive override write-back rejected:', expect.any(Error))
     } finally {

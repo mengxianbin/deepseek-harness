@@ -1,7 +1,9 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { ISessions, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionSealState } from '@deepseek-ai/dsh-api-session-controller/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionPendingInteraction, SessionStatus as HostSessionStatus } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionReadSnapshot } from '../src/client/model.ts'
@@ -18,7 +20,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-function bench() {
+function bench(forkTable?: HostObservable<ReadonlyMap<SessionId, HostSessionStatus>>) {
   const ctx = new Context()
   roots.push(ctx)
   let statusListener: ((id: SessionId, running: boolean) => void) | undefined
@@ -44,7 +46,7 @@ function bench() {
     getSnapshot: () => model().getSnapshot(),
   }
   const create = (scope: Context = ctx, catalog: Pick<ISessions, 'list' | 'binding'> = sessions) => {
-    latest = new UiSessionStatus(scope, catalog, pending)
+    latest = new UiSessionStatus(scope, catalog, pending, forkTable)
     latest.reading.replace([])
     return latest
   }
@@ -296,5 +298,70 @@ describe('session-status apply', () => {
     const provided: unknown = b.ctx.get('uiSession.sessionStatus')
     if (!(provided instanceof UiSessionStatus)) throw new Error('uiSession.sessionStatus is not provided')
     expect(root.hooks.sessionStatus.getSnapshot()).toBe(provided.getSnapshot())
+  })
+})
+
+/**
+ * 折叠面发布闸门（statusdot-fold-gate-1209）：`UiSessionStatus` 把 fork 引擎的 14 个字段
+ * 折进它发布的每一行，但同文件的相等闸门只比其中 5 个 —— 其余字段**单独**变化时
+ * `publishStatus()` 直接 return，会话行继续画上一帧的座位，直到任何一行的那 5 个字段之一
+ * 变了（整表闸门）才一起刷新。下面四条各锁一个被漏掉的字段族。
+ */
+describe('fold publish gate (statusdot-fold-gate-1209)', () => {
+  const gateId = sessionId('gate')
+  // The fork row's own type: `completionFailed` is not on it — the fold derives
+  // that flag from the reading record, so a fork row can neither carry nor clear it.
+  const base: HostSessionStatus = { running: false, pendingInteraction: undefined, completionUnread: false }
+
+  /** One table whose fork engine holds one row for one Session; `set` drives the gate with a fork-only change. */
+  function gated(row: HostSessionStatus) {
+    const fork = createSnapshotStore<ReadonlyMap<SessionId, HostSessionStatus>>(new Map([[gateId, row]]))
+    const b = bench(fork)
+    b.row(gateId)
+    const service = b.status()
+    const changed = vi.fn()
+    service.subscribe(changed)
+    return { service, changed, set: (next: HostSessionStatus) => { fork.set(new Map([[gateId, next]])) } }
+  }
+
+  it('publishes a fork-only background-job count change', () => {
+    const g = gated(base)
+    expect(g.service.getSnapshot().get(gateId)?.activeJobCount).toBeUndefined()
+
+    g.set({ ...base, activeJobCount: 2 })
+
+    expect(g.changed).toHaveBeenCalled()
+    expect(g.service.getSnapshot().get(gateId)?.activeJobCount).toBe(2)
+  })
+
+  it('publishes a fork-only completion outcome refinement', () => {
+    const g = gated({ ...base, completionUnread: true, completionOutcome: 'completed' })
+    expect(g.service.getSnapshot().get(gateId)?.completionOutcome).toBe('completed')
+
+    g.set({ ...base, completionUnread: true, completionOutcome: 'failed' })
+
+    expect(g.changed).toHaveBeenCalled()
+    expect(g.service.getSnapshot().get(gateId)?.completionOutcome).toBe('failed')
+  })
+
+  it('publishes a fork-only wake-up mark and archive seal verdict', () => {
+    const seal: SessionSealState = { verdict: 'PASS', detail: 'commit 1a2b3c4' }
+    const g = gated(base)
+    expect(g.service.getSnapshot().get(gateId)?.pendingWakeup).toBeUndefined()
+
+    g.set({ ...base, pendingWakeup: true, seal })
+
+    expect(g.changed).toHaveBeenCalled()
+    expect(g.service.getSnapshot().get(gateId)).toMatchObject({ pendingWakeup: true, seal })
+  })
+
+  it('publishes a fork-only heartbeat staleness ring with its age', () => {
+    const g = gated(base)
+    expect(g.service.getSnapshot().get(gateId)?.heartbeatStale).toBeUndefined()
+
+    g.set({ ...base, heartbeatStale: true, heartbeatStaleSeconds: 42 })
+
+    expect(g.changed).toHaveBeenCalled()
+    expect(g.service.getSnapshot().get(gateId)).toMatchObject({ heartbeatStale: true, heartbeatStaleSeconds: 42 })
   })
 })
