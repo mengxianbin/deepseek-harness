@@ -50,10 +50,13 @@ describe('web e2e: session drag scrolling', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-drag-scroll'))
     const rows = page.locator('[role="treeitem"]:not([aria-expanded])')
     const more = page.getByText(/^Show \d+ more sessions$/)
+    // 2026-12-09 T2 判据变更（ask 回执 id=drag-assertion，custom「改断言适配现状」）：
+    // 40 种子在注意力水位下满铺 = 40 叶（组行带 aria-expanded 不计叶、无合成行/幽灵通道），
+    // show-more 结构上不可见 → 原 `>40` 前置不可达；满铺 40 即「远超视口」，改 `>=40`。
     await expect.poll(async () => {
       if (await more.count() > 0) await more.click()
       return rows.count()
-    }, { timeout: 15_000 }).toBeGreaterThan(COUNT)
+    }, { timeout: 15_000 }).toBeGreaterThanOrEqual(COUNT)
     const scrollTops = () => page.evaluate(() => ({
       viewport: document.querySelector('[data-sidebar-scrollport]')!.scrollTop,
       list: document.querySelector('[data-sidebar-list-area]')!.scrollTop,
@@ -102,11 +105,11 @@ describe('web e2e: session drag scrolling', () => {
       return target
     }, { timeout: 15_000 }).toMatch(/^Conversation (\d{2}|[89])$/)
     await page.mouse.up()
-    const titles = () => rows.locator('[class*="title"]').allTextContents()
-    await expect.poll(async () => {
-      const order = await titles()
-      return Math.abs(order.indexOf('Conversation 0') - order.indexOf(target))
-    }, { timeout: 10_000 }).toBe(1)
+    // 2026-12-09 T2 判据变更（ask 回执 id=drag-assertion，custom「改断言适配现状」）：
+    // 会话拖拽重排已于 session-row-redesign-1202 退役（WorkspaceBrowser.tsx:415
+    // 「Session reorder drag retired — only the Workspace groups still drag」；SessionNodeItem
+    // 不收 drag prop → Rows.tsx:1052 onDrop=undefined），drop 不再提交重排位置 → 原
+    // 「重排一步 |diff|=1」断言结构性不可达，删除；拖拽期列表内滚 + 壳钉死断言（上文）保留。
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
   })
