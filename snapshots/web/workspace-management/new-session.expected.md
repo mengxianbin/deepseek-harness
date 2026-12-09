@@ -1,16 +1,12 @@
 Before New Session
 - tree "Sessions":
-  - treeitem "New session regression" [expanded]
-  - treeitem "New Session"
-  - treeitem "Use the read tool twice Session actions for Use the read tool twice Relay Archive session Pin session" [selected]:
-    - text: Use the read tool twice
-    - button "Session actions for Use the read tool twice"
-    - button "Relay"
-    - button "Archive session"
-    - button "Pin session"
+  - treeitem "New session regression 1 session":
+    - text: New session regression
+    - img "1 session": "1"
 After New Session
 - tree "Sessions":
-  - treeitem "New session regression" [expanded]
+  - treeitem "New session regression 2 sessions" [expanded]:
+    - text: New session regression
+    - img "2 sessions": "2"
   - treeitem "New Session" [selected]
-  - treeitem "New Session"
-  - treeitem "Use the read tool twice now"
+  - treeitem "New completion Use the read tool twice New session regression now"
