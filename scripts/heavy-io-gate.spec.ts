@@ -267,6 +267,15 @@ describe('heavy-io gate wiring', () => {
       ['test', 'pnpm run build:native-system && vitest run --config vitest.fast.config.ts'],
       ['test:all', 'pnpm run build:native-system && vitest run'],
       ['test:coverage', 'pnpm run build:native-system && vitest run --coverage'],
+      // heavy-test-split-1202 (2026-12-09, T2 receipt t2-package-json「1. 三处都
+      // 授权」): the last bare test-family keys closed behind the gate. Each
+      // `inner` below is the pre-wrap original byte-for-byte, so the `toBe`
+      // above doubles as the reverse assertion that the inner never drifted.
+      ['test:coverage:partitioned', 'tsx scripts/run-coverage-partitions.ts'],
+      ['test:bench', 'npm run build:bench && npm run build:web && npm run test:bench:built'],
+      ['test:bench:built', 'tsx scripts/run-bench-suite.ts'],
+      ['test:bench:memory', 'tsx scripts/run-memory-pressure-bench.ts'],
+      ['test:docs', 'tsx scripts/run-gates.ts doc-quick'],
       // FORK dsh-local (heavy-gate-expand1-1103): build-family bare keys closed
       // behind the gate (错峰裁决 C · 缺口 G1 扩闸第一批). Each `inner` below is
       // the pre-wrap original byte-for-byte — the `toBe` above therefore doubles
@@ -353,8 +362,12 @@ describe('heavy-io gate wiring', () => {
     // The CI gate graph consumes these originals verbatim (ci-workflow/run-gates
     // contracts), so the gated entries must stay separate keys.
     expect(packageScripts.typecheck).toBe('tsx scripts/build.ts --scope typecheck')
-    expect(packageScripts['test:coverage:partitioned']).toBe('tsx scripts/run-coverage-partitions.ts')
-    expect(packageScripts['test:gui']).toBe('vitest run packages/client packages/host')
+    // heavy-test-split-1202 (2026-12-09): `test:coverage:partitioned` is now a
+    // gate-wrapped key, so its original is pinned by the wiring list above
+    // (reverse completeness) instead of by a bare-value assertion here; `test:gui`
+    // points at its existing gated twin (改指孪生), whose inner is pinned at
+    // ['heavy:test:gui', …] above.
+    expect(packageScripts['test:gui']).toBe('pnpm run heavy:test:gui')
     expect(packageScripts['build:lib']).toBe('pnpm run build:lib:host && pnpm run build:lib:client')
     // a61a221001 wrapped build:lib:host in the build-stamp runner and moved it
     // to `tsc -p` (the host face compiles under node's size cap, not tsc -b);
