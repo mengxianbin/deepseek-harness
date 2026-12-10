@@ -75,13 +75,16 @@ export function ConversationContent(props: ConversationContentProps) {
   }, [sessionId])
   useEffect(() => {
     if (pendingTierStamp === undefined || sessionId === undefined) return
-    void setSessionAttentionTier(sessionId, pendingTierStamp)
+    // Audit face (attention-tier-audit-1210): this cold-leg flush is exactly
+    // the write that arrives "by itself" seconds after create — label it so
+    // the access line can name it apart from an inline pick.
+    void setSessionAttentionTier(sessionId, pendingTierStamp, { source: 'ui-conversation/hero-tier-pending' })
     setPendingTierStamp(undefined)
   }, [pendingTierStamp, sessionId])
   const pickHeroTier = (tier: AttentionTier): void => {
     setHeroTier(tier)
     setHeroTierMenuOpen(false)
-    if (sessionId !== undefined) void setSessionAttentionTier(sessionId, tier)
+    if (sessionId !== undefined) void setSessionAttentionTier(sessionId, tier, { source: 'ui-conversation/hero-tier-pick' })
     else setPendingTierStamp(tier)
   }
 

@@ -1914,7 +1914,7 @@ describe('session row decoration seats', () => {
     expect(onOpen).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('menuitem', { name: /^B$/ }))
     // 单写者：唯一一次写 = setSessionAttentionTier(id, 'B')（无 refresh 源 → 第三参 undefined）。
-    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(idle.id, 'B', undefined)
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(idle.id, 'B', { source: 'ui-workspace/row-chip' })
     expect(view.container.querySelector('[role="menu"]')).toBeNull()
     expect(chip.getAttribute('aria-expanded')).toBe('false')
     expect(onOpen).not.toHaveBeenCalled()
