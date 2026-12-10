@@ -1146,13 +1146,13 @@ describe('新建面板 C 档（abcd-1206 分期5）', () => {
     fireEvent.click(anchor)
     fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
     expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
-    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
 
     // ……但卸载重开的新面板仍是 C —— 无记忆（反例判据：记住上次选择 = 打回）。
     b.view.unmount()
     const fresh = mount(sessionSnapshotOf({ blank: true }))
     expect(heroAnchor(fresh)?.getAttribute('data-tier')).toBe('C')
-    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
   })
 
   it('选 A 建出的会话标签 = A（写面只走会话日志单写者，视图层零写）', () => {
@@ -1165,7 +1165,7 @@ describe('新建面板 C 档（abcd-1206 分期5）', () => {
     expect(b.view.getByRole('menuitem', { name: /先放放/ })).toBeTruthy()
     fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
     // 单写者：唯一一次写 = setSessionAttentionTier(SID, 'A')（裁定① 单源）。
-    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
     expect(b.view.queryByRole('menu')).toBeNull() // 选后即关
     expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
   })
