@@ -22,6 +22,7 @@ import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconCloseFillRegular,
+  IconEllipsisOutlineRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
@@ -40,7 +41,7 @@ import { mergeHostSeals } from '../session-actions/seal-light.ts'
 import { frozenSnapshot, subscribeFrozen, tiersSnapshot } from '../session-actions/fsm-freeze.ts'
 import type { ArchivedFilter, AttentionTier, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
 import {
-  ATTENTION_TIERS, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
+  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
   owningParentFolder, pinCurrentBlank, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
@@ -166,74 +167,61 @@ function useNativeDragAcceptance(active: boolean): void {
 }
 
 /**
- * Grouping, attention-tier, and archived-filter menu; own open state so it
- * resets with the wide chrome.
+ * 总控 view options（view-options-split-1210）：工具行的 ⋯ 菜单——第一层只有
+ * 「视图选项」入口，选中后菜单就地换成总控 VO 面板（分组方式 + 筛选会话），再点
+ * ⋯ / Esc / 点外即关并回第一层。
  *
- * abcd-attention-landing-1206 分期4: the A/B/C/D filter section rides this
- * panel (1202 §十一#3 过滤收进列表级【视图选项】, no global filter bar). Tier
- * items are a multi-select whitelist — 全不选 = 不过滤 — and picking one keeps
- * the panel open so several tiers can be toggled in one visit; the archived
- * and grouping picks still close it. The anchor stays icon-only + Tooltip
- * (§十一#3, 用户 2026-12-06「只要图标 不要文本」— zero text nodes besides the
- * icon and aria-label).
+ * 判据口径（用户 2026-12-10）：③「总控行新增⋯按钮，总控行的 view options 收到这
+ * 个⋯菜单里」——原 sliders 直挂锚钮退役；②「总控 VO 不控制 ABCD 分组」——面板不
+ * 含 tier 段（ABCD 归区级 VO、行尾常驻 = Rows.tsx `RowViewOptionsMenu`，两控件
+ * 独立不共享入口/状态）。分组/归档取项照旧关面板（abcd-1206 分期4 口径）；⋯ 锚钮
+ * icon-only + Tooltip。
  */
-function ViewOptionsMenu({ groupBy, archivedFilter, tierFilter, onGroupPick, onArchivedFilterPick, onTierToggle, openSignal, t }: {
+function ToolbarMoreMenu({ groupBy, archivedFilter, onGroupPick, onArchivedFilterPick, t }: {
   groupBy: SessionGroupBy
   archivedFilter: ArchivedFilter
-  /** Active attention-tier whitelist; empty = 全不选 = 不过滤. */
-  tierFilter: readonly AttentionTier[]
   onGroupPick: (mode: SessionGroupBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
-  /** Toggle one tier in the whitelist (multi-select, panel stays open). */
-  onTierToggle: (tier: AttentionTier) => void
-  /** 分期4（abcd-1206）：⋯ 菜单「视图选项」入口的开面板信号（host 自增计数）。 */
-  openSignal?: number
   t: WorkspaceBrowserProps['t']
 }) {
   const [open, setOpen] = useState(false)
-  // ⋯ 菜单入口开面板：只响应挂载后的**增量**（挂载时已有的历史值不误开）。
-  const lastOpenSignalRef = useRef(openSignal ?? 0)
-  useEffect(() => {
-    const next = openSignal ?? 0
-    if (next === lastOpenSignalRef.current) return
-    lastOpenSignalRef.current = next
-    if (next > 0) setOpen(true)
-  }, [openSignal])
-  const activeTiers = new Set(tierFilter)
+  const [level, setLevel] = useState<'more' | 'viewOptions'>('more')
+  const close = (): void => { setOpen(false); setLevel('more') }
+  const items = level === 'more'
+    ? [{ id: 'viewOptions', label: t('viewOptions.label'), icon: <IconSlidersTwoOutlineRegular /> }]
+    : [
+      { type: 'label' as const, id: 'group-by', text: t('groupBy.label') },
+      { id: 'workspace', label: t('groupBy.workspace'), icon: <IconFolderCloseRegular /> },
+      { id: 'workspace-tree', label: t('groupBy.workspaceTree'), icon: <IconWorkspaceTreeOutlineRegular /> },
+      { id: 'flat', label: t('groupBy.flat'), icon: <IconFlatListOutlineRegular /> },
+      { type: 'separator' as const, id: 'archived-filter-separator' },
+      { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
+      { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
+      { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
+      { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+    ]
   return (
     <Menu
       open={open}
-      onClose={() => { setOpen(false) }}
-      items={[
-        { type: 'label' as const, id: 'group-by', text: t('groupBy.label') },
-        { id: 'workspace', label: t('groupBy.workspace'), icon: <IconFolderCloseRegular /> },
-        { id: 'workspace-tree', label: t('groupBy.workspaceTree'), icon: <IconWorkspaceTreeOutlineRegular /> },
-        { id: 'flat', label: t('groupBy.flat'), icon: <IconFlatListOutlineRegular /> },
-        { type: 'separator' as const, id: 'tier-filter-separator' },
-        { type: 'label' as const, id: 'tier-filter', text: t('viewOptions.tierFilter') },
-        ...ATTENTION_TIERS.map(tier => ({ id: `tier-${tier}`, label: tier })),
-        { type: 'separator' as const, id: 'archived-filter-separator' },
-        { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
-        { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
-        { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
-        { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
-      ]}
-      selectedIds={[
-        groupBy,
-        ...ATTENTION_TIERS.filter(tier => activeTiers.has(tier)).map(tier => `tier-${tier}`),
-        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
-      ]}
+      onClose={close}
+      items={items}
+      selectedIds={level === 'more'
+        ? []
+        : [
+          groupBy,
+          { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+        ]}
       onSelect={(id) => {
-        if (id.startsWith('tier-')) {
-          // Multi-select whitelist: toggle in place, keep the panel open.
-          onTierToggle(id.slice('tier-'.length) as AttentionTier)
+        if (level === 'more') {
+          // 第一层唯一入口：就地换成总控 VO 面板（菜单不关）。
+          if (id === 'viewOptions') setLevel('viewOptions')
           return
         }
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
-        setOpen(false)
+        close()
       }}
       align="end"
       dense
@@ -242,14 +230,16 @@ function ViewOptionsMenu({ groupBy, archivedFilter, tierFilter, onGroupPick, onA
       // be cut off at the header's bounds.
       portal
       anchor={(
-        <Tooltip label={t('viewOptions.label')} side="bottom" delayMs={500} portal>
+        <Tooltip label={t('actions.more')} side="bottom" delayMs={500} portal>
           <button
             type="button"
             className={clsx(css.iconButton, css.wide)}
-            aria-label={t('viewOptions.label')}
-            onClick={() => { setOpen(v => !v) }}
+            aria-label={t('actions.more')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => { if (open) close(); else setOpen(true) }}
           >
-            <IconSlidersTwoOutlineRegular />
+            <IconEllipsisOutlineRegular />
           </button>
         </Tooltip>
       )}
@@ -309,6 +299,8 @@ type SessionTreeProps = Pick<
   ungroupedSessionIds: readonly SessionId[]
   /** Attention-tier whitelist (ABCD 筛选); empty set = 全不选 = 不过滤. */
   tierFilter: ReadonlySet<AttentionTier>
+  /** 区级 VO（view-options-split-1210）：workspace 行尾常驻锚钮的 toggle 座位。 */
+  onTierToggle: (tier: AttentionTier) => void
   /** Whether the current Workspace stream has a complete Host baseline. */
   workspaceReady: boolean
   /** Grouping, ordering, and filter changes replace the view without row motion. */
@@ -413,7 +405,7 @@ function SessionListError({ onRetry, t }: { onRetry: () => void; t: SessionTreeP
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, tierFilter,
+  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, tierFilter, onTierToggle,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
@@ -667,6 +659,7 @@ function SessionTree({
           useWorkspaceAccess={useWorkspaceAccess}
           containsCurrentDescendant={currentAncestors.has(group.key)}
           home={home}
+          viewOptions={{ tierFilter, onTierToggle }}
           t={t}
           onToggle={() => {
             if (group.expanded) dropWatermarks(key => withinGroup(key, group.key))
@@ -992,7 +985,7 @@ export function WorkspaceBrowser({
   open,
   requestSessionRename,
   notifyArchivedNotOpenable,
-  renameWorkspace, useWorkspaceActionRequest, useViewOptionsRequest, settleWorkspaceAction,
+  renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
   deleteWorkspace,
   insertWorkspaceBefore,
   unarchiveSession,
@@ -1209,8 +1202,6 @@ export function WorkspaceBrowser({
   const wsPickerOpen = shortcutState.addRequested
   const wsPlusRef = useRef<HTMLButtonElement>(null)
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
-  // 分期4（abcd-1206 会话筛选）：⋯ 菜单「视图选项」入口的开面板信号（host 侧自增计数）。
-  const viewOptionsRequest = useViewOptionsRequest(value => value)
 
   const openSearchResult = (sessionId: SessionId): void => {
     if (archivedSessionIds.includes(sessionId)) {
@@ -1404,14 +1395,11 @@ export function WorkspaceBrowser({
         )}
         <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
           {wide && (
-            <ViewOptionsMenu
+            <ToolbarMoreMenu
               groupBy={groupBy}
               archivedFilter={archivedFilter}
-              tierFilter={tierFilter}
               onGroupPick={actions.setGroupBy}
               onArchivedFilterPick={pickArchivedFilter}
-              onTierToggle={toggleTierFilter}
-              openSignal={viewOptionsRequest}
               t={t}
             />
           )}
@@ -1573,6 +1561,7 @@ export function WorkspaceBrowser({
                   workspaces={orderedWorkspaces}
                   ungroupedSessionIds={orderedUngroupedSessionIds}
                   tierFilter={tierFilterSet}
+                  onTierToggle={toggleTierFilter}
                   workspaceReady={workspaceReady}
                   nestWorkspaces={groupBy === 'workspace-tree'}
                   animationResetKey={`${groupBy}/${archivedFilter}`}

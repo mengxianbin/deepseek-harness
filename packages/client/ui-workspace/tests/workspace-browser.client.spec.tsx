@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
@@ -124,8 +125,6 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
   const store = createWorkspaceViewStore().create()
   const props: WorkspaceBrowserProps = {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
-    // 分期4（abcd-1206）：⋯ 菜单入口的开面板信号（默认 0 = 不开）。
-    useViewOptionsRequest: bindSnapshotSelector(createSnapshotStore(0)),
     settleWorkspaceAction: () => { request.set(null) },
     useContextMenuTarget: selector => selector(null),
     useShortcuts: select => select([]),
@@ -196,6 +195,16 @@ const groupHeaderTitle = (title: string, root: ParentNode = document): HTMLEleme
   const header = Array.from(root.querySelectorAll('[class*="projectRow"]'))
     .find(row => row.querySelector('[class*="title"]')?.textContent === title)
   return header?.querySelector('[class*="title"]') as HTMLElement
+}
+
+/**
+ * view-options-split-1210：总控 ⋯ 菜单取项三步入径（⋯「更多操作」→「视图选项」→ 目标项）。
+ * 三处测试共用一份字面量（sonarjs no-identical-functions：三份逐字相同的局部函数会被判红）。
+ */
+const chooseFromToolbarMenu = (name: string): void => {
+  fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
+  fireEvent.click(screen.getByRole('menuitem', { name }))
 }
 
 describe('WorkspaceBrowser', () => {
@@ -544,7 +553,8 @@ describe('WorkspaceBrowser', () => {
       expect(b.store.getSnapshot().archivedFilter).toBeUndefined()
       expect(screen.getByText('alive')).toBeTruthy()
       expect(screen.queryByText('gone')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+      fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
       fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
       expect(b.store.getSnapshot().archivedFilter).toBe('show')
       expect(screen.getByText('gone')).toBeTruthy()
@@ -567,11 +577,13 @@ describe('WorkspaceBrowser', () => {
     // Sessions hidden while their group is folded.
     expect(screen.queryByText('alpha-s')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
-    expect(screen.getAllByRole('separator')).toHaveLength(2)
+    expect(screen.getAllByRole('separator')).toHaveLength(1)
+    // 总控面板无 ABCD（view-options-split-1210 判据④渲染腿：tier段归区级 VO）。
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', 'A', 'B', 'C', 'D', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
+      '按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '单列表' }).querySelector('svg')).toBeTruthy()
@@ -586,7 +598,8 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('beta-s')).toBeTruthy()
 
     // Back to workspace grouping through the same menu.
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     expect(screen.getByRole('menuitem', { name: '隐藏已归档' }).hasAttribute('disabled')).toBe(false)
     fireEvent.click(screen.getByRole('menuitem', { name: '按工作区' }))
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
@@ -594,7 +607,8 @@ describe('WorkspaceBrowser', () => {
     expect(document.querySelector('[class*="sectionLabel"]')).toBeNull()
 
     // Escape closes the menu without picking.
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
@@ -613,8 +627,8 @@ describe('WorkspaceBrowser', () => {
     expect(kids[0]?.nodeType).toBe(Node.ELEMENT_NODE)
     expect((kids[0] as Element).tagName.toLowerCase()).toBe('svg')
     expect(anchor.getAttribute('aria-label')).toBe('视图选项')
-    // hover 说明走 Tooltip（label = viewOptions.label）；面板本单只加过滤钮，
-    // 锚钮形态零改。
+    // hover 说明走 Tooltip（label = viewOptions.label）；view-options-split-1210
+    // 后该锚钮 = workspace 行尾常驻钮（行⋯ 菜单不再带 view options），形态零改。
   })
 
   it('ABCD 过滤：选 A 只显 A 行、过滤不改组内序（正交，abcd-1206 分期4）', () => {
@@ -657,6 +671,78 @@ describe('WorkspaceBrowser', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  // ---- view-options-split-1210 两控件拆分判据面（派发方写死，生产者不可改）----
+  it('判据① 静息态：工作区行渲染 VO 锚钮且为行内最右元素（⛔ 不进 ⋯ 菜单）', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    const row = document.querySelector('[class*="projectRow"]') as HTMLElement
+    expect(row).toBeTruthy()
+    const vo = screen.getByRole('button', { name: '视图选项' })
+    // Menu 的锚包装 = 行 DOM 末位；flex 行内末位即最右元素（strip 静息
+    // display:none 由 Rows.module.css 承载，静息时 VO 独占行尾）。
+    expect(row.lastElementChild?.contains(vo)).toBe(true)
+    // ⛔ 不进 ⋯ 菜单：锚钮不在 .rowActions 内，与它平级。
+    expect(vo.closest('[class*="rowActions"]')).toBeNull()
+    expect(row.querySelector('[class*="rowActions"]')).toBeTruthy()
+  })
+
+  it('判据② hover 换位：作用域 order 把 strip 钉右、VO 坐 ⋯ 左（CSS 源文本断言）', () => {
+    // cwd 相对路径 = 同包既有先例（rows.client.spec.tsx:1983）：jsdom 环境里
+    // import.meta.url 非 file: scheme，readFileSync(URL) 抛「The URL must be of scheme file」。
+    const css = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.module.css', 'utf8')
+    // 静息 strip 隐藏 → VO 静息独占行尾（判据①的 CSS 腿）。
+    expect(css).toMatch(/\.rowActions\s*\{[^}]*display:\s*none\s*;/)
+    // .projectRow 作用域：VO order=1 < strip order=2 → hover 显形时 VO 紧贴 ⋯ 左；
+    // order 规则只落 .projectRow（session/search 行 strip 布局零碰）。
+    expect(css).toMatch(/\.projectRow \.rowViewOptions\s*\{[^}]*order:\s*1\s*;/)
+    expect(css).toMatch(/\.projectRow \.rowActions\s*\{[^}]*order:\s*2\s*;/)
+    expect(css.match(/\.rowActions\s*\{[^}]*order:/g) ?? []).toHaveLength(1)
+  })
+
+  it('判据③ 区级面板 = 仅 A/B/C/D 过滤（Group by / Filter sessions 计数 = 0）', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    const items = screen.getAllByRole('menuitem').map(item => item.textContent)
+    expect(items).toEqual(['A', 'B', 'C', 'D'])
+    const groupByArchived = ['按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档']
+    expect(items.filter(text => groupByArchived.includes(text ?? ''))).toHaveLength(0)
+    expect(screen.queryByText('分组方式')).toBeNull()
+    expect(screen.queryByText('筛选会话')).toBeNull()
+  })
+
+  it('判据④ 总控菜单（⋯ → 视图选项）ABCD 项 = 0', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
+    const items = screen.getAllByRole('menuitem').map(item => item.textContent)
+    expect(items).toEqual(['按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档'])
+    expect(items.filter(text => ['A', 'B', 'C', 'D'].includes(text ?? ''))).toHaveLength(0)
+    expect(screen.queryByText('按注意力筛选')).toBeNull()
+  })
+
+  it('判据⑤ 总控行 ⋯ 按钮在场且其菜单含 View options 入口', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    const more = screen.getByRole('button', { name: '更多操作' })
+    expect(more).toBeTruthy()
+    expect(more.textContent).toBe('')
+    fireEvent.click(more)
+    expect(screen.getByRole('menuitem', { name: '视图选项' })).toBeTruthy()
+    // 入口选中即就地换成总控 VO 面板（总控 view options 收进 ⋯ 菜单）。
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
+    expect(screen.getByText('分组方式')).toBeTruthy()
+  })
+
   it('picking 全部对话（显示已归档） keeps existing rows and reveals archived ones in place', () => {
     mount({
       useSessions: hook(sessionState([summary('kept', 2), summary('stored', 1)])),
@@ -666,7 +752,8 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('kept')).toBeTruthy()
     expect(screen.queryByText('stored')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
     expect(screen.getByText('kept')).toBeTruthy()
     expect(screen.getByText('stored')).toBeTruthy()
@@ -681,11 +768,13 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('kept', 2), summary('stored', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept', 'stored'])], [sid('stored')])),
     })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
     expect(b.props.refreshSessions).toHaveBeenLastCalledWith({ includeArchived: true })
 
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '隐藏已归档' }))
     expect(b.props.refreshSessions).toHaveBeenLastCalledWith({ includeArchived: false })
   })
@@ -696,10 +785,7 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept', 'stored'])], [sid('stored')])),
     })
     fireEvent.click(screen.getByText('alpha'))
-    const pick = (name: string) => {
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-      fireEvent.click(screen.getByRole('menuitem', { name }))
-    }
+    const pick = chooseFromToolbarMenu
 
     // 仅显示已归档 hides the live rows and shows the archived one.
     pick('仅显示已归档')
@@ -737,12 +823,14 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('alpha')).toBeTruthy()
     expect(screen.getByText('beta')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '仅显示已归档' }))
     expect(screen.getByText('alpha')).toBeTruthy()
     expect(screen.queryByText('beta')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '隐藏已归档' }))
     expect(screen.getByText('beta')).toBeTruthy()
   })
@@ -752,7 +840,8 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('kept', 2)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept'])])),
     })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '仅显示已归档' }))
     expect(screen.getByText('暂无已归档会话')).toBeTruthy()
     expect(screen.queryByText('暂无会话')).toBeNull()
@@ -775,10 +864,7 @@ describe('WorkspaceBrowser', () => {
         [sid('stored')],
       )),
     })
-    const choose = (name: string) => {
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-      fireEvent.click(screen.getByRole('menuitem', { name }))
-    }
+    const choose = chooseFromToolbarMenu
     choose('按工作区树')
     const parentSection = groupHeaderTitle('Projects').closest<HTMLElement>('[class*="groupSection"]')!
     expect(within(parentSection).getByText('Child')).toBeTruthy()
@@ -796,7 +882,8 @@ describe('WorkspaceBrowser', () => {
     }
     const b = mount(seats)
     fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
     expect(b.store.getSnapshot().archivedFilter).toBe('show')
 
@@ -815,10 +902,7 @@ describe('WorkspaceBrowser', () => {
     const sessions = hook(sessionState([summary('child-session', 1)]))
     const b = mount({ useWorkspaces: workspaces, useSessions: sessions })
     const parentSection = () => screen.getByText('Projects').closest<HTMLElement>('[class*="groupSection"]')!
-    const choose = (name: string) => {
-      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
-      fireEvent.click(screen.getByRole('menuitem', { name }))
-    }
+    const choose = chooseFromToolbarMenu
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
     expect(screen.getByText('Child')).toBeTruthy()
     expect(within(parentSection()).queryByText('Child')).toBeNull()
@@ -1289,7 +1373,8 @@ describe('WorkspaceBrowser', () => {
     // The archive-set echo hides the row in grouped and flat modes.
     rerender(b, { useWorkspaces: hook(workspaceState([workspace('alpha', ['kept-s', 'gone-s'])], [sid('gone-s')])) })
     expect(screen.queryByText('gone-s')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
     expect(screen.getByText('kept-s')).toBeTruthy()
     expect(screen.queryByText('gone-s')).toBeNull()
@@ -1342,7 +1427,8 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alive', 'gone'])], [sid('gone')])),
       unarchiveSession,
     })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
     fireEvent.click(screen.getByRole('button', { name: '搜索会话' }))
     fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'e' } })
@@ -1749,7 +1835,8 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['target', 'other'])])),
       open,
     })
-    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
     const input = screen.getByPlaceholderText<HTMLInputElement>('搜索会话名称')
     fireEvent.change(input, { target: { value: 'needle' } })

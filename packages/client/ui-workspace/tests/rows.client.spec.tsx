@@ -15,7 +15,7 @@ import type { RowDragProps } from '../src/client/rows/Rows.tsx'
 import {
   ProjectRowItem as ProjectRowItemComponent, SearchResultItem, SessionNodeItem as SessionNodeItemComponent,
 } from '../src/client/rows/Rows.tsx'
-import type { GroupNode, SearchResultNode, SessionNode } from '../src/client/tree.ts'
+import type { AttentionTier, GroupNode, SearchResultNode, SessionNode } from '../src/client/tree.ts'
 import { en, zh } from '../src/client/locales.ts'
 import rowCss from '../src/client/rows/Rows.module.css'
 import { renderMenuButton } from './menu-button.tsx'
@@ -419,6 +419,32 @@ describe('workspace browser rows', () => {
     expect(onToggle).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Project'))
     expect(onToggle).toHaveBeenCalledOnce()
+  })
+
+  it('view-options-split-1210：工作区行尾 VO 锚钮 + 区级面板仅 A/B/C/D；未分组桶不渲染', () => {
+    const onTierToggle = vi.fn()
+    // 显式元素类型：裸 new Set() 推成 Set<unknown> 撞 ProjectRowViewOptions（tsc TS2322，typecheck 腿实测）。
+    const viewOptions = { tierFilter: new Set<AttentionTier>(), onTierToggle }
+    const group: GroupNode = {
+      key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+    }
+    const view = render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} viewOptions={viewOptions} />)
+    const row = screen.getByRole('treeitem')
+    const vo = screen.getByRole('button', { name: '视图选项' })
+    // 静息 DOM 末位 = 行最右元素（flex 行内末位）；⛔ 不进 ⋯ 菜单（与 .rowActions 平级）。
+    expect(row.lastElementChild?.contains(vo)).toBe(true)
+    expect(vo.closest('[class*="rowActions"]')).toBeNull()
+    expect(row.querySelector('[class*="rowActions"]')).toBeTruthy()
+    // 区级面板 = 仅 A/B/C/D 过滤（Group by / Filter sessions 计数 = 0），toggle 接线到座位。
+    fireEvent.click(vo)
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['A', 'B', 'C', 'D'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'B' }))
+    expect(onTierToggle).toHaveBeenCalledWith('B')
+    // 未分组桶（无 workspaceId）不渲染 VO——座位在场也不出。
+    view.rerender(<ProjectRowItem group={{ ...group, workspaceId: undefined, cwd: undefined, createdAt: undefined, label: 'ungrouped' }}
+      onToggle={vi.fn()} onCreate={vi.fn()} t={t} viewOptions={viewOptions} />)
+    expect(screen.queryByRole('button', { name: '视图选项' })).toBeNull()
   })
 
   it('shows the group attention badge red-first with dot-marked counts, hidden at zero (queue-zone-1113)', () => {

@@ -1,4 +1,4 @@
-import { IconEditOutlineRegular, IconTrashOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconUnarchiveOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular, IconSlidersTwoOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconEditOutlineRegular, IconTrashOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconUnarchiveOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SessionMenu } from './session-actions/SessionMenu.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /**
@@ -508,8 +508,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     dismissToast: () => { rowToast.set(null) },
   })
   const workspaceActionRequest = createSnapshotStore<WorkspaceActionRequest | null>(null)
-  // 分期4（abcd-1206 会话筛选）：⋯ 菜单「视图选项」入口 → 浏览器开小面板的自增信号。
-  const viewOptionsRequest = createSnapshotStore(0)
   const requestWorkspaceAction = (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete'): void => {
     const workspace = workspaces.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
     if (workspace === undefined || !ctx.remoteAccess.source('workspace', workspaceId, `workspace/${action}`).getSnapshot()) return
@@ -522,7 +520,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       'workspace.archive': IconArchiveOutlineRegular, 'workspace.unarchive': IconUnarchiveOutlineRegular,
       'workspace.fork': IconBranchOutlineRegular, 'workspace.copy': IconCopyOutlineRegular,
       'workspace.markRead': IconMailReadOutlineRegular, 'workspace.markUnread': IconMailUnreadOutlineRegular,
-      'workspace.viewOptions': IconSlidersTwoOutlineRegular,
     })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
   })
   ctx.effect(() => ctx.contextMenus.register({
@@ -536,20 +533,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
-  // 分期4（abcd-1206 会话筛选）：会话筛选「视图选项」小面板入口——⋯ 菜单项
-  // 打开浏览器头部小面板（ABCD 过滤 · 分组 · 归档）。纯客户端视图动作，
-  // 无远端访问门槛；过滤态只活内存（裁定③ refresh 有记忆不入仓）。
-  ctx.effect(() => ctx.contextMenus.register({
-    id: 'workspace.viewOptions',
-    target: 'workspace',
-    order: 50,
-    resolve: () => [{
-      id: 'viewOptions',
-      label: ctx.locale.bind(NS)('viewOptions.label'),
-      icon: { key: 'workspace.viewOptions' },
-      run: () => { viewOptionsRequest.set(viewOptionsRequest.getSnapshot() + 1) },
-    }],
-  }), 'workspace: view options menu action')
+  // view-options-split-1210：原「⋯ 菜单视图选项入口」（workspace.viewOptions 注册 +
+  // viewOptionsRequest 自增信号）已摘——区级 VO 改行尾常驻锚钮（Rows.tsx），总控 VO
+  // 收进工具行 ⋯ 菜单（WorkspaceBrowser.tsx ToolbarMoreMenu），行 ⋯ 菜单不再带 view
+  // options；过滤态仍只活内存（裁定③ refresh 有记忆不入仓）。
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
     // Explicit group actions keep their target; unscoped New Session inherits
@@ -579,7 +566,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
     hooks: {
-      workspaceActionRequest, viewOptionsRequest, contextMenuTarget: ctx.contextMenus.active, directoryFlow: browserFlowSource, hostInfo,
+      workspaceActionRequest, contextMenuTarget: ctx.contextMenus.active, directoryFlow: browserFlowSource, hostInfo,
       workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog,
       archivable: archivable.observable,
     },
