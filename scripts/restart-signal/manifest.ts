@@ -92,6 +92,19 @@ export interface FailedStamp {
   readonly sStart: FaceHashes
   /** Exit code the build command returned. */
   readonly exitCode: number
+  /** Toolchain fingerprint pinned at failure write time
+   * (build-fail-version-anchor-1209 风险①): the Node runtime the failing build
+   * ran under. pnpm intent rides the tracked `packageManager` field and
+   * dependencies ride the lockfile — both already inside `sStart.repo`; only
+   * the runtime itself changes without moving any stamped file, and a toolchain
+   * move must not read as "content unchanged". Absent on pre-anchor records:
+   * readers treat the absence as a mismatch (one transition rebuild, fail-open). */
+  readonly toolchain?: string
+}
+
+/** The toolchain fingerprint failure records pin — single source for writers and the failed-branch anchor. */
+export function currentToolchain(): string {
+  return process.version
 }
 
 /** Absolute path of a tree's manifest. */
@@ -203,6 +216,7 @@ export function readFailedStamp(root: string): FailedStamp | undefined {
   if (typeof parsed.time !== 'string' || typeof parsed.exitCode !== 'number') return undefined
   if (!Array.isArray(parsed.faces) || !parsed.faces.every(isBuildFace)) return undefined
   if (!isFaceHashes(parsed.sStart)) return undefined
+  const toolchain = typeof parsed.toolchain === 'string' ? parsed.toolchain : undefined
   return {
     version: 1,
     kind: 'harness-failed',
@@ -210,6 +224,7 @@ export function readFailedStamp(root: string): FailedStamp | undefined {
     faces: parsed.faces.filter(isBuildFace),
     sStart: parsed.sStart,
     exitCode: parsed.exitCode,
+    ...(toolchain === undefined ? {} : { toolchain }),
   }
 }
 
