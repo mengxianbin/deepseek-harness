@@ -757,20 +757,22 @@
   visibility: hidden;
 }
 
-/* abcd-attention-landing-1206 分期5: 新建面板【C ⬇️】分组按钮 (1202 §十一#9) —
+/* abcd-attention-landing-1206 分期5: 新建面板【C ▾】分组按钮 (1202 §十一#9) —
    right of the workspace chip on the hero row; the face wears the tier color
    through the attention-tier aliases (ui-theme color-tokens gate: feature
    styles stay on alias tokens), 绿禁 (no green face), 只出深色版. The button is
    a plain type=button outside the composer's form path, so it never blocks
-   sending or the input's focus. */
+   sending or the input's focus. Chrome mirrors the workspace chip beside it
+   (borderless, 28, hover/expanded fill; abcd-tier-ui-1209 用户 2026-12-09
+   反馈 = 普通下拉按钮同工作区选择, 弃 ⬇️ emoji 换 chevron 图标). */
 .heroTierButton {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding-inline: 6px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -778,8 +780,14 @@
   cursor: pointer;
 }
 
-.heroTierButton:hover {
+.heroTierButton[aria-expanded='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .heroTierButton:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .heroTierFace {
@@ -814,6 +822,6 @@
 }
 
 .heroTierCaret {
-  font-size: 10px;
-  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+  color: var(--dsw-alias-label-caption);
 }

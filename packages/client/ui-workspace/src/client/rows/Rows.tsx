@@ -17,7 +17,7 @@ import {
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular,
   IconSleepOutlineRegular,
-  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, relativeTime, StateDot, Tooltip,
+  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, Menu, relativeTime, StateDot, Tooltip,
   useHoverMarquee, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
@@ -28,10 +28,11 @@ import type {
   ArchivableSnapshot, SealRowObserver, SessionDragType, WorkspaceBrowserProps,
 } from '../contract/slots.ts'
 import { formatAgeSec } from '../format-age.ts'
-import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
+import { ATTENTION_TIERS } from '../tree.ts'
+import type { AttentionTier, GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
 import { useFrozenSession, wakeFrozen } from '../session-actions/fsm-freeze.ts'
 import type { FrozenSessionView } from '../session-actions/fsm-freeze.ts'
-import { useAttentionTier } from '../session-actions/attention-tier.ts'
+import { stampAttentionTier, useAttentionTier } from '../session-actions/attention-tier.ts'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -215,27 +216,67 @@ function AttentionBadges({ red, yellow, t }: { red: number; yellow: number; t: R
  * 档位钮 rides the slot it sits beside). Reads the session-side projection
  * through the read-only fold (裁定① 视图层只读), fail-open `C`, zero timers.
  * 绿禁: no green face — 状态绿 stays on the row-head dot only (1202 §十一 色值).
+ * 迭代 (abcd-tier-ui-1209, 用户 2026-12-09 实机反馈): the章 is a BUTTON — click
+ * opens the four-tier menu and stamps through {@link stampAttentionTier} (the
+ * Host's single writer); its click never bubbles into the row's open. While
+ * the pointer rests on it (`data-attention-chip`) the row's own hover stays
+ * suppressed — the JS interception selectors and the CSS `:has` rules both
+ * carry it alongside the 档位钮.
  * @param props.sessionId - the row's Session id.
  * @param props.t - the browser root's locale seat.
+ * @param props.onMenuOpenChange - lifts the menu's open state so the row's hover card stays disabled while it is up.
  * @returns the chip element.
  */
-function AttentionTierChip({ sessionId, t }: { sessionId: string; t: RowTranslate }) {
+function AttentionTierChip({ sessionId, t, onMenuOpenChange }: {
+  sessionId: string
+  t: RowTranslate
+  onMenuOpenChange: (open: boolean) => void
+}) {
   const tier = useAttentionTier(sessionId)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const setMenu = (open: boolean): void => {
+    setMenuOpen(open)
+    onMenuOpenChange(open)
+  }
   return (
-    <span
-      className={clsx(
-        css.tierChip,
-        tier === 'A' && css.tierA,
-        tier === 'B' && css.tierB,
-        tier === 'C' && css.tierC,
-        tier === 'D' && css.tierD,
+    <Menu
+      open={menuOpen}
+      onClose={() => { setMenu(false) }}
+      items={ATTENTION_TIERS.map(value => ({ id: `row-tier-${value}`, label: value }))}
+      selectedIds={[`row-tier-${tier}`]}
+      onSelect={(id) => {
+        if (!id.startsWith('row-tier-')) return
+        setMenu(false)
+        void stampAttentionTier(sessionId, id.slice('row-tier-'.length) as AttentionTier)
+      }}
+      align="end"
+      dense
+      portal
+      anchor={(
+        <button
+          type="button"
+          className={clsx(
+            css.tierChip,
+            tier === 'A' && css.tierA,
+            tier === 'B' && css.tierB,
+            tier === 'C' && css.tierC,
+            tier === 'D' && css.tierD,
+          )}
+          data-tier={tier}
+          data-attention-chip=""
+          aria-label={t('row.attentionTier', { tier })}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={(event) => {
+            // 行点击不开会话：分组章的点击只开自己的四档菜单。
+            event.stopPropagation()
+            setMenu(!menuOpen)
+          }}
+        >
+          {tier}
+        </button>
       )}
-      data-tier={tier}
-      role="img"
-      aria-label={t('row.attentionTier', { tier })}
-    >
-      {tier}
-    </span>
+    />
   )
 }
 
@@ -957,7 +998,13 @@ export function SessionNodeItem({
   // HoverCard reads this flag as `disabled` (its effect dismisses an open card
   // immediately). A pointerover recomputes it on every subtree crossing; re-entry
   // through row content clears it before the next enter arms the dwell.
+  // 迭代 (abcd-tier-ui-1209, 用户 2026-12-09): the bright 分组章
+  // ([data-attention-chip]) joins the same flag — hovering the章 must not
+  // trigger the row's own hover either.
   const [triHover, setTriHover] = useState(false)
+  // The 分组章's four-tier menu is portaled off-row; while it is up the row's
+  // hover card stays suppressed too (same disabled slot as the context menu).
+  const [tierMenuOpen, setTierMenuOpen] = useState(false)
   useEffect(() => {
     if (onReveal === undefined) return
     rowRef.current?.scrollIntoView({ block: 'nearest' })
@@ -1054,12 +1101,12 @@ export function SessionNodeItem({
         walkFocus(event.key === 'ArrowUp' ? -1 : 1)
       } })}
       onPointerOver={(event) => {
-        setTriHover((event.target as Element | null)?.closest('[data-fsm-tri]') !== null)
+        setTriHover((event.target as Element | null)?.closest('[data-fsm-tri], [data-attention-chip]') !== null)
       }}
       onPointerEnter={(event) => {
-        // Entering the row THROUGH the 档位按钮 never starts the row marquee
-        // (拦在行根, HoverCard 的 dwell 同轮被 triHover disabled 掉).
-        if ((event.target as Element | null)?.closest('[data-fsm-tri]') !== null) return
+        // Entering the row THROUGH the 档位按钮 or 分组章 never starts the row
+        // marquee (拦在行根, HoverCard 的 dwell 同轮被 triHover disabled 掉).
+        if ((event.target as Element | null)?.closest('[data-fsm-tri], [data-attention-chip]') !== null) return
         marquee.onPointerEnter(event)
       }}
       onPointerLeave={marquee.onPointerLeave}
@@ -1178,7 +1225,7 @@ export function SessionNodeItem({
           archived rows keep it (归档语义由档位钮的 tooltip 承载). */}
       {!row.blank && (
         <span className={css.rowTrailing}>
-          <AttentionTierChip sessionId={node.id} t={t} />
+          <AttentionTierChip sessionId={node.id} t={t} onMenuOpenChange={setTierMenuOpen} />
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
         </span>
       )}
@@ -1196,7 +1243,7 @@ export function SessionNodeItem({
       />}
       openDelayMs={800}
       grouped
-      disabled={menuOpen || drag?.active === true || triHover}
+      disabled={menuOpen || tierMenuOpen || drag?.active === true || triHover}
       copyText={row.blank || row.title === '' ? undefined : `${row.title}\n${row.id}`}
       copyLabel={t('copy')}
       copiedLabel={t('hover.copied')}

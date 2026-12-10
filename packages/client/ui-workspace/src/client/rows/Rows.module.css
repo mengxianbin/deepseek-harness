@@ -388,8 +388,12 @@
      档位按钮拦截 (用户 2026-12-03「挡位按钮的 hover 没有拦截会话行的 hover」):
      pointer on [data-fsm-tri] = the row wears NO hover layer — the control is
      its own hover domain (its own .triBtn:hover + native title), so被盖的字、
-     action strip and background all stay at rest under it. */
-  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) {
+     action strip and background all stay at rest under it.
+     分组章拦截 (abcd-tier-ui-1209, 用户 2026-12-09 同口径反馈): the bright
+     分组章 [data-attention-chip] joins the same exclusion — hovering the章
+     must not respond to the row's own hover either (JS triHover carries the
+     hover card / marquee, these rules carry the visual layer). */
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) {
     background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   }
 
@@ -398,24 +402,29 @@
      leave the row, so the strip pins on the button's
      [data-managed-menu-open] instead of on :hover — otherwise .rowActions
      would drop out from under the menu's anchor (CSS anchor positioning)
-     the moment the caret enters the list. */
-  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowActions,
+     the moment the caret enters the list. The 分组章's four-tier menu
+     (abcd-tier-ui-1209) portals the same way: its anchor carries
+     aria-expanded, and the strip pins on it for the same reason. */
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .rowActions,
   .sessionRow.menuOpen .rowActions,
   .sessionRow:has([data-managed-menu-open]) .rowActions,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .rowActions,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
     display: inline-flex;
   }
 
-  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowResting,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .rowResting,
   .sessionRow.menuOpen .rowResting,
   .sessionRow:has([data-managed-menu-open]) .rowResting,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .rowResting,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
     display: none;
   }
 
-  .sessionRow:hover:not(:has([data-fsm-tri]:hover)) .title,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .title,
   .sessionRow.menuOpen .title,
-  .sessionRow:has([data-managed-menu-open]) .title {
+  .sessionRow:has([data-managed-menu-open]) .title,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .title {
     text-overflow: clip;
   }
 }
@@ -834,11 +843,14 @@
   height: 18px;
   padding-inline: 4px;
   margin-inline-end: 4px;
+  border: none;
   border-radius: 5px;
+  appearance: none;
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
   color: var(--dsw-alias-label-on-color);
+  cursor: pointer;
 }
 
 .tierA {

@@ -157,7 +157,9 @@ describe('hmr node half', () => {
 
     const fiber = await mount(clientModuleHost)
 
-    expect(clientModuleHost.rebuiltCalls).toEqual(['pkg-a'])
+    // The initial baseline stat runs async, so the catch-up publication lands
+    // on a later tick than the mount itself.
+    await vi.waitFor(() => { expect(clientModuleHost.rebuiltCalls).toEqual(['pkg-a']) }, { timeout: 3_000 })
     clientModuleHost.rebuiltCalls.length = 0
     await new Promise(resolve => setTimeout(resolve, POLL_MS * 3))
     expect(clientModuleHost.rebuiltCalls).toHaveLength(0)

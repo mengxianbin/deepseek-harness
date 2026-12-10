@@ -42,6 +42,7 @@ import { dirname, parse, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
   type BuildFace,
+  currentToolchain,
   readHarnessManifest,
   readStartStamp,
   writeFailedStamp,
@@ -81,7 +82,11 @@ function parseFaces(value: string): BuildFace[] | 'auto' {
   return [...new Set(faces)] as BuildFace[]
 }
 
-function capture(root: string): { repo: string; host: string; client: string } {
+/** Live source stamps of a tree — the same capture a build's opening/closing
+ * step takes; the failed-branch version anchor (build-fail-version-anchor-1209)
+ * compares its output against a failure record's `sStart`, so the comparison
+ * can never drift from what a build actually records. */
+export function captureFaceHashes(root: string): { repo: string; host: string; client: string } {
   const sets = resolveFacePathSets(root)
   return {
     repo: repoStateStamp(root),
@@ -99,7 +104,7 @@ function capture(root: string): { repo: string; host: string; client: string } {
  * @param faces - Faces this build invocation will rebuild.
  */
 export function beginBuild(root: string, faces: readonly BuildFace[]): void {
-  const sStart = capture(root)
+  const sStart = captureFaceHashes(root)
   writeStartStamp(root, {
     version: 1,
     kind: 'harness-start',
@@ -121,7 +126,7 @@ export function endBuild(root: string): void {
   if (start === undefined) {
     throw new Error(`restart-signal: closing step found no build-start record at ${resolve(root, '.dsh-build', 'restart-stamp.start.json')}; the opening mount did not run`)
   }
-  const sEnd = capture(root)
+  const sEnd = captureFaceHashes(root)
   const previous = readHarnessManifest(root)
   const builtFaces = start.faces
   const midBuildDirty = builtFaces.some(face => sEnd[face] !== start.sStart[face])
@@ -200,6 +205,7 @@ function main(args: readonly string[]): number {
       faces: start.faces,
       sStart: start.sStart,
       exitCode: code,
+      toolchain: currentToolchain(),
     })
   }
   return code

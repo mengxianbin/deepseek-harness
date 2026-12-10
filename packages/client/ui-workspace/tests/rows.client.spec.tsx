@@ -20,6 +20,15 @@ import { en, zh } from '../src/client/locales.ts'
 import rowCss from '../src/client/rows/Rows.module.css'
 import { renderMenuButton } from './menu-button.tsx'
 
+// abcd-tier-ui-1209: the 分组章's write face is the Host's single writer —
+// mock it at the package boundary so the stamp call itself is observable and
+// no real fetch leaves the page (skeleton.client.spec 分期5 同款先例).
+vi.mock('@deepseek-ai/dsh-api-session-controller/client', async importOriginal => ({
+  ...(await importOriginal<typeof import('@deepseek-ai/dsh-api-session-controller/client')>()),
+  setSessionAttentionTier: vi.fn(async () => true),
+}))
+import { setSessionAttentionTier } from '@deepseek-ai/dsh-api-session-controller/client'
+
 afterEach(cleanup)
 beforeEach(() => { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(any-hover: hover)' })) })
 afterEach(() => { vi.unstubAllGlobals() })
@@ -1852,10 +1861,14 @@ describe('session row decoration seats', () => {
     const view = renderRow(idle, renderSlot)
     const pair = () => [...(view.container.querySelector('[class*="rowTrailing"]')?.children ?? [])]
     // 恒双 = 亮分组章（ABCD 色章, data-tier）+ 暗档位钮（trailing seat 槽位）：
-    // 静息行上恰好两员、次序章在前钮在后。
+    // 静息行上恰好两员、次序章在前钮在后。章经 Menu 的 inline-flex 根落位
+    // （hero 同款结构），断言穿透根查章本体。
+    const chipOf = (member: Element | undefined): HTMLElement | null =>
+      member?.querySelector<HTMLElement>('[data-attention-chip]') ?? null
     expect(pair()).toHaveLength(2)
-    expect(pair()[0]?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
-    expect(pair()[0]?.getAttribute('role')).toBe('img')
+    expect(chipOf(pair()[0])?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+    // 分组章 = 可点 button（abcd-tier-ui-1209 迭代前是 role="img" 纯 span，选不了档）。
+    expect(chipOf(pair()[0])?.tagName).toBe('BUTTON')
     expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
     // 无条件位：翻遍行旗（归档/置顶/已读/失败/运行中）恒是这两员——
     // 行尾出现第三个常驻控件或任一员条件性消失 = 打回。
@@ -1871,13 +1884,85 @@ describe('session row decoration seats', () => {
       view.rerender(<SessionNodeItem node={node} currentId={undefined} now={0}
         onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
       expect(pair()).toHaveLength(2)
-      expect(pair()[0]?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+      expect(chipOf(pair()[0])?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
       expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
     }
     // 空行整段不渲染（无空槽 = absent，不是空盒；与五段恒定断言同口径）。
     view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
     expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
+  })
+
+  it('分组章可点选档（abcd-tier-ui-1209：四档菜单 + 单写者 + 不开行）', () => {
+    vi.mocked(setSessionAttentionTier).mockClear()
+    vi.mocked(setSessionAttentionTier).mockResolvedValue(true)
+    const renderSlot = seatSpy()
+    const onOpen = vi.fn()
+    const view = render(<SessionNodeItem node={idle} currentId={undefined} now={0}
+      onOpen={onOpen} renderSlot={renderSlot} t={t} />)
+    const chip = view.container.querySelector<HTMLButtonElement>('[data-attention-chip]')!
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip.getAttribute('aria-haspopup')).toBe('menu')
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    expect(chip.getAttribute('data-tier')).toBe('C')
+    fireEvent.click(chip)
+    // 开四档菜单（档名 = 视图选项面板同款字母 label 口径）。
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^B$/ })).toBeTruthy()
+    // 点章只开菜单：行的 onOpen 不被冒泡触发。
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: /^B$/ }))
+    // 单写者：唯一一次写 = setSessionAttentionTier(id, 'B')（无 refresh 源 → 第三参 undefined）。
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(idle.id, 'B', { source: 'ui-workspace/row-chip' })
+    expect(view.container.querySelector('[role="menu"]')).toBeNull()
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('分组章 hover 不触发行 hover（abcd-tier-ui-1209：卡拦在章上、回行内容照常开）', () => {
+    vi.useFakeTimers()
+    try {
+      const renderSlot = seatSpy()
+      const view = render(<HoverCardGroup>
+        <SessionNodeItem node={idle} currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />
+      </HoverCardGroup>)
+      const chip = view.container.querySelector('[data-attention-chip]')!
+      const row = view.container.querySelector('[data-row-key^="session:"]')!
+      // jsdom lacks PointerEvent; MouseEvent carries physical relatedTarget（同上方 dwell 用例）。
+      const move = (from: Element, to: Element): void => {
+        fireEvent(from, new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }))
+        fireEvent(to, new MouseEvent('pointerover', { bubbles: true, relatedTarget: from }))
+      }
+      // 悬停分组章满 800ms：行 hover 卡不开（triHover 拦截）。
+      move(document.body, chip)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+      // 回行内容先清拦截旗（行内 pointerover，不涉 crossing），离行再进 ——
+      // enter 此刻 disabled=false 才武装 dwell（HoverCard arm 在 onPointerEnter
+      // 首行 `if (disabled) return`；2026-12-03 机制注：clears before the next
+      // enter）。拦截只作用于章，不误伤行。
+      move(chip, row)
+      move(row, document.body)
+      move(document.body, row)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.getAllByRole('button', { name: /^复制:/ })).toHaveLength(1)
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('分组章 hover 拦截同源扩展（CSS :has ×4 + 菜单开钉行条 + JS closest ×2，abcd-tier-ui-1209）', () => {
+    // jsdom 不级联样式表：直读源文本（行高 32px 用例同款先例）。
+    const css = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.module.css', 'utf8')
+    // 行 hover 四条规则都同时排开档位钮与分组章。
+    expect(css.match(/:not\(:has\(\[data-fsm-tri\]:hover, \[data-attention-chip\]:hover\)\)/g)).toHaveLength(4)
+    // 分组章菜单开（aria-expanded）时行条钉住 = managed-menu 同款通道（strip / resting / title 恰 3 条）。
+    expect(css.match(/\.sessionRow:has\(\[data-attention-chip\]\[aria-expanded='true'\]\)/g)).toHaveLength(3)
+    // JS 侧 pointerover / pointerenter 同源扩展（拦 marquee + hover 卡）。
+    const src = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.tsx', 'utf8')
+    expect(src.match(/closest\('\[data-fsm-tri\], \[data-attention-chip\]'\)/g)).toHaveLength(2)
   })
 
   it('行高 32px 零变（分组章自持尺寸、不改行高，abcd-1206 分期3）', () => {
