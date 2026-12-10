@@ -68,7 +68,11 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/ssh-helper/native.ts",
     "website/.vitepress/theme/media-viewer.ts",
-    "website/.vitepress/theme/mermaid-viewer.ts"
+    "website/.vitepress/theme/mermaid-viewer.ts",
+    "scripts/restart-signal/build-stamp.ts",
+    "scripts/restart-signal/manifest.ts",
+    "scripts/restart-signal/face-paths.ts",
+    "scripts/restart-signal/repo-stamp.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

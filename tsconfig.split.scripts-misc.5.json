@@ -67,7 +67,11 @@
     "website/.vitepress/theme/page-markdown-actions.ts",
     "website/.vitepress/code-groups.ts",
     "scripts/project-doc-site.ts",
-    "website/raw-markdown.ts"
+    "website/raw-markdown.ts",
+    "scripts/restart-signal/build-stamp.ts",
+    "scripts/restart-signal/manifest.ts",
+    "scripts/restart-signal/face-paths.ts",
+    "scripts/restart-signal/repo-stamp.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

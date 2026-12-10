@@ -28,7 +28,7 @@ import { memorySnapshot, recordDie } from './die-log.ts'
 import { enterHeavyIoGate } from './heavy-io-gate.ts'
 import type { LibraryStep } from './compile-referenced-projects.ts'
 import { beginBuild, endBuild, STAMP_ACTIVE_ENV } from './restart-signal/build-stamp.ts'
-import { readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
+import { currentToolchain, readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
 import { pnpmCommand } from './release/process.ts'
 import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { runAggregate } from './run-gates.ts'
@@ -331,6 +331,7 @@ async function executeBuild(
           faces: start.faces,
           sStart: start.sStart,
           exitCode,
+          toolchain: currentToolchain(),
         })
       }
     }
