@@ -1121,7 +1121,8 @@ describe('ConversationRoot resident composer', () => {
   })
 })
 
-// ── abcd-attention-landing-1206 分期5：新建面板【C ⬇️】默认档 ──
+// ── abcd-attention-landing-1206 分期5：新建面板【C ▾】默认档（箭头 = 工作区
+// chip 同款 chevron，abcd-tier-ui-1209 用户 2026-12-09 反馈弃 ⬇️ emoji）──
 describe('新建面板 C 档（abcd-1206 分期5）', () => {
   beforeEach(() => {
     vi.mocked(setSessionAttentionTier).mockClear()
@@ -1137,7 +1138,7 @@ describe('新建面板 C 档（abcd-1206 分期5）', () => {
     expect(anchor).toBeTruthy()
     expect(anchor.getAttribute('data-tier')).toBe('C')
     expect(anchor.getAttribute('aria-label')).toContain('C')
-    expect(anchor.textContent).toContain('C') // 面字 C ＋ ⬇️ 箭头
+    expect(anchor.textContent).toContain('C') // 面字 C ＋ chevron 箭头
     expect(anchor.type).toBe('button')
     expect(vi.mocked(setSessionAttentionTier)).not.toHaveBeenCalled()
 

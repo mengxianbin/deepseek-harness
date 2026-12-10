@@ -293,12 +293,17 @@ describe('gate graph validation', () => {
       displayCommand: 'pnpm exec tsx scripts/run-ci-bench.ts',
       args: ['/private/pnpm.cjs', 'exec', 'tsx', 'scripts/run-ci-bench.ts'],
     })
-    expect(scripts['test:bench']).toBe('npm run build:bench && npm run build:web && npm run test:bench:built')
+    // heavy-test-split-1202 (2026-12-09): the bench pair moved behind the gate
+    // (T2 receipt t2-package-json「1. 三处都授权」); the wrapped `inner` stays
+    // byte-identical to the pre-wrap original.
+    expect(scripts['test:bench']).toBe(
+      'tsx scripts/heavy-io-gate.ts "npm run build:bench && npm run build:web && npm run test:bench:built"',
+    )
     expect(scripts['build:bench']).toBe(
       'npm run build:native-system && npm run build:lib && tsdown --config-loader native --config benchmarks/tsdown.config.ts',
     )
     expect(scripts['build:native-system']).toBe('tsx native/system/scripts/build.ts --host-addon-only')
-    expect(scripts['test:bench:built']).toBe('tsx scripts/run-bench-suite.ts')
+    expect(scripts['test:bench:built']).toBe('tsx scripts/heavy-io-gate.ts "tsx scripts/run-bench-suite.ts"')
   })
 
   it.each(['first', 'last'] as const)('runs the %s benchmark phase on restored shared-build output', (phase) => {
