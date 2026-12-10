@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
-import { availableParallelism } from 'node:os'
-import { resolve } from 'node:path'
+import { appendFile, readFile } from 'node:fs/promises'
+import { availableParallelism, homedir } from 'node:os'
+import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { memorySnapshot, recordDie } from './die-log.ts'
 import { defaultParallelism } from './parallelism.ts'
-import { enterHeavyIoGate } from './heavy-io-gate.ts'
+import { enterHeavyIoGate, isFullColdCommand } from './heavy-io-gate.ts'
+import { readFreezeState } from './heavy-io-freeze.ts'
 
 const oxlintCli = fileURLToPath(new URL('../node_modules/oxlint/bin/oxlint', import.meta.url))
 const MAX_CAPTURED_OUTPUT_BYTES = 64 * 1024 * 1024
@@ -171,15 +173,157 @@ function completeFrom(result: { readonly signal: NodeJS.Signals | null; readonly
   process.exitCode = result.status ?? 1
 }
 
+/**
+ * The five required bypass-ticket fields — the same shape as the fullcheck
+ * ticket (fullcheck-token-short-1127 §7.1), a different artifact.
+ */
+const BYPASS_TICKET_FIELDS = ['issuedAt', 'ttlSec', 'reason', 'actor', 'scope'] as const
+
+/**
+ * Resolve the staged-lint bypass ticket file path.
+ * `DSH_LINT_BYPASS_TICKET` overrides the location (fixture/isolation seam,
+ * the same convention as `DSH_FULLCHECK_TICKET`).
+ * @param env - Environment of this process.
+ * @returns the ticket file path to read.
+ */
+function lintBypassTicketPath(env: NodeJS.ProcessEnv): string {
+  return env.DSH_LINT_BYPASS_TICKET ?? join(homedir(), '.dsh', 'lint-bypass-ticket.json')
+}
+
+/**
+ * Resolve the bypass ledger path — beside the ticket, one append-only line per
+ * issue/consume (the same convention as `fullcheck-issuance.jsonl`).
+ * @param env - Environment of this process.
+ * @returns the jsonl ledger path.
+ */
+function lintBypassLedgerPath(env: NodeJS.ProcessEnv): string {
+  return join(dirname(lintBypassTicketPath(env)), 'lint-bypass-issuance.jsonl')
+}
+
+/** Verdict of the bypass-ticket check; every failure degrades to `ok: false`. */
+interface LintBypassVerdict {
+  readonly ok: boolean
+  readonly detail: string
+  readonly reason?: string
+  readonly untilSec?: number
+}
+
+/**
+ * Judge the staged-lint 抢修 bypass ticket (heavy-lint-split-1202 分期②).
+ *
+ * The lefthook `env: DSH_HEAVY_IO: "0"` half-account is retracted (2026-12-10),
+ * so a pre-commit staged run queues like any other command; the emergency lane
+ * is this explicit short-lived ticket instead of an always-on escape hatch.
+ * Fail-closed, mirroring `fullcheckTicketStatus`: any read/parse/window error
+ * reads as "no ticket" and the run falls back to the queue. Interlocks kept:
+ * a nested hold still records as the `held` passthrough, a full-cold command
+ * keeps its own tier (fullcheck ticket + queue), and a frozen machine keeps
+ * holding — this ticket skips the queue, never the freeze layer.
+ * @param command - The gated command string about to be judged.
+ * @param env - Environment supplying the ticket/freeze path overrides.
+ * @param nowSec - Epoch seconds to judge the window against (fixture seam).
+ * @returns whether the ticket authorizes the bypass, plus the human detail.
+ */
+async function lintBypassStatus(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  nowSec: number = Date.now() / 1000,
+): Promise<LintBypassVerdict> {
+  if (env.DSH_HEAVY_IO_HELD === '1') {
+    return { ok: false, detail: 'nested hold (held passthrough, no queue anyway)' }
+  }
+  if (isFullColdCommand(command)) {
+    return { ok: false, detail: 'full-cold command (keeps its own tier)' }
+  }
+  let raw: string
+  try {
+    raw = await readFile(lintBypassTicketPath(env), 'utf8')
+  } catch {
+    return { ok: false, detail: 'missing (never issued)' }
+  }
+  let ticket: unknown
+  try {
+    ticket = JSON.parse(raw)
+  } catch {
+    return { ok: false, detail: 'unreadable or not JSON' }
+  }
+  if (typeof ticket !== 'object' || ticket === null || Array.isArray(ticket)) {
+    return { ok: false, detail: 'malformed (not an object)' }
+  }
+  const record = ticket as Record<string, unknown>
+  for (const field of BYPASS_TICKET_FIELDS) {
+    if (!(field in record)) return { ok: false, detail: `incomplete (missing ${field})` }
+  }
+  const issuedAt = Number(record.issuedAt)
+  const ttlSec = Number(record.ttlSec)
+  if (!Number.isFinite(issuedAt) || !Number.isFinite(ttlSec)) {
+    return { ok: false, detail: 'invalid field type' }
+  }
+  if (ttlSec <= 0) return { ok: false, detail: 'invalid (ttlSec <= 0)' }
+  const age = nowSec - issuedAt
+  if (age < 0) return { ok: false, detail: `not yet valid (issuedAt ${Math.round(-age)}s in future)` }
+  if (age > ttlSec) return { ok: false, detail: `expired ${Math.round(age - ttlSec)}s ago` }
+  // Freeze interlock last: a valid ticket still never opens a frozen machine —
+  // the freeze layer has its own thaw/allow channel (heavy-io-freeze).
+  const freeze = await readFreezeState(env)
+  if (freeze.frozen) return { ok: false, detail: `machine frozen (${freeze.detail})` }
+  const reason = typeof record.reason === 'string' ? record.reason : ''
+  return {
+    ok: true,
+    detail: `valid (${Math.round(ttlSec - age)}s left)`,
+    reason,
+    untilSec: issuedAt + ttlSec,
+  }
+}
+
+/**
+ * Validate the bypass ticket and record its consumption before releasing the
+ * run — the ledger line is the price of the bypass: if it cannot be written,
+ * the run falls back to the queue (fail-closed, never a silent bypass).
+ * @param command - The gated command string about to be judged.
+ * @param env - Environment supplying the ticket/freeze path overrides.
+ * @returns the verdict; `ok: false` means "enter the gate as usual".
+ */
+async function openLintBypass(command: string, env: NodeJS.ProcessEnv): Promise<LintBypassVerdict> {
+  const status = await lintBypassStatus(command, env)
+  if (!status.ok) return status
+  const nowSec = Date.now() / 1000
+  const line = `${JSON.stringify({
+    type: 'consume',
+    at: nowSec,
+    atIso: new Date(nowSec * 1000).toISOString(),
+    pid: process.pid,
+    reason: status.reason,
+    until: status.untilSec,
+    cmd: command,
+  })}\n`
+  try {
+    await appendFile(lintBypassLedgerPath(env), line, 'utf8')
+  } catch (error) {
+    return { ok: false, detail: `ledger write failed (${(error as Error).message})` }
+  }
+  return status
+}
+
 async function main(): Promise<void> {
   const invocation = resolveOxlintInvocation(process.argv.slice(2), process.env)
   // 纯排队 sink（2026-11-12 定稿）：oxlint+tsgolint 在最内层入口进机器级锁——
   // `lint:contracts-ready` 直调、裸 `run-oxlint.ts .`、外层包装三种形态一并
-  // 拦截（会话裸调是 2026-11-12 五代 respawn 的根因）。pre-commit staged
-  // 检查经 lefthook 的 DSH_HEAVY_IO=0 显式透传，交互提交不排队。
+  // 拦截（会话裸调是 2026-11-12 五代 respawn 的根因）。pre-commit staged 检查
+  // 一律进闸排队（2026-12-10 lefthook 的 `env: DSH_HEAVY_IO: "0"` 收回，
+  // heavy-lint-split-1202 分期②）；抢修放行走 lint-bypass 短效票（m-note
+  // `scripts/dsh/lint-bypass-issue.py` 签发，无票/过期/冻结/full-cold 一律
+  // 回落进闸，账行先落、落不进不放行）。
   const command = `run-oxlint.ts${process.argv.slice(2).map(arg => ` ${arg}`).join('')}`
   auditCommand = command
-  const lease = await enterHeavyIoGate(command, process.env)
+  const bypass = await openLintBypass(command, process.env)
+  const lease = bypass.ok ? undefined : await enterHeavyIoGate(command, process.env)
+  if (bypass.ok) {
+    process.stderr.write(
+      `[lint-bypass] 放行（不排队）${bypass.detail} reason=${bypass.reason ?? ''} `
+      + `until=${bypass.untilSec === undefined ? '' : new Date(bypass.untilSec * 1000).toISOString()} cmd=${command}\n`,
+    )
+  }
   try {
     if (!isFixInvocation(invocation.args)) {
       const result = await runOxlint(invocation.args, invocation.env)
