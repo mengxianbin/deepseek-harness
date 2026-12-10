@@ -5,8 +5,14 @@
       "id": "build-complete-scopes",
       "pattern": "^(?:tsx scripts/build\\.ts|(?:pnpm|npm|yarn) (?:run )?build)$",
       "stages": [
-        { "name": "artifacts", "cmd": "tsx scripts/build.ts --scope artifacts" },
-        { "name": "check", "cmd": "tsx scripts/build.ts --scope check" }
+        {
+          "name": "artifacts",
+          "cmd": "tsx scripts/build.ts --scope artifacts"
+        },
+        {
+          "name": "check",
+          "cmd": "tsx scripts/build.ts --scope check"
+        }
       ],
       "note": "complete = artifacts ∪ check 门集之并（heavy-io-jobs §二B 在册拆分）；artifacts 先产新声明、check 后校验（check 读盘上已有声明，顺序反了就只校验旧物）。副作用 beginBuild/record 属 artifacts 段，两 scope 分跑逐项保留。"
     },
@@ -14,8 +20,14 @@
       "id": "build-lib-host-client",
       "pattern": "^(?:pnpm|npm|yarn) (?:run )?build:lib$",
       "stages": [
-        { "name": "host", "cmd": "pnpm run build:lib:host" },
-        { "name": "client", "cmd": "pnpm run build:lib:client" }
+        {
+          "name": "host",
+          "cmd": "pnpm run build:lib:host"
+        },
+        {
+          "name": "client",
+          "cmd": "pnpm run build:lib:client"
+        }
       ],
       "note": "与 package key build:lib 的 host && client 原序一致（client 依赖 host 产物）。"
     },
@@ -41,10 +53,389 @@
       "id": "docs-build-steps",
       "pattern": "^tsx website/build\\.ts && pnpm run verify-doc-site-fragments$",
       "stages": [
-        { "name": "site", "cmd": "tsx website/build.ts" },
-        { "name": "verify", "cmd": "pnpm run verify-doc-site-fragments" }
+        {
+          "name": "site",
+          "cmd": "tsx website/build.ts"
+        },
+        {
+          "name": "verify",
+          "cmd": "pnpm run verify-doc-site-fragments"
+        }
       ],
       "note": "docs:build 的 && 两段（heavy-io-jobs §二A 在册拆分）。"
+    },
+    {
+      "id": "test-fast-split",
+      "pattern": "^pnpm run build:native-system && vitest run --config vitest\\.fast\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "native",
+          "cmd": "pnpm run build:native-system"
+        },
+        {
+          "name": "fast-1/3",
+          "cmd": "vitest run --config vitest.fast.config.ts --shard=1/3"
+        },
+        {
+          "name": "fast-2/3",
+          "cmd": "vitest run --config vitest.fast.config.ts --shard=2/3"
+        },
+        {
+          "name": "fast-3/3",
+          "cmd": "vitest run --config vitest.fast.config.ts --shard=3/3"
+        }
+      ],
+      "note": "heavy-test-split-1202 分期③。闸史 heldMs n=7 max 3618s / avg 1780s（2026-12-09 实读）远超 vitest 族 tHard=1350s（heavy-io-jobs §一）→ 3 片后单片 max ≈1206s < 1350s。拆法照搬 heavy-io-jobs §A 行30「按包/文件」的 shard 形。"
+    },
+    {
+      "id": "test-all-split",
+      "pattern": "^pnpm run build:native-system && vitest run$|^pnpm run test:all$",
+      "stages": [
+        {
+          "name": "native",
+          "cmd": "pnpm run build:native-system"
+        },
+        {
+          "name": "full-1/3",
+          "cmd": "vitest run --shard=1/3"
+        },
+        {
+          "name": "full-2/3",
+          "cmd": "vitest run --shard=2/3"
+        },
+        {
+          "name": "full-3/3",
+          "cmd": "vitest run --shard=3/3"
+        }
+      ],
+      "note": "heavy-test-split-1202 分期③。闸史 max 2086s（n=2）→ 3 片 max ≈695s。两个 pattern 同表：`test:all` 的 inner 与 `heavy:test` 的 inner（`pnpm run test:all`）共用同一套片，跑一次覆盖两键。"
+    },
+    {
+      "id": "test-coverage-split",
+      "pattern": "^pnpm run build:native-system && vitest run --coverage$|^pnpm run test:coverage$",
+      "stages": [
+        {
+          "name": "native",
+          "cmd": "pnpm run build:native-system"
+        },
+        {
+          "name": "cov-1/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=1/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-2/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=2/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-3/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=3/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-4/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=4/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-merge",
+          "cmd": "pnpm run test:coverage:merge-shards"
+        }
+      ],
+      "note": "heavy-test-split-1202 分期③；拆法单源 = heavy-io-jobs §二A 行28「已有 test:coverage:partitioned（分片入口在册）」。**不许用裸 `vitest run --coverage --shard`**：每片各自覆盖写同一份报告，阈值语义会坏；走 DSH_COVERAGE_SHARD 文件分片 + merge-shards 才保报告完整。"
+    },
+    {
+      "id": "coverage-partitions-split",
+      "pattern": "^tsx scripts/run-coverage-partitions\\.ts$",
+      "stages": [],
+      "note": "同 test-coverage-split 的片表：直跑 `pnpm run test:coverage:partitioned`（不带 env 会抛「DSH_COVERAGE_PARTITIONS is required」）时也按片走。作为 stage 被调时外层已持锁、HELD 透传，不会二次展开。"
+    },
+    {
+      "id": "coverage-partitions-nested",
+      "pattern": "^pnpm run test:coverage:partitioned$",
+      "stages": [
+        {
+          "name": "cov-1/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=1/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-2/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=2/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-3/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=3/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-4/4",
+          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=4/4&& pnpm run test:coverage:partitioned"
+        },
+        {
+          "name": "cov-merge",
+          "cmd": "pnpm run test:coverage:merge-shards"
+        }
+      ],
+      "note": "`heavy:test:coverage:partitioned` 的 inner 字面。片 cmd 自身是闸键，但外层已持锁 → main 走 HELD 透传不展开（`verdict.kind !== 'queue'`），一持一片，不会 4×4 递归。"
+    },
+    {
+      "id": "test-e2e-split",
+      "pattern": "^vitest run --config vitest\\.e2e\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "e2e-1/2",
+          "cmd": "vitest run --config vitest.e2e.config.ts --shard=1/2"
+        },
+        {
+          "name": "e2e-2/2",
+          "cmd": "vitest run --config vitest.e2e.config.ts --shard=2/2"
+        }
+      ],
+      "note": "heavy-test-split-1202 分期③；闸史无账（裸面从未过闸，2026-12-09 实读）→ 先按 2 片保险定标，实测超 1350s 再回表加片（heavy-io-jobs §三.4）。"
+    },
+    {
+      "id": "test-expected-split",
+      "pattern": "^vitest run --config vitest\\.expected\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "exp-1/2",
+          "cmd": "vitest run --config vitest.expected.config.ts --shard=1/2"
+        },
+        {
+          "name": "exp-2/2",
+          "cmd": "vitest run --config vitest.expected.config.ts --shard=2/2"
+        }
+      ],
+      "note": "heavy-test-split-1202 分期③；闸史无账 → 2 片保险定标。pattern **刻意不带 env 可选段**：matchTableEntries 是首匹配即返回（heavy-io-stage-plan.ts），带了就会抢在 test-expected-refresh-single 前面把 refresh 形的 env 吃掉。"
+    },
+    {
+      "id": "test-expected-refresh-single",
+      "pattern": "^DSH_SNAPSHOT=refresh vitest run --config vitest\\.expected\\.config\\.ts$",
+      "stages": [],
+      "note": "刷新形必须带 env 才有语义，切片会丢 env → 单量子档（stages:[] = 已声明，静默 nudge）。实测超窗则回表改为逐片带 env 的显式片表。"
+    },
+    {
+      "id": "test-snapshot-single",
+      "pattern": "^(?:DSH_SNAPSHOT=\\w+ )?vitest run --config vitest\\.snapshot\\.config\\.ts(?: --update)?$",
+      "stages": [],
+      "note": "闸史 max 1157s（n=2，2026-12-09 实读）< vitest tHard 1350s → 单量子档。record/refresh 形带 env，同 test-expected-refresh-single 的理由不切片。"
+    },
+    {
+      "id": "test-web-split",
+      "pattern": "^npm run build && vitest run --config vitest\\.web\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "build",
+          "cmd": "npm run build"
+        },
+        {
+          "name": "web-1/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=1/4"
+        },
+        {
+          "name": "web-2/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=2/4"
+        },
+        {
+          "name": "web-3/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=3/4"
+        },
+        {
+          "name": "web-4/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=4/4"
+        }
+      ],
+      "note": "闸史 `vitest run --config vitest.web.config.ts` max 4724s / avg 3207s（n=3，2026-12-09 实读）→ 4 片 max ≈1181s < vitest tHard 1350s。首段 `npm run build` 是 build 族原链顺序保留（其峰值归 build 族账，见 `#artifacts-tsdown-split-1202`，不重复入本单 test 面峰值表）。"
+    },
+    {
+      "id": "test-web-chain-split",
+      "pattern": "^npm run build && npm run test:web:built$",
+      "stages": [
+        {
+          "name": "build",
+          "cmd": "npm run build"
+        },
+        {
+          "name": "web-1/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=1/4"
+        },
+        {
+          "name": "web-2/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=2/4"
+        },
+        {
+          "name": "web-3/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=3/4"
+        },
+        {
+          "name": "web-4/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=4/4"
+        }
+      ],
+      "note": "`test:web` 的原链字面（`npm run build && npm run test:web:built`）。**片命令直写 vitest 而不是 `npm run test:web:built`**：后者是闸键，外层持锁时 HELD 透传会把整套 web 套件当一个量子跑（heavy-io-gate.ts main 只在 `verdict.kind === 'queue'` 时展开 stage），4724s 单量子就回来了。"
+    },
+    {
+      "id": "test-web-refresh-split",
+      "pattern": "^npm run build && DSH_SNAPSHOT=refresh vitest run --config vitest\\.web\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "build",
+          "cmd": "npm run build"
+        },
+        {
+          "name": "web-refresh-1/4",
+          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=1/4"
+        },
+        {
+          "name": "web-refresh-2/4",
+          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=2/4"
+        },
+        {
+          "name": "web-refresh-3/4",
+          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=3/4"
+        },
+        {
+          "name": "web-refresh-4/4",
+          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=4/4"
+        }
+      ],
+      "note": "env 显式带在每片 cmd 上（切片不丢刷新语义）。"
+    },
+    {
+      "id": "test-web-built-split",
+      "pattern": "^(?:DSH_SNAPSHOT=\\w+ )?vitest run --config vitest\\.web\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "web-1/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=1/4"
+        },
+        {
+          "name": "web-2/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=2/4"
+        },
+        {
+          "name": "web-3/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=3/4"
+        },
+        {
+          "name": "web-4/4",
+          "cmd": "vitest run --config vitest.web.config.ts --shard=4/4"
+        }
+      ],
+      "note": "test:web:built 的片表（与 test-web-split 共用同一批片命令，跑一次覆盖两键）。"
+    },
+    {
+      "id": "test-web-stress-split",
+      "pattern": "^npm run build && vitest run --config vitest\\.web-stress\\.config\\.ts$",
+      "stages": [
+        {
+          "name": "build",
+          "cmd": "npm run build"
+        },
+        {
+          "name": "stress-1/2",
+          "cmd": "vitest run --config vitest.web-stress.config.ts --shard=1/2"
+        },
+        {
+          "name": "stress-2/2",
+          "cmd": "vitest run --config vitest.web-stress.config.ts --shard=2/2"
+        }
+      ],
+      "note": "闸史无账 → 2 片保险定标，超窗回表加片。"
+    },
+    {
+      "id": "test-web-perf-split",
+      "pattern": "^npm run build && npm run test:web:perf:built$",
+      "stages": [
+        {
+          "name": "build",
+          "cmd": "npm run build"
+        },
+        {
+          "name": "perf-built",
+          "cmd": "npm run test:web:perf:built"
+        }
+      ],
+      "note": "两段原链顺序；perf-built 自身是闸键（外层持锁时 HELD 透传）。"
+    },
+    {
+      "id": "test-web-perf-built-single",
+      "pattern": "^DSH_SNAPSHOT=replay vitest run --config vitest\\.web\\.perf\\.config\\.ts$",
+      "stages": [],
+      "note": "回放形带 env、闸史无账 → 单量子档先测，超窗再回表。"
+    },
+    {
+      "id": "test-web-ci-single",
+      "pattern": "^tsx scripts/run-web-snapshots\\.ts$",
+      "stages": [],
+      "note": "自定义 runner（内部按项目切），闸史无账 → 单量子档先测；heavy-io-jobs §A 行33 的「按 spec 文件拆」留作超窗后的回表方向。"
+    },
+    {
+      "id": "test-gui-split",
+      "pattern": "^vitest run packages/client packages/host$",
+      "stages": [
+        {
+          "name": "gui-1/4",
+          "cmd": "vitest run packages/client packages/host --shard=1/4"
+        },
+        {
+          "name": "gui-2/4",
+          "cmd": "vitest run packages/client packages/host --shard=2/4"
+        },
+        {
+          "name": "gui-3/4",
+          "cmd": "vitest run packages/client packages/host --shard=3/4"
+        },
+        {
+          "name": "gui-4/4",
+          "cmd": "vitest run packages/client packages/host --shard=4/4"
+        }
+      ],
+      "note": "闸史 936s（n=1，2026-12-09 实读）< vitest tHard 1350s → 单量子档。heavy-io-jobs §A 行29 的 client/host 两半是备选，实测未越窗不启用（少切一次少一次 shard 启动开销）。 2026-12-09 回表：首跑树峰 3035MB / 单进程 1009MB / maxN=25 → 按文件 1/4 分片重测。"
+    },
+    {
+      "id": "test-slowlane-single",
+      "pattern": "^tsx scripts/run-slow-lane\\.ts$",
+      "stages": [],
+      "note": "闸史 max 1331s（n=3）< 1350s；且 runner 自身内部分批在册（heavy-io-jobs §A 行34「按批拆（run-slow-lane 内部分批）」）→ 单量子档。"
+    },
+    {
+      "id": "test-docs-serial",
+      "pattern": "^tsx scripts/run-gates\\.ts doc-quick$",
+      "stages": [
+        {
+          "name": "doc-quick-serial",
+          "cmd": "set DSH_GATE_CONCURRENCY=1&& tsx scripts/run-gates.ts doc-quick"
+        }
+      ],
+      "note": "闸史无账（裸面）→ 单量子档先测。 2026-12-09 回表：首跑树峰 4590MB / 单进程 711MB / maxN=56（8 并发文档聚合门 by design）→ 收 DSH_GATE_CONCURRENCY=1 串行，重测目标树峰 ≤1G。"
+    },
+    {
+      "id": "test-bench-steps",
+      "pattern": "^npm run build:bench && npm run build:web && npm run test:bench:built$",
+      "stages": [
+        {
+          "name": "build-bench",
+          "cmd": "npm run build:bench"
+        },
+        {
+          "name": "build-web",
+          "cmd": "npm run build:web"
+        },
+        {
+          "name": "bench-built",
+          "cmd": "npm run test:bench:built"
+        }
+      ],
+      "note": "原链 && 三段各一持一放（build:web 与 test:bench:built 都是闸键，外层持锁时 HELD 透传）。闸史无账 → 先按三段定标，单段超窗再回表细分。"
+    },
+    {
+      "id": "test-bench-built-single",
+      "pattern": "^tsx scripts/run-bench-suite\\.ts$",
+      "stages": [],
+      "note": "闸史无账 → 单量子档先测。"
+    },
+    {
+      "id": "test-bench-memory-single",
+      "pattern": "^tsx scripts/run-memory-pressure-bench\\.ts$",
+      "stages": [],
+      "note": "在 Linux cgroup 建模 4G/8G 机器里跑（run-memory-pressure-bench.ts 头注）——建模内存是其**语义本体**，切片会破坏建模 → 单量子档不可拆。"
     }
   ]
 }
