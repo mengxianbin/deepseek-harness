@@ -99,7 +99,9 @@
     "scripts/package-source-uses.worker.ts",
     "scripts/bundle-input-isolation.ts",
     "scripts/web-snapshot-projects.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

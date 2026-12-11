@@ -85,7 +85,9 @@
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/gen-module-graph.ts",
-    "scripts/web-snapshot-projects.ts"
+    "scripts/web-snapshot-projects.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
