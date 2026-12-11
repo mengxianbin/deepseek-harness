@@ -714,8 +714,19 @@ async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<
       const stable = await stabilityDecision(fresh, o)
       return stable === 'stable' ? { kind: 'build', reason: 'need-build' } : stable
     }
+    case 'CLIENT_UPDATED': {
+      // client-only-build-gap-1114 (A案, ask 回执 client-only-build「2 A」2026-12-04):
+      // client-face source moved owes a build of THIS tree. Falling to the default
+      // 'linked' leg never built here and save doesn't build either (2026-11-05 Q2 乙),
+      // so client-only edits waited for the nightly/manual build — the 2026-11-14 实录
+      // (kicks with zero dispatch). Facts are host-face-only, so the stability window
+      // catches state flips but not in-flight client edits: a mid-edit build self-heals
+      // on the next tick (watchdog kicks every minute until the state returns OK).
+      const stable = await stabilityDecision(fresh, o)
+      return stable === 'stable' ? { kind: 'build', reason: 'client-moved' } : stable
+    }
     default:
-      // OK / NEED_RESTART / CLIENT_UPDATED: own face agrees — the linked leg owns the rest.
+      // OK / NEED_RESTART: own face agrees — the linked leg owns the rest.
       return { kind: 'linked' }
   }
 }

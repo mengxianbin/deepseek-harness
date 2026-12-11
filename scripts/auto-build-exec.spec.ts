@@ -290,6 +290,16 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     expect(h.listCohort).toHaveBeenCalledTimes(1) // the leg ran (and found nothing owed here)
   })
 
+  it('CLIENT_UPDATED dispatches one gated build (client-only-build-gap-1114)', async () => {
+    const h = harness({ collect: async () => judgment('CLIENT_UPDATED', 'h1') })
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    expect(h.lines[0]).toBe('dispatch reason=client-moved cmd=pnpm run build:artifacts && pnpm run build:check-split')
+  })
+
   it('BUILDING defers: build in flight, nothing dispatched', async () => {
     const h = harness({ collect: async () => judgment('BUILDING') })
     await expect(h.run()).resolves.toBe(0)
