@@ -1394,15 +1394,8 @@ export function WorkspaceBrowser({
           </div>
         )}
         <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
-          {wide && (
-            <ToolbarMoreMenu
-              groupBy={groupBy}
-              archivedFilter={archivedFilter}
-              onGroupPick={actions.setGroupBy}
-              onArchivedFilterPick={pickArchivedFilter}
-              t={t}
-            />
-          )}
+          {/* 换序（toolbar-btn-order-1211，用户 2026-12-11：「添加工作区」在左、
+              ⋯ 在右）——两钮互换子块顺序，按钮本体/标签/菜单/60px clip 零改。 */}
           {/* Adding is the button's one action, so a composition with no
               picking affordance has nothing to offer here: the region hides the
               button rather than leaving a dead one in the header. */}
@@ -1421,6 +1414,15 @@ export function WorkspaceBrowser({
                 <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
               </button>
             </Tooltip>
+          )}
+          {wide && (
+            <ToolbarMoreMenu
+              groupBy={groupBy}
+              archivedFilter={archivedFilter}
+              onGroupPick={actions.setGroupBy}
+              onArchivedFilterPick={pickArchivedFilter}
+              t={t}
+            />
           )}
         </div>
         {/* FORK dsh-local (collab-step4-c5, marker: healthShield): the 安康位

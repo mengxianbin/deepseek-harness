@@ -743,6 +743,18 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('分组方式')).toBeTruthy()
   })
 
+  it('换序（toolbar-btn-order-1211）添加工作区钮 DOM 先于 更多操作（⋯）钮', () => {
+    mount({
+      useSessions: hook(sessionState([summary('solo', 10)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['solo'])])),
+    })
+    const add = screen.getByRole('button', { name: '添加工作区' })
+    const more = screen.getByRole('button', { name: '更多操作' })
+    // headerActions 簇内 add 在左：more 位于 add 之后（FOLLOWING = more 跟随）。
+    expect(add.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(more.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeFalsy()
+  })
+
   it('picking 全部对话（显示已归档） keeps existing rows and reveals archived ones in place', () => {
     mount({
       useSessions: hook(sessionState([summary('kept', 2), summary('stored', 1)])),
