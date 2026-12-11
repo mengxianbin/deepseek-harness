@@ -32,11 +32,16 @@
 
   position: absolute;
   top: calc(var(--turn-rail-band) / 2);
-  /* The end edge, 12px inside the frame: the transcript column keeps its inset
-     on this side (fork patch 2026-12-11, user request — the rail lived at the
-     start edge since the floating Session panel took the end gutter in
-     968223aaa2; it now parks between the column and that panel). */
-  right: 12px;
+  /* Anchored to the transcript column, not to the frame: 6px past the
+     column's end edge, which is also 6px short of the Session panel when one
+     docks in the 40px lane that leaves (28px rail + 6 + 6). With no panel the
+     same 6px keeps the marks off the text, and the end inset moves the box
+     without moving the rail off that lane (fork patch 2026-12-11 — the rail
+     lived at the start edge since the floating Session panel took the end
+     gutter in 968223aaa2; it now parks between the column and that panel).
+     The 12px floor is for occurrences whose column fills their box, where the
+     derived offset would push the rail outside. */
+  right: max(12px, calc((100% - var(--dsh-chat-content-width)) / 2 - 34px));
   width: 28px;
   display: flex;
   flex-direction: column;
