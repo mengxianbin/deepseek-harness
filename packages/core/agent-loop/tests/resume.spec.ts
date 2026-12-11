@@ -17,7 +17,7 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { SessionAlreadyExistsError, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import AgentLoop, { RESUME_WAKE_STAGGER_MS } from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
 
@@ -1493,4 +1493,113 @@ describe('configured-start failure edges', () => {
     expect(failures).toEqual([])
     await configured.fiber.dispose()
   })
+})
+
+describe('resume wake: a queue a restart left behind opens its own turn', () => {
+  /** Balanced completed turn plus one queued message — the log a restart leaves behind. */
+  function queuedAfterRestart(text: string): { seed: SessionEvent[]; pending: ReturnType<typeof createUserMessage> } {
+    const pending = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+    return {
+      pending,
+      seed: [
+        { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+        { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+        { type: 'agent/inbox/spliced', seq: SessionSeq(2), time: 3, data: { target: 'next-step', start: 0, inserted: [pending] } },
+      ],
+    }
+  }
+
+  /** Poll instead of sleeping blind across the resume-wake ramp. */
+  async function until(condition: () => boolean, label: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(`resume wake did not ${label} within ${timeoutMs}ms`)
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+
+  it('pending input opens a turn by itself once the resume-wake ramp elapses', async () => {
+    const sessionId = brandString<SessionId>('resume-wake-pending')
+    const { seed, pending } = queuedAfterRestart('queued before restart')
+    const { ctx: first, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(first, sessionId, seed)
+    await first.fiber.dispose()
+
+    const adapter = new MockAdapter([textResponse('woke without a new message')])
+    const ctx = await mountPersistentHarness(root, adapter)
+    const handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })
+
+    // Resume alone claims nothing: the durable queue is intact and the driver idle.
+    expect(handle.agent.status).toBe('idle')
+    expect(handle.agent.inbox.nextStep).toEqual([pending])
+
+    // The ramp's wake claims it without any further send() from anywhere.
+    await until(() => adapter.requests.length > 0, 'open a turn for the queued message', RESUME_WAKE_STAGGER_MS + 5_000)
+    expect(handle.agent.inbox.nextStep).toEqual([])
+    expect(JSON.stringify(adapter.requests[0]!.messages)).toContain('queued before restart')
+
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  }, RESUME_WAKE_STAGGER_MS + 10_000)
+
+  it('an empty queue opens no turn: resume behaves exactly as before', async () => {
+    const sessionId = brandString<SessionId>('resume-wake-empty')
+    // A balanced completed turn and no queued input: nothing owes a wake.
+    const root = await persistSession(sessionId)
+    const adapter = new MockAdapter([textResponse('never called')])
+    const ctx = await mountPersistentHarness(root, adapter)
+    const handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })
+    expect(handle.agent.inbox.nextStep).toEqual([])
+    expect(handle.agent.inbox.nextTurn).toEqual([])
+
+    // Ride out the whole ramp: an empty queue must not buy a model call.
+    await new Promise(resolve => setTimeout(resolve, RESUME_WAKE_STAGGER_MS + 1_000))
+    expect(adapter.requests).toHaveLength(0)
+    expect(handle.agent.status).toBe('idle')
+
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  }, RESUME_WAKE_STAGGER_MS + 10_000)
+
+  it('two sessions resumed at the same instant ramp one turn per gap instead of volleying', async () => {
+    const firstId = brandString<SessionId>('resume-wake-volley-a')
+    const secondId = brandString<SessionId>('resume-wake-volley-b')
+    const firstQueue = queuedAfterRestart('queued A')
+    const secondQueue = queuedAfterRestart('queued B')
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, firstId, firstQueue.seed)
+    await seedStoredSession(seedCtx, secondId, secondQueue.seed)
+    await seedCtx.fiber.dispose()
+
+    const adapter = new MockAdapter([textResponse('first turn'), textResponse('second turn')])
+    const ctx = await mountPersistentHarness(root, adapter)
+    const [first, second] = await Promise.all([
+      ctx.agents.resume({ resumeSessionId: firstId, agentOptions: { provider: 'mock', model: 'mock' } }),
+      ctx.agents.resume({ resumeSessionId: secondId, agentOptions: { provider: 'mock', model: 'mock' } }),
+    ])
+    expect(first.agent.inbox.nextStep).toEqual([firstQueue.pending])
+    expect(second.agent.inbox.nextStep).toEqual([secondQueue.pending])
+
+    // The first ramp slot opens exactly one turn…
+    await until(() => adapter.requests.length > 0, 'open the first queued turn', RESUME_WAKE_STAGGER_MS + 5_000)
+    const firstFiredAt = Date.now()
+    expect(adapter.requests).toHaveLength(1)
+    const open = [first, second].filter(handle => handle.agent.inbox.nextStep.length === 0)
+    const held = [first, second].filter(handle => handle.agent.inbox.nextStep.length === 1)
+    // …claiming its own queue while the sibling resumed in the same instant still holds its own.
+    expect(open).toHaveLength(1)
+    expect(held).toHaveLength(1)
+    expect(held[0]!.agent.status).toBe('idle')
+
+    // The sibling's slot follows one gap later: the volley never happens.
+    await until(() => adapter.requests.length > 1, 'open the second queued turn', RESUME_WAKE_STAGGER_MS + 5_000)
+    const secondFiredAt = Date.now()
+    for (const handle of [first, second]) expect(handle.agent.inbox.nextStep).toEqual([])
+    // Resume skew between the two siblings eats at most a few ms of the gap.
+    expect(secondFiredAt - firstFiredAt).toBeGreaterThanOrEqual(RESUME_WAKE_STAGGER_MS - 1_000)
+
+    await first.dispose()
+    await second.dispose()
+    await ctx.fiber.dispose()
+  }, RESUME_WAKE_STAGGER_MS * 2 + 15_000)
 })
