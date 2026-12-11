@@ -860,6 +860,42 @@ describe('questionAnswerSink', () => {
     }
   })
 
+  it('leaves both text fields out for a blank draft (an attachments-only send)', async () => {
+    const b = await bench()
+    try {
+      const single = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      // A blank draft carries no text: no `custom` on a single question, so
+      // the batch stays the skip shape instead of recording an empty string.
+      await expect(sink.answer(SESSION_ID, '   ')).resolves.toEqual({ kind: 'success' })
+      await expect(single).resolves.toEqual({ answers: [{ id: 'mode', selected: [] }] })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('lifts no note for a blank draft on a multi-question request', async () => {
+    const b = await bench()
+    try {
+      const questions = [
+        { id: 'first', question: 'First?' },
+        { id: 'second', question: 'Second?' },
+      ]
+      const result = b.invoke(b.agent, { questions }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      await expect(sink.answer(SESSION_ID, '')).resolves.toEqual({ kind: 'success' })
+      await expect(result).resolves.toEqual({
+        answers: [{ id: 'first', selected: [] }, { id: 'second', selected: [] }],
+      })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
   it('declines a send no pending question owns and one a card presentation owns', async () => {
     const b = await bench()
     try {

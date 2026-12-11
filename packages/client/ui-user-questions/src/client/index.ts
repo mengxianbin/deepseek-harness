@@ -446,7 +446,10 @@ export function apply(ctx: ClientContext): void {
    * this before the ordinary message path, so a typed-and-sent draft while an
    * intent-less question owns the Session IS that question's answer. Assembly
    * stays here, on the presentation side — the BAD_ANSWER contract itself
-   * (one entry per question, batch text as `note`) is untouched.
+   * (one entry per question, batch text as `note`) is untouched. The hub sends
+   * a draft's attachments as the ordinary message that follows this answer,
+   * so a blank draft here is an attachments-only send: it records the skip
+   * shape rather than an empty-string text field.
    */
   const disposeAnswerSink = ctx.reflect.provide('questionAnswerSink', {
     answer: async (sessionId: SessionId, text: string): Promise<SubmitOutcome | null> => {
@@ -457,15 +460,17 @@ export function apply(ctx: ClientContext): void {
       if (intentSurfaceOf(pending.questions).kind !== 'native') return null
       const questions = pending.questions
       const [first] = questions
+      const blank = text.trim() === ''
       // BAD_ANSWER: every question exactly once. A single question carries the
       // text as its `custom`; a batch lifts it to the batch-level `note` and
-      // leaves one empty entry per question.
+      // leaves one empty entry per question. A blank draft fills neither text
+      // field, so the batch stays the skip shape.
       const answers = questions.length === 1 && first !== undefined
-        ? [{ id: first.id, selected: [], custom: text }]
+        ? [{ id: first.id, selected: [], ...(blank ? {} : { custom: text }) }]
         : questions.map(item => ({ id: item.id, selected: [] }))
       const answer: QuestionAnswer = {
         answers,
-        ...(questions.length === 1 ? {} : { note: text }),
+        ...(questions.length === 1 || blank ? {} : { note: text }),
       }
       // The external-store render can lag the carrier as a continued call
       // re-arms: read the channel answer() uses in this same event turn.

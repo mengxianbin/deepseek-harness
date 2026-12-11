@@ -389,13 +389,18 @@ export class InputHub implements SessionInputResolver {
    * so there is exactly one path; a refused or failed prompt is an ordinary
    * prompt failure (banner via promptError, draft kept in the composer).
    *
-   * ask-native-input-1128: a plain text send while a question owns the Session
+   * ask-native-input-1128: a plain send while a question owns the Session
    * is diverted into that question's BAD_ANSWER batch instead of the message
-   * channel — sending IS answering. Attachments have no BAD_ANSWER mapping,
-   * so a send that carries them keeps its ordinary message path (the question
-   * stays pending and answerable).
+   * channel — sending IS answering. The batch carries text only, so a send
+   * that also carries attachments settles the question with its text first
+   * and then sends the attachments as the ordinary message that follows: the
+   * admission gate holds that message while the card is open and claims it
+   * with the answer's own step once the card settles. A blank draft (an
+   * attachments-only send) settles the question as skipped instead of
+   * parking the send behind an open card. Assembly stays on the provider's
+   * side — this face only says where the text goes.
    */
-  private sink(
+  private async sink(
     session: SessionFace,
     text: string,
     attachmentIds: readonly DraftAttachmentId[],
@@ -407,10 +412,14 @@ export class InputHub implements SessionInputResolver {
       return session.prompt([], mode, signal).then(result => result.ok ? { kind: 'success' } : { kind: 'error' })
     }
     const answer = text.trim()
-    if (attachmentIds.length === 0 && answer !== '') {
+    if (answer !== '' || attachmentIds.length > 0) {
       const divert = this.rootCtx.get('questionAnswerSink')?.answer(session.sessionId, answer)
       if (divert !== undefined) {
-        return divert.then(outcome => outcome ?? this.send(session, text, attachmentIds, mode, signal, accept))
+        const outcome = await divert
+        if (outcome !== null) {
+          if (outcome.kind === 'error' || attachmentIds.length === 0) return outcome
+          return this.send(session, '', attachmentIds, mode, signal, accept)
+        }
       }
     }
     return this.send(session, text, attachmentIds, mode, signal, accept)
