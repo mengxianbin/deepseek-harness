@@ -389,13 +389,60 @@ export async function releaseHeavyIoLock(directory: string): Promise<void> {
   await rm(directory, { recursive: true, force: true })
 }
 
+/**
+ * Lift POSIX `NAME=value ` assignments out of a shell command.
+ *
+ * `VAR=value cmd` is how the package keys and the sidecar stage commands carry
+ * their environment, and sh honours it — but the gate spawns with `shell: true`,
+ * which on Windows is cmd.exe, where it dies with `'VAR' is not recognized`
+ * (heavy-test-split-1202 h11). Rather than rewrite every command into the
+ * Windows-only `set VAR=value&& cmd` form (which then silently runs the wrong
+ * mode under sh), the gate strips the assignments and hands them to `spawn`'s
+ * `env`, which both shells honour: same variables, same process, no shell
+ * dialect. Assignments are lifted from the start of the command and from the
+ * start of every `&&` segment, so `npm run build && DSH_SNAPSHOT=refresh vitest …`
+ * keeps applying the variable to the whole spawned process.
+ *
+ * The parse only fires on commands that actually carry an assignment: every
+ * other gated command keeps its exact bytes and its exact spawn environment.
+ * @param command - Shell command as declared by the package key or stage row.
+ * @returns The command with the assignments removed and the variables they carried.
+ * @throws Never — a segment that is nothing but assignments is left untouched so
+ * the shell keeps reporting the real problem instead of running an empty line.
+ */
+export function splitEnvAssignments(command: string): { command: string; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  const segments = command.split('&&')
+  const cleaned = segments.map((segment) => {
+    let rest = segment
+    for (;;) {
+      const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(\S+)/.exec(rest)
+      if (assignment === null) break
+      // `noUncheckedIndexedAccess` types every capture group `string | undefined`.
+      const [matched, name, value] = assignment
+      if (matched === undefined || name === undefined || value === undefined) break
+      const after = rest.slice(matched.length)
+      // A trailing assignment with no command behind it is not an env prefix.
+      if (after.trim() === '') break
+      env[name] = value
+      rest = after
+    }
+    return rest
+  })
+  if (Object.keys(env).length === 0) return { command, env }
+  const stripped = cleaned.map(segment => segment.trim()).join(' && ')
+  if (stripped === '') return { command, env: {} }
+  return { command: stripped, env }
+}
+
 function runCommand(
   command: string,
   env: NodeJS.ProcessEnv,
   onSpawn?: (child: ChildProcess) => void,
 ): Promise<number> {
+  const lifted = splitEnvAssignments(command)
   return new Promise((finish, fail) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit', env: { ...env, DSH_HEAVY_IO_HELD: '1' } })
+    const child = spawn(lifted.command, { shell: true, stdio: 'inherit', env: { ...env, ...lifted.env, DSH_HEAVY_IO_HELD: '1' } })
     onSpawn?.(child)
     child.on('error', fail)
     child.on('close', (code) => {

@@ -68,7 +68,7 @@
     "test:e2e": "tsx scripts/heavy-io-gate.ts \"vitest run --config vitest.e2e.config.ts\"",
     "test:bench": "tsx scripts/heavy-io-gate.ts \"npm run build:bench && npm run build:web && npm run test:bench:built\"",
     "test:bench:built": "tsx scripts/heavy-io-gate.ts \"tsx scripts/run-bench-suite.ts\"",
-    "test:bench:memory": "tsx scripts/heavy-io-gate.ts \"tsx scripts/run-memory-pressure-bench.ts\"",
+    "test:bench:memory": "tsx scripts/heavy-io-gate.ts \"tsx scripts/run-memory-pressure-bench.ts 4g\"",
     "test:expected": "tsx scripts/heavy-io-gate.ts \"vitest run --config vitest.expected.config.ts\"",
     "test:expected:refresh": "tsx scripts/heavy-io-gate.ts \"DSH_SNAPSHOT=refresh vitest run --config vitest.expected.config.ts\"",
     "test:approval-policy": "node --test .github/review-ownership/check-approval.test.mjs .github/review-ownership/blame-ownership.test.mjs .github/review-ownership/author-weight.test.mjs",

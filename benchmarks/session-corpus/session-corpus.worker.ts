@@ -157,7 +157,8 @@ async function mountHost(root: string): Promise<{ readonly ctx: Context; readonl
   } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => dispose } as never)
   ctx.provide('agentDefaultModel', { currentSelection: () => BENCH_MODEL } as never)
-  ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [] } as never)
+  // `list.ts` walks `subagentSessionIds` since 3b4f96a93a (2026-11-10); the bench stub must supply it or every worker dies on TypeError.
+  ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [], subagentSessionIds: new Set() } as never)
   new RemoteAccessService(ctx)
   const controller = await createBenchmarkSessionController(ctx, { nativeOpen: false })
   return { ctx, controller }
