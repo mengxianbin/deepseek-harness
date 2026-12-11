@@ -32,8 +32,11 @@
 
   position: absolute;
   top: calc(var(--turn-rail-band) / 2);
-  /* The start edge: the end gutter belongs to the Session panel. */
-  left: 12px;
+  /* The end edge, 12px inside the frame: the transcript column keeps its inset
+     on this side (fork patch 2026-12-11, user request — the rail lived at the
+     start edge since the floating Session panel took the end gutter in
+     968223aaa2; it now parks between the column and that panel). */
+  right: 12px;
   width: 28px;
   display: flex;
   flex-direction: column;
@@ -140,21 +143,21 @@
 .mark::before {
   position: absolute;
   top: 50%;
-  left: 0;
+  right: 0;
   width: 20px;
   height: 2px;
   border-radius: 2px;
   background: var(--dsw-alias-border-l4);
   content: '';
   transform: translateY(-50%) scaleX(0.6);
-  transform-origin: left center;
+  transform-origin: right center;
   transition: transform 140ms ease, background-color 140ms ease;
 }
 
 /* An intervention is a sub-mark of its Turn: a shorter tick pulled in from
    the rail edge, so a Turn's decisions read as children of its own mark. */
 .markIntervention::before {
-  right: 9px;
+  left: 9px;
   width: 11px;
 }
 
@@ -192,11 +195,11 @@
 
 .mark:focus-visible::after, .markLanded::after {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0 0 0 auto;
   width: 20px;
   border-radius: inherit;
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  /* The scroller clips the left edge; keep the marker's ring inside it. */
+  /* The scroller clips the right edge; keep the marker's ring inside it. */
   outline-offset: -1px;
   content: '';
 }
@@ -208,7 +211,7 @@
     calc(var(--turn-preview-center) - var(--turn-preview-height) / 2),
     calc(100% - var(--turn-preview-height))
   );
-  left: calc(100% + 10px);
+  right: calc(100% + 10px);
   box-sizing: border-box;
   width: min(300px, calc(100cqw - 120px));
   max-height: var(--turn-preview-height);
@@ -244,7 +247,7 @@
 }
 
 @keyframes dsh-turn-preview-enter {
-  from { opacity: 0; transform: translateX(-4px); }
+  from { opacity: 0; transform: translateX(4px); }
   to { opacity: 1; transform: translateX(0); }
 }
 

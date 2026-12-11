@@ -1071,28 +1071,18 @@ describe('web e2e: resident question composer round trip', () => {
         return await read()
       }
       // The attention fold (2026-11-17 裁定 A2) drops the card to its strip on
-      // any press outside its frame — the width-handle drag and the sidebar
-      // toggles below are exactly that gesture — so each one reopens the strip
-      // before the next measurement. Clicking the stem is the strip's own
-      // unfold path and no-ops while the card is already open.
+      // any press outside its frame — the sidebar toggles below are exactly
+      // that gesture — so each one reopens the strip before the next
+      // measurement. Clicking the stem is the strip's own unfold path and
+      // no-ops while the card is already open.
       const unfoldComposer = async (): Promise<void> => {
         await heading.click()
       }
-      // The right transcript handle widens the content column by twice its
-      // outward travel. The composer seat covers the handle's lower part, so
-      // the gesture grabs it beside the transcript.
-      const dragChatWidth = async (travel: number) => {
-        const box = await page.locator('[data-width-handle="right"]').boundingBox()
-        if (box === null) throw new Error('The chat width handle is not rendered')
-        const x = box.x + box.width / 2
-        const y = box.y + 120
-        await page.mouse.move(x, y)
-        await page.mouse.down()
-        try {
-          await page.mouse.move(x + travel, y, { steps: 8 })
-        } finally {
-          await page.mouse.up()
-        }
+      // The transcript column fills the window now that the width handles are
+      // gone (fork patch 2026-12-11), so the width changes with the viewport.
+      // Every change reopens the strip, the way a press outside the card would.
+      const setChatWidth = async (width: number, height: number) => {
+        await page.setViewportSize({ width, height })
         await unfoldComposer()
       }
 
@@ -1102,12 +1092,12 @@ describe('web e2e: resident question composer round trip', () => {
       expect(await explicitToggle.getAttribute('aria-expanded')).toBe('true')
       expect(await composer.getByRole('radio', { name: 'Explicit install', exact: true }).getAttribute('aria-checked')).toBe('false')
 
-      await dragChatWidth(-400)
+      await setChatWidth(900, 700)
       const narrow = await settle()
       expect(narrow.question).toEqual({ lines: 2, clipped: true, overflows: true, toggle: 'expand' })
       expect(narrow.staged).toEqual({ lines: 1, clipped: true, overflows: true, toggle: 'expand' })
 
-      await dragChatWidth(600)
+      await setChatWidth(1680, 1000)
       const wide = await settle()
       expect(wide.card.width).toBeGreaterThan(narrow.card.width)
       expect(wide.question).toMatchObject({ clipped: false, overflows: false, toggle: undefined })
@@ -1123,7 +1113,7 @@ describe('web e2e: resident question composer round trip', () => {
       await unfoldComposer()
       expect(await settle()).toEqual(wide)
 
-      // A smaller window clamps the dragged width; restoring the window restores it.
+      // A smaller window narrows the column; restoring the window restores it.
       await page.setViewportSize({ width: 900, height: 700 })
       const smallWindow = await settle()
       expect(smallWindow.card.width).toBeLessThan(wide.card.width)
@@ -1142,12 +1132,8 @@ describe('web e2e: resident question composer round trip', () => {
       bodyCompleted = true
     } finally {
       controller.abort()
-      // The dragged width is a persisted preference; dropping it and resizing republishes the default.
-      const cleanup = await Promise.allSettled([
-        outcome,
-        page.evaluate(() => { localStorage.removeItem('dsh.conversation.contentWidth') })
-          .then(() => page.setViewportSize(original)),
-      ])
+      // The width follows the window, so only the window has to go back.
+      const cleanup = await Promise.allSettled([outcome, page.setViewportSize(original)])
       if (bodyCompleted) {
         const failure = cleanup.find((result): result is PromiseRejectedResult => result.status === 'rejected')
         if (failure !== undefined) throw failure.reason

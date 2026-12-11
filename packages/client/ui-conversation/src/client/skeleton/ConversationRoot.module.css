@@ -291,93 +291,6 @@
   min-height: 0;
 }
 
-/* Width handles: 10px col-resize strips beside the transcript, absolute in
-   .body (NOT the scrollport: an absolute strip there would extend the
-   scrollable range; NOT .root: a strip from the column top would paint its
-   glow through the header's transparent background). The inner edge sits
-   24px outside the content column and the strip extends 10px outward; the
-   outer edge is clamped to keep a 24px safe zone against the
-   column edges (sidebar side and scrollbar side stay drag-free). When the
-   margin cannot fit inset + strip + safe zone the computed width goes
-   negative and the strip resolves to zero — no mispositioned hit area on
-   narrow columns. Known half-scrollbar (~4px) centering offset vs the
-   gutter-reserved content box is accepted: it consumes part of the 10px
-   strip but remains within it. */
-.widthHandle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  /* Fixed in every state: concrete overflow content (z-index 1) and the
-     composer seat (z-index 9) stay above the strip, so the footer band is
-     never a resize target. Pointer capture keeps a drag active under it. */
-  z-index: 0;
-  cursor: col-resize;
-}
-
-/* The strips follow the column when the end reserve moves it off the body's
-   center by half the end inset. Each strip takes its width from the gutter
-   on its own side: the start gutter loses that half and the end gutter
-   gains it. */
-.widthHandle[data-side='left'] {
-  right: calc(50% + var(--dsh-chat-end-inset) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
-  width: min(10px, calc((100% - var(--dsh-chat-end-inset) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
-}
-
-.widthHandle[data-side='right'] {
-  left: calc(50% - var(--dsh-chat-end-inset) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
-  width: min(10px, calc((100% + var(--dsh-chat-end-inset) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
-}
-
-/* The glow: a short 2px bar following the captured pointer's Y, centered in the strip
-   (29px from the content column), not a full-height rule — a 16px solid core
-   centered on the pointer
-   (published during drag as --dsh-width-handle-pointer-y), fading to
-   transparent over 28px each side (72px total). A solid CORE, not a single
-   solid stop: a lone peak washes out over the fade. The resting scrollbar
-   tint keeps this secondary affordance quiet in both themes. Before the first
-   drag move the fallback centers the glow at 50% height; hover leaves its position unchanged. */
-.widthHandle::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  border-radius: 2px;
-  background: linear-gradient(
-    to bottom,
-    transparent calc(var(--dsh-width-handle-pointer-y, 50%) - 36px),
-    var(--dsw-alias-scrollbar-bg-l1) calc(var(--dsh-width-handle-pointer-y, 50%) - 8px),
-    var(--dsw-alias-scrollbar-bg-l1) calc(var(--dsh-width-handle-pointer-y, 50%) + 8px),
-    transparent calc(var(--dsh-width-handle-pointer-y, 50%) + 36px)
-  );
-  opacity: 0;
-  pointer-events: none;
-}
-
-.widthHandle[data-side='left']::after {
-  right: 4px;
-}
-
-.widthHandle[data-side='right']::after {
-  left: 4px;
-}
-
-.widthHandle[data-dragging]::after {
-  opacity: 1;
-}
-
-@media (hover: hover) {
-  .widthHandle:hover::after {
-    opacity: 1;
-  }
-}
-
-/* Views that elect a composer overlay (trajectory etc.) own their full-bleed
-   scrollers; the strips would sit over their content and steal clicks. */
-.root:has([data-conversation-composer-overlay]) .widthHandle {
-  display: none;
-}
-
 /* Composer context stack (Figma 9:937): standalone dock cards share one
    rhythm above the input card. */
 .composerStack {
@@ -490,13 +403,6 @@
   initial-value: 0px;
 }
 
-/* Without an initial value an unset preference stays invalid, so the body
-   falls back to the adaptive width. */
-@property --dsh-chat-user-width {
-  syntax: '*';
-  inherits: false;
-}
-
 @property --dsh-chat-content-width-resolved {
   syntax: '<length>';
   inherits: false;
@@ -515,9 +421,7 @@
   initial-value: 0px;
 }
 
-/* Band below the header: the scrollport plus the width handles. Anchoring the
-   handles here keeps their full-height strips and glow under the header's
-   bottom edge at every header height. */
+/* Band below the header: the scrollport. */
 .body {
   position: relative;
   display: flex;
@@ -526,11 +430,42 @@
   min-height: 0;
 
   /* Shared width axis for the transcript, dock cards, composer, and takeover
-     cards. Main width controls publish the live body width and optional user
-     preference; embedded occurrences override this adaptive axis below. */
-  --dsh-chat-content-width-resolved: var(
-    --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px)
+     cards. Main width controls publish the live body width; the column fills
+     it — no drag handles and no stored preference, the width follows the body
+     alone (fork patch 2026-12-11, user request: the strips were mis-clicked
+     while selecting text and while pressing the turn rail).
+
+     One clearance, in body widths, taken as a maximum: 112px while nothing
+     holds the end (the scrollport centers that into about 48px of visible
+     inset on each edge), or the Session panel's reserve plus 64px while one
+     asks for the end — the centering below then leaves about 48px before the
+     column and hands the panel its gutter exactly. The turn rail, parked 12px
+     inside the frame's end edge and 28px wide, sits in that lane instead of on
+     the column or the panel.
+
+     The panel's room is taken only where the column can still stand at the
+     680px it always had: below 1092px of body the step is 0px, so the
+     clearance stays at the fill and the panel's probe reads no room at a
+     filled width — it hides, and the transcript keeps every pixel. At and
+     above 1092px the step is 1000px, and 0.3 of it is the 300px the
+     clearance gives up, so the column yields the panel's room at the window
+     where it always did. A resize across that width trades 300px of column
+     for the panel in one step; the alternative is a column capped while no
+     surface holds the end, which is the width this patch removed. Embedded
+     occurrences override this axis below. */
+  --dsh-chat-yield-step: min(
+    max(0px, calc((var(--dsh-conversation-column-width) - 1092px) * 10000000 + 1000px)),
+    1000px
+  );
+  --dsh-chat-content-width-resolved: calc(
+    var(--dsh-conversation-column-width)
+    - max(
+      112px,
+      min(
+        calc(var(--dsh-chat-end-reserve, 0px) + 64px),
+        calc(112px + var(--dsh-chat-yield-step) * 0.3)
+      )
+    )
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
