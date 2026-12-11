@@ -79,6 +79,10 @@ The contract is three abstract operations a backend implements: `compactIfNeeded
 
 A backend that summarizes through `ctx.llm.stream()` must forward the abort signal into the call's `GenerateOptions.signal`, so an abort or fiber dispose tears down the in-flight summarization. Automatic and explicit-region brackets recover their numeric owner from the open turn; manual brackets require no open turn and stamp `turn: null`.
 
+### Summary seams
+
+Two parallel Cordis events bracket the summarization call inside a backend's transaction. `compaction/before-summary` fires after the `compaction/start` marker is appended and before the model is asked for a summary; `compaction/after-summary` fires after the summary, its replacement checkpoint, and the closing `compaction/end` marker are appended. Both carry the session, the compaction id, the owning turn (`null` for a standalone manual run), the `trigger` (`manual` or `auto`), and the caller's abort signal when one was passed; `after-summary` additionally carries the summary as `ContentBlock[]`. Listener failures are logged by the backend and never fail the transaction, so an observer cannot break a compaction, and the seams run in listener order without changing any existing event's semantics. The hook bridges (`dsh-hooks-claude-code`, `dsh-hooks-codex`) consume these two events to expose the dialect `PreCompact` / `PostCompact` hook points.
+
 ### Manual failure taxonomy
 
 The synchronous `compaction/summary-error` waterfall lets a backend request durable input recovery for a failed summary and an explicit selection. A listener returns true only after recording progress, or calls `next()` to delegate. The backend checks cancellation and selection stability before dispatch, then re-derives and re-prices input before retrying. The event declaration documents its payload; image policy belongs to `dsh-compaction-image-offload`.

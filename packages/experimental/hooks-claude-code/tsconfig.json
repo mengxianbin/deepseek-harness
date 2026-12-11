@@ -21,6 +21,9 @@
       "path": "../hook-protocol"
     },
     {
+      "path": "../../compaction/compaction"
+    },
+    {
       "path": "../../core/agent"
     },
     {

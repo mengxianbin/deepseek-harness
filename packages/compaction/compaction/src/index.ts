@@ -8,9 +8,11 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import type { CompactionResult } from './types.ts'
+import type { CompactionId } from './brand.ts'
 import type { CompactionCheckpointSource } from './checkpoint.ts'
 
 export type { CompactionResult } from './types.ts'
@@ -85,6 +87,35 @@ export interface ManualCompactAgentContext extends CompactionAgentContext {
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>
 }
 
+/**
+ * Payload of the `compaction/before-summary` seam: the running transaction's
+ * identity at the window between its durable `compaction/start` marker and the
+ * summary call, where a `PreCompact` hook records the state compaction is
+ * about to replace.
+ */
+export interface CompactionBeforeSummaryPayload {
+  /** Session whose selected span is about to be summarized. */
+  session: Session
+  /** Identity of the running compaction transaction. */
+  compactionId: CompactionId
+  /** Owning open turn of an in-turn compaction; `null` for a standalone manual transaction. */
+  turn: number | null
+  /** What triggered compaction: `manual` (an explicit compact command) or `auto` (pressure or overflow recovery). */
+  trigger: 'manual' | 'auto'
+  /** Compaction cancellation signal, when the entry path supplied one. */
+  signal?: AbortSignal
+}
+
+/**
+ * Payload of the `compaction/after-summary` seam: the same identity after the
+ * transaction committed its summary, replacement, and closing marker, where a
+ * `PostCompact` hook reads the new compacted state before the next request.
+ */
+export interface CompactionAfterSummaryPayload extends CompactionBeforeSummaryPayload {
+  /** Summary content blocks the transaction committed, in order. */
+  summary: ContentBlock[]
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     compaction: CompactionEngine
@@ -104,6 +135,34 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'compaction/summary-error'(payload: { session: Session; sourceEventSeqs: readonly SessionSeq[]; error: unknown; signal?: AbortSignal }, next: () => boolean): boolean
+    /**
+     * The transaction committed its `compaction/start` marker and is about to
+     * ask the summarizer: the `PreCompact` hook window. Awaited before the
+     * summary call starts, so a listener records state that compaction is
+     * about to replace. Listener failures are logged by the backend and never
+     * fail the transaction.
+     * @param payload.session - session whose selected span is about to be summarized.
+     * @param payload.compactionId - identity of the running compaction transaction.
+     * @param payload.turn - owning open turn, or `null` for a standalone manual transaction.
+     * @param payload.trigger - `manual` (an explicit compact command) or `auto` (pressure or overflow recovery).
+     * @param payload.signal - compaction cancellation signal, when the entry path supplied one.
+     * @mode parallel
+     */
+    'compaction/before-summary'(payload: CompactionBeforeSummaryPayload): void | Promise<void>
+    /**
+     * The transaction committed its summary, replacement, and closing marker:
+     * the `PostCompact` hook window, before the entry path returns and the next
+     * request runs. Listener failures are logged by the backend and never fail
+     * the transaction.
+     * @param payload.session - session whose surface now holds the summary replacement.
+     * @param payload.compactionId - identity of the finished compaction transaction.
+     * @param payload.turn - owning open turn, or `null` for a standalone manual transaction.
+     * @param payload.trigger - `manual` (an explicit compact command) or `auto` (pressure or overflow recovery).
+     * @param payload.signal - compaction cancellation signal, when the entry path supplied one.
+     * @param payload.summary - summary content blocks the transaction committed.
+     * @mode parallel
+     */
+    'compaction/after-summary'(payload: CompactionAfterSummaryPayload): void | Promise<void>
   }
 }
 

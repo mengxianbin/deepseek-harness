@@ -79,6 +79,10 @@ kind: "package-reference"
 
 通过 `ctx.llm.stream()` 摘要的后端必须将 signal 转发到调用的 `GenerateOptions.signal`，因此 abort 或 fiber dispose（资源释放）会停止进行中的摘要。自动和显式范围标记对会从打开的轮次恢复其数字形式归属；手动标记对不要求存在打开的轮次，并标记 `turn: null`。
 
+### 摘要窗口事件
+
+两个并行的 Cordis 事件在后端事务内夹住摘要调用。`compaction/before-summary` 在写入 `compaction/start` 标记之后、向模型请求摘要之前触发；`compaction/after-summary` 在摘要、其替换检查点与闭合标记 `compaction/end` 写入之后触发。两者都携带会话、压缩 id、所属轮次（独立手动运行为 `null`）、`trigger`（`manual` 或 `auto`），以及调用方传入时的中止信号；`after-summary` 额外携带 `ContentBlock[]` 形式的摘要。监听器失败由后端记录日志、绝不让事务失败，因此观察者无法破坏压缩，两个窗口按监听器顺序执行且不改变任何既有事件的语义。hook 桥接包（`dsh-hooks-claude-code`、`dsh-hooks-codex`）消费这两个事件，暴露方言的 `PreCompact` / `PostCompact` hook 点。
+
 ### 手动失败分类
 
 同步的 `compaction/summary-error` waterfall 让后端为失败的摘要及明确选区请求持久输入恢复。监听器只有在记录实际进展后才返回 true，否则调用 `next()` 委派后续处理。后端在触发事件前检查取消和选区稳定性，重试前重新派生输入并计价。事件声明说明其载荷；图片策略由 `dsh-compaction-image-offload` 负责。

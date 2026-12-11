@@ -14,6 +14,8 @@ import {
   compactCheckpointSource,
   toolPairingBalancedAfter,
   toolPairingBalancedBefore,
+  type CompactionAfterSummaryPayload,
+  type CompactionBeforeSummaryPayload,
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
@@ -28,6 +30,18 @@ interface RegionDependencies {
   readonly meter: TokenMeter
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
   recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
+  /**
+   * Awaited after `compaction/start` commits and before the summary call: the
+   * `PreCompact` hook window. The backend contains listener failures, so this
+   * never rejects.
+   */
+  beforeSummary(payload: CompactionBeforeSummaryPayload): Promise<void>
+  /**
+   * Awaited after the committed summary's `compaction/end`, before the
+   * transaction returns: the `PostCompact` hook window. The backend contains
+   * listener failures, so this never rejects.
+   */
+  afterSummary(payload: CompactionAfterSummaryPayload): Promise<void>
 }
 
 /** One validated inclusive span of current surface positions. */
@@ -209,6 +223,13 @@ export async function compactSurfaceRegion(
     turn: owner,
   }
   const startEvent = session.append('compaction/start', lifecycle)
+  const seamPayload: CompactionBeforeSummaryPayload = {
+    session,
+    compactionId,
+    turn: owner,
+    trigger: owner === null ? 'manual' : 'auto',
+    ...signal === undefined ? {} : { signal },
+  }
   const assertStable: StabilityCheck = options.stability === 'whole-surface'
     ? assertWholeSurfaceUnchanged
     : assertSelectedSpanStable
@@ -221,6 +242,9 @@ export async function compactSurfaceRegion(
 
   try {
     const prepared = prepareCompaction(dependencies, session, selection)
+    // The `PreCompact` window: the durable marker and the priced selection are
+    // committed, the summarizer has not run yet.
+    await dependencies.beforeSummary(seamPayload)
     const summarized = await summarizeCompaction(
       dependencies,
       prepared,
@@ -249,6 +273,12 @@ export async function compactSurfaceRegion(
         failure = { error: closeError, stage: 'commit' }
       }
     }
+  }
+
+  // The `PostCompact` window: only a committed summary reaches it, so a failed
+  // attempt never fires the seam.
+  if (result !== undefined) {
+    await dependencies.afterSummary({ ...seamPayload, summary: result.summary })
   }
 
   if (closed && options.flush !== undefined) {

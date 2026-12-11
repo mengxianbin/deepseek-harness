@@ -406,6 +406,24 @@ describe('compactNow through the real loop', () => {
     await agent.whenIdle()
     expect(adapter.requests).toHaveLength(2)
   })
+
+  it('fires both compaction seams with trigger manual around the standalone bracket', async () => {
+    const harness = await loopHarness()
+    const { agent, compact } = harness
+    const seams: string[] = []
+    harness.ctx.on('compaction/before-summary', (payload) => {
+      seams.push(`before:${payload.trigger}:${payload.turn === null ? 'standalone' : 'turn'}`)
+    })
+    harness.ctx.on('compaction/after-summary', (payload) => { seams.push(`after:${payload.trigger}:${String(payload.summary.length)}`) })
+    try {
+      await seedHistory(harness)
+      const result = await compact.compactNow(agent, SIGNAL)
+      expect(result).not.toBeNull()
+      expect(seams).toEqual(['before:manual:standalone', 'after:manual:1'])
+    } finally {
+      await harness.ctx.fiber.dispose()
+    }
+  })
 })
 
 describe('compactNow transaction and failure classification', () => {

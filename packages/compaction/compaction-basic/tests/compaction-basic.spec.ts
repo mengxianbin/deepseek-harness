@@ -15,7 +15,7 @@ import {
   resolveConfig,
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
-import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
+import type { CompactionAfterSummaryPayload, CompactionBeforeSummaryPayload, CompactionResult } from '@deepseek-ai/dsh-compaction'
 import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type {
@@ -2683,5 +2683,79 @@ describe('route-priced image pressure', () => {
       .filter(node => result?.shadowedSeqs.includes(node.seq))
       .reduce((total, node) => total + node.heuristicTokens, 0)
     expect(summaryEvent?.data.shadowedTokenCount).toBe(shadowedHeuristic)
+  })
+})
+
+describe('compaction seams (the PreCompact / PostCompact hook windows)', () => {
+  /** Compaction event types currently durable on one session, in log order. */
+  function compactionLog(session: Session): string {
+    return session.snapshotEvents()
+      .filter(event => event.type.startsWith('compaction/'))
+      .map(event => event.type)
+      .join(',')
+  }
+
+  it('awaits before-summary before the summary call and after-summary after the committed close', async () => {
+    const ctx = createContext()
+    const compact = service(undefined, ctx)
+    const order: string[] = []
+    const seen: { before?: CompactionBeforeSummaryPayload; after?: CompactionAfterSummaryPayload } = {}
+    ctx.on('compaction/before-summary', (payload) => {
+      order.push(`before:${payload.trigger}`)
+      order.push(`log:${compactionLog(payload.session)}`)
+      order.push(`calls:${String(compact.calls.length)}`)
+      seen.before = payload
+    })
+    ctx.on('compaction/after-summary', (payload) => {
+      order.push(`after:${compactionLog(payload.session)}`)
+      seen.after = payload
+    })
+
+    const session = conversation(3)
+    const nodes = session.surface.nodes
+    const result = await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
+
+    expect(result).not.toBeNull()
+    expect(order).toEqual([
+      'before:auto',
+      'log:compaction/start',
+      'calls:0',
+      'after:compaction/start,compaction/summary,compaction/end',
+    ])
+    expect(seen.before?.session).toBe(session)
+    expect(seen.before?.turn).toBe(4) // conversation(3) leaves turn 4 open.
+    expect(seen.before?.signal).toBe(SIGNAL)
+    expect(seen.before?.compactionId).toBe(result?.compactionId)
+    expect(seen.after?.trigger).toBe('auto')
+    expect(seen.after?.summary).toEqual(compact.summary)
+  })
+
+  it('omits the seam signal when the entry path supplies none', async () => {
+    const ctx = createContext()
+    const compact = service(undefined, ctx)
+    const seen: { signal: AbortSignal | undefined } = { signal: undefined }
+    ctx.on('compaction/before-summary', (payload) => { seen.signal = payload.signal })
+
+    const session = conversation(3)
+    const nodes = session.surface.nodes
+    const result = await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL))
+
+    expect(result.shadowedSeqs.length).toBeGreaterThan(0)
+    expect(seen.signal).toBeUndefined()
+  })
+
+  it('contains a throwing seam listener so the compaction still commits', async () => {
+    const ctx = createContext()
+    const compact = service(undefined, ctx)
+    const warnings: string[] = []
+    ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
+    ctx.on('compaction/before-summary', () => { throw new Error('observer boom') })
+
+    const session = conversation(3)
+    const nodes = session.surface.nodes
+    const result = await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
+
+    expect(result.shadowedSeqs.length).toBeGreaterThan(0)
+    expect(warnings.some(message => message.includes('compaction/before-summary listener failed'))).toBe(true)
   })
 })

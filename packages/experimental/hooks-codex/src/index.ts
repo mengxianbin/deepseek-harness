@@ -1,6 +1,7 @@
 /**
  * Bridge for unmodified Codex command hooks on harness interception points. It
- * supports five points (SessionStart, prompt/tool pre/post, Stop), regex-only
+ * supports seven points (SessionStart, prompt/tool pre/post, Stop, and the
+ * PreCompact/PostCompact compaction seam), regex-only
  * matchers, snake_case payloads without a trailing newline, no hook environment
  * or command substitution, and no pre-tool approval or rewrite path; only
  * blocking decisions are honored. Shared execution and parsing live in
@@ -27,6 +28,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type { CompactionBeforeSummaryPayload } from '@deepseek-ai/dsh-compaction'
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import {
   appendHookInvoked,
@@ -279,6 +281,39 @@ export function apply(ctx: Context, config: Config): void {
       agent.steer(createUserMessage({ content: [{ type: 'text', text }], source: CONTEXT_SOURCE }))
     }
   })
+
+  // --- PreCompact / PostCompact → the compaction seam (`dsh-compaction`
+  // events). The transaction awaits before-summary before the summary call and
+  // after-summary after the committed replacement, so PostCompact context is in
+  // place for the request that follows compaction. Codex documents no plain
+  // stdout for either event, so stdout stays unused here.
+  /* jscpd:ignore-start */
+  ctx.on('compaction/before-summary', async (payload) => {
+    const agent = ctx.agents.get(payload.session.header.id)
+    const turnId = String(payload.turn ?? lastTurn(ctx, agent))
+    await runPoint('PreCompact', payload.trigger, compactionPayload(payload, 'PreCompact', model, turnId), {
+      ...agent === undefined ? {} : { agent },
+      ...payload.turn === null ? {} : { turn: payload.turn },
+      signal: compactionSignal(payload.signal, detached.signal),
+    })
+  })
+  ctx.on('compaction/after-summary', async (payload) => {
+    const agent = ctx.agents.get(payload.session.header.id)
+    const turnId = String(payload.turn ?? lastTurn(ctx, agent))
+    const merged = await runPoint('PostCompact', payload.trigger, compactionPayload(payload, 'PostCompact', model, turnId), {
+      ...agent === undefined ? {} : { agent },
+      ...payload.turn === null ? {} : { turn: payload.turn },
+      signal: compactionSignal(payload.signal, detached.signal),
+    })
+    const context = contextFrom(merged)
+    if (context === undefined) return
+    if (agent === undefined) {
+      ctx.logger.warn('hooks-codex: PostCompact context dropped: no live agent owns the compacted session')
+      return
+    }
+    agent.inject(context)
+  })
+  /* jscpd:ignore-end */
 }
 
 // --- Codex DIALECT payloads: snake_case, model on every event, turn_id on
@@ -329,4 +364,25 @@ function preToolPayload(ctx: Context, exec: ToolExecution, model: string): Recor
 
 function postToolPayload(ctx: Context, exec: ToolExecution, result: ToolExecutionResult, model: string): Record<string, unknown> {
   return { ...turnBase(ctx, exec.agent, 'PostToolUse', model), tool_name: exec.name, tool_input: { command: commandOf(exec.arguments) }, tool_use_id: exec.callId, tool_response: extractTextContent(result.content) }
+}
+
+// --- Compaction-seam payloads: the Codex base plus `turn_id` and `trigger`.
+// The seam carries the session directly, so the payload builds without an agent.
+
+function compactionPayload(payload: CompactionBeforeSummaryPayload, event: string, model: string, turnId: string): Record<string, unknown> {
+  return {
+    session_id: payload.session.header.id,
+    // Same durable gap as `base()`: no artifact path exists for hook scripts.
+    transcript_path: null,
+    hook_event_name: event,
+    model,
+    permission_mode: 'default',
+    turn_id: turnId,
+    trigger: payload.trigger,
+  }
+}
+
+/** The seam's cancellation signal: the compaction's own when it has one, otherwise the bridge's disposal signal. */
+function compactionSignal(signal: AbortSignal | undefined, disposal: AbortSignal): AbortSignal {
+  return signal === undefined ? disposal : AbortSignal.any([disposal, signal])
 }
