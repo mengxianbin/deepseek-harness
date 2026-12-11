@@ -83,7 +83,10 @@
     "packages/experimental/session-inspector/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
     "scripts/package-dependency-policy.ts",
-    "scripts/package-source-uses.worker.ts"
+    "scripts/package-source-uses.worker.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/workspace-package-globs.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
