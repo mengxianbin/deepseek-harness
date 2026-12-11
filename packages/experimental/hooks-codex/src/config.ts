@@ -1,5 +1,5 @@
 /**
- * Parse Codex's five-event hook subset into shared {@link MatcherGroup}s. Only synchronous command
+ * Parse Codex's seven-event hook subset into shared {@link MatcherGroup}s. Only synchronous command
  * hooks run; other types and `async: true` commands are recorded as skipped. Codex performs no
  * command substitution.
  * @module @deepseek-ai/dsh-hooks-codex/config
@@ -7,8 +7,12 @@
 
 import { matcherDiagnostic, type MatcherGroup } from '@deepseek-ai/dsh-hook-protocol'
 
-/** The five Codex hook points this bridge supports. */
-export const CODEX_EVENTS = ['PreToolUse', 'PostToolUse', 'SessionStart', 'UserPromptSubmit', 'Stop'] as const
+/**
+ * The Codex hook points this bridge supports. `PreCompact` and `PostCompact`
+ * keep their matcher: the reference tool filters both on `trigger`
+ * (`manual` | `auto`), so only UserPromptSubmit and Stop discard matcher fields.
+ */
+export const CODEX_EVENTS = ['PreToolUse', 'PostToolUse', 'SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact', 'PostCompact'] as const
 
 /** A parsed Codex config: event name → its matcher groups (command hooks only). */
 export type CodexHookConfig = Record<string, MatcherGroup[]>

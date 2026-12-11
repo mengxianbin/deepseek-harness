@@ -8,7 +8,8 @@
 
 import { matcherDiagnostic, type MatcherGroup } from '@deepseek-ai/dsh-hook-protocol'
 
-const CLAUDE_EVENTS = [
+/** The Claude Code events this bridge runs, in reference-tool order. */
+export const CLAUDE_EVENTS = [
   'SessionStart',
   'UserPromptSubmit',
   'PreToolUse',
@@ -16,6 +17,11 @@ const CLAUDE_EVENTS = [
   'Stop',
   'SubagentStart',
   'SubagentStop',
+  // Both compaction events keep their matcher: the reference tool filters
+  // them on `trigger` (`manual` | `auto`), so only UserPromptSubmit and Stop
+  // discard matcher fields below.
+  'PreCompact',
+  'PostCompact',
 ] as const
 
 /** A parsed CC config: event name → its matcher groups (command hooks only). */

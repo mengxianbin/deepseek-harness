@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parseCodexConfig, CODEX_EVENTS } from '@deepseek-ai/dsh-hooks-codex/src/config.ts'
 
 describe('parseCodexConfig', () => {
-  it('honors only the five bridge-supported Codex events, dropping the rest', () => {
+  it('honors only the seven bridge-supported Codex events, dropping the rest', () => {
     const { config } = parseCodexConfig({
       PreToolUse: [{ hooks: [{ type: 'command', command: 'a.sh' }] }],
       SubagentStop: [{ hooks: [{ type: 'command', command: 'b.sh' }] }], // current Codex event, unsupported by this bridge
@@ -10,7 +10,18 @@ describe('parseCodexConfig', () => {
     })
     expect(Object.keys(config)).toEqual(['PreToolUse'])
     expect(CODEX_EVENTS).toContain('PreToolUse')
+    expect(CODEX_EVENTS).toContain('PreCompact')
+    expect(CODEX_EVENTS).toContain('PostCompact')
     expect(CODEX_EVENTS).not.toContain('SubagentStop' as never)
+  })
+
+  it('keeps the trigger matcher on the compaction events', () => {
+    const { config } = parseCodexConfig({
+      PreCompact: [{ matcher: 'manual', hooks: [{ type: 'command', command: 'pre.sh' }] }],
+      PostCompact: [{ matcher: 'auto', hooks: [{ type: 'command', command: 'post.sh' }] }],
+    })
+    expect(config.PreCompact).toEqual([{ matcher: 'manual', hooks: [{ command: 'pre.sh' }] }])
+    expect(config.PostCompact).toEqual([{ matcher: 'auto', hooks: [{ command: 'post.sh' }] }])
   })
 
   it('accepts both timeout and the timeoutSec alias, no substitution', () => {
