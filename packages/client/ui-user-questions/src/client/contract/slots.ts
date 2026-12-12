@@ -6,7 +6,7 @@ import type { AnswerSurfaceInsert } from '@deepseek-ai/dsh-client-ui-input-trigg
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
-  AskUserQuestionAnswer, AskUserQuestionItem, UserQuestionState,
+  AskUserQuestionAnswer, AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, UserQuestionState,
 } from '@deepseek-ai/dsh-user-questions/types'
 import type { createQuestionDraftStore } from '../draft-store.ts'
 
@@ -139,8 +139,11 @@ export interface QuestionWaterfallChannel {
 
 /** The Remote answer path of a continued question. */
 export interface QuestionRpcChannel {
-  /** Steer the answer into the agent; false when the question is no longer continued. Rejects when a reply is already queued. */
-  answer(answer: QuestionAnswer): Promise<boolean>
+  /**
+   * Steer the answer into the agent; false when the question is no longer continued. Rejects when a reply is already queued.
+   * @param sources - wire-only attachment sources for the receipt (ask-attach-producer-1212).
+   */
+  answer(answer: QuestionAnswer, sources?: readonly AskUserQuestionAnswerAttachmentSource[]): Promise<boolean>
 }
 
 /** The composer seat a card occupies while it is visible. */
@@ -393,15 +396,19 @@ export class PendingQuestion {
    * Submit the whole answer batch through the live waterfall, or through the
    * Remote path once the question is continued.
    * @param answer - complete structured answer batch.
+   * @param sources - wire-only attachment sources (ask-attach-producer-1212):
+   *   the continued path records them on the receipt; the live waterfall has no
+   *   receipt to attach to, so that path drops them — the message face that
+   *   follows carries the attachments to the model either way.
    */
-  answer(answer: QuestionAnswer): Promise<void> {
+  answer(answer: QuestionAnswer, sources?: readonly AskUserQuestionAnswerAttachmentSource[]): Promise<void> {
     const waterfall = this.#waterfall
     if (waterfall !== undefined) {
       return settlePendingComposer(() => { waterfall.resolve(answer) }, 'pending question settlement failed')
     }
     const rpc = this.#rpc
     if (this.#state === 'continued' && rpc !== undefined) {
-      return rpc.answer(answer).then((accepted) => {
+      return rpc.answer(answer, sources).then((accepted) => {
         if (!accepted) throw new Error('this question is no longer answerable')
       })
     }

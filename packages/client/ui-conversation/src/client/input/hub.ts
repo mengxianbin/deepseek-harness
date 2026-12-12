@@ -413,7 +413,15 @@ export class InputHub implements SessionInputResolver {
     }
     const answer = text.trim()
     if (answer !== '' || attachmentIds.length > 0) {
-      const divert = this.rootCtx.get('questionAnswerSink')?.answer(session.sessionId, answer)
+      // Serialize the draft's attachments before the divert
+      // (ask-attach-producer-1212) so the sink can record them on the receipt;
+      // a failure here throws before any answer is settled — no half-recorded
+      // reply. The message face that follows keeps carrying the attachments to
+      // the model either way.
+      const serialized = attachmentIds.length > 0
+        ? (await this.conversation().serializeDraftAttachments(attachmentIds)).attachments
+        : undefined
+      const divert = this.rootCtx.get('questionAnswerSink')?.answer(session.sessionId, answer, serialized)
       if (divert !== undefined) {
         const outcome = await divert
         if (outcome !== null) {

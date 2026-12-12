@@ -9,6 +9,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {} from '@deepseek-ai/dsh-agent'
 import { createUserMessage, HarnessError, type MessageId, type ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -29,11 +30,13 @@ declare module '@deepseek-ai/cordis' {
 }
 
 import type {
-  AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequestEvent, PendingUserQuestion,
+  AskUserQuestionAnswer, AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, AskUserQuestionRequestEvent,
+  PendingUserQuestion,
 } from './types.ts'
 
 export type {
-  AskUserQuestionAnswer, AskUserQuestionAnswerAttachment, AskUserQuestionAnswerItem, AskUserQuestionAttachment,
+  AskUserQuestionAnswer, AskUserQuestionAnswerAttachment, AskUserQuestionAnswerAttachmentSource,
+  AskUserQuestionAnswerItem, AskUserQuestionAttachment,
   AskUserQuestionIntent, AskUserQuestionItem, AskUserQuestionOption, PendingUserQuestion, SettledUserQuestion,
   UserQuestionProjectionView, UserQuestionState,
 } from './types.ts'
@@ -113,6 +116,14 @@ const foldedNote = (chars: number): string => `\n\n…（已折叠：完整内�
  * @returns the absolute default report directory.
  */
 const defaultReportDir = (): string => join(resolveDshHome(), 'ask-reports')
+
+/** File extension each answer-source media type materializes with (ask-attach-producer-1212). */
+const sourceExtension: Record<AskUserQuestionAnswerAttachmentSource['mediaType'], string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+}
 
 /** Cut a field to its inline summary, preferring a line boundary near the limit. */
 function foldSummary(text: string, limit: number): string {
@@ -235,16 +246,27 @@ export class UserQuestionService extends TypertRemoteService {
    * @param agent - Live root agent for the owning Session.
    * @param callId - Continued question identity.
    * @param answer - Complete structured answer batch, one item per question of the call.
+   * @param sources - Wire-only attachment sources to materialize into stored
+   *   paths (ask-attach-producer-1212): a single-question batch only, recorded
+   *   on `answers[0]`. Stored attachments come only from these sources —
+   *   client-supplied `attachments` on the batch are replaced when sources
+   *   arrive and dropped when they do not.
    * @returns Whether the question is still continued (`false` when this Session
    *   lists no such continued call, or its composition carries no Session
    *   projections); an accepted reply stays queued until the agent admits its
    *   user message.
    * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
-   *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
+   *   question of the call exactly once, or when `sources` meet a batch that is
+   *   not exactly one question, or `REPLY_QUEUED` when a reply is
    *   already waiting for admission.
    */
   @Remote
-  answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean {
+  answer(
+    agent: Agent,
+    callId: ToolCallId,
+    answer: AskUserQuestionAnswer,
+    sources?: readonly AskUserQuestionAnswerAttachmentSource[],
+  ): boolean {
     this.assertLiveRoot(agent)
     // The projection is the authorization: its `continued` entries are exactly the
     // timed asks still answerable, and an approval ask never enters it. Reading the
@@ -268,13 +290,42 @@ export class UserQuestionService extends TypertRemoteService {
         `the answer batch for ${callId} must name each of its ${String(question.questions.length)} questions exactly once`,
         'BAD_ANSWER')
     }
+    // Materialize plain-send attachment sources (ask-attach-producer-1212): the
+    // Host is the only side that can mint absolute paths, so stored attachments
+    // come only from here — a client-supplied `attachments` field on the batch
+    // is replaced when sources arrive and dropped when they do not, which keeps
+    // "a client path posing as a host path" structurally impossible. A source
+    // batch must be exactly one question: a multi-question batch would have to
+    // guess which item the attachment answers.
+    let answers = answer.answers
+    if (sources !== undefined && sources.length > 0) {
+      const [item] = answers
+      if (answers.length !== 1 || item === undefined) {
+        throw new UserQuestionError('attachment sources require a single-question answer batch', 'BAD_ANSWER')
+      }
+      const directory = join(this.config.reportDir ?? defaultReportDir(), safeSegment(agent.session.id))
+      mkdirSync(directory, { recursive: true })
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const attachments = sources.map((source, index) => {
+        const path = join(directory, `${stamp}-${safeSegment(callId)}-${String(index)}.${sourceExtension[source.mediaType]}`)
+        writeFileSync(path, Buffer.from(source.data, 'base64'))
+        return { path, ...(source.name === undefined ? {} : { name: source.name }), mimeType: source.mediaType }
+      })
+      answers = [{ ...item, attachments }]
+    } else if (answers.some(item => item.attachments !== undefined)) {
+      answers = answers.map((item) => {
+        if (item.attachments === undefined) return item
+        const { attachments: _dropped, ...rest } = item
+        return rest
+      })
+    }
     const message = createUserMessage({
       source: { kind: 'user-question-reply', callId, outcome: 'answered' },
       content: [{
         type: 'text',
         text: JSON.stringify({
           kind: 'answer_to_pending_question', tool: 'ask_user_question', callId,
-          questions: question.questions, answers: answer.answers,
+          questions: question.questions, answers,
           // FORK dsh-local (ask-focus-restore-1125, 2026-11-25 裁定 D): the
           // card-level remark rides the same envelope as the batch.
           ...(answer.note !== undefined ? { note: answer.note } : {}),

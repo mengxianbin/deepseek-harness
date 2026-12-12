@@ -97,6 +97,26 @@ export interface AskUserQuestionAnswerAttachment {
   mimeType?: string
 }
 
+/**
+ * Wire-only attachment source a plain-send answer carries
+ * (ask-attach-producer-1212): the Client holds bytes it cannot path-address, so
+ * it hands them over on the `answer()` call and the Host materializes them into
+ * {@link AskUserQuestionAnswerAttachment} records before the batch is recorded.
+ * The source is its own method parameter — it never enters the stored batch, so
+ * the record schema and its strict validation stay untouched. v1 answers attach
+ * inline image bytes only; file receipts keep riding the ordinary message face.
+ */
+export type AskUserQuestionAnswerAttachmentSource = {
+  /** Source kind; v1 answers attach images only. */
+  type: 'image'
+  /** Declared media type of `data` (the four prompt-image types). */
+  mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  /** Canonical base64 encoding of the exact image bytes. */
+  data: string
+  /** Optional display name kept for display. */
+  name?: string
+}
+
 /** Answer to one question. */
 export interface AskUserQuestionAnswerItem {
   /** The answered question id. */

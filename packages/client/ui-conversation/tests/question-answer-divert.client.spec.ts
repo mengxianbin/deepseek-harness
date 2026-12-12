@@ -56,13 +56,13 @@ async function bench(answer: AnswerSink) {
   })
   await fiber.await()
   const root = runtime.ctx.get('conversation') as ConversationController
-  const shell = hub.shellFor(runtime.sessions.binding('s1' as SessionId)!)
+  const shell = hub.shellFor(runtime.sessions.binding('s1')!)
   return { runtime, root, shell, prompt, answerFn }
 }
 
 /** A file draft whose background upload has already stored its receipt. */
 async function fileDraft(b: Awaited<ReturnType<typeof bench>>): Promise<DraftAttachmentId> {
-  const session = b.runtime.sessions.binding('s1' as SessionId)!.session
+  const session = b.runtime.sessions.binding('s1')!.session
   ;(session as { uploadFile?: unknown }).uploadFile = vi.fn(() => Promise.resolve({
     ok: true as const,
     value: {
@@ -94,7 +94,9 @@ describe('plain-send divert with attachments', () => {
       b.shell.submit()
       await b.runtime.flush()
 
-      expect(b.answerFn).toHaveBeenCalledWith('s1', '点1 的截图在 web UI 正文里')
+      expect(b.answerFn).toHaveBeenCalledWith(
+        's1', '点1 的截图在 web UI 正文里', [{ type: 'file', receiptId: 'send-receipt' }],
+      )
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
       // The text settled the question; only the attachment rides the message.
       expect(b.prompt).toHaveBeenCalledWith(
@@ -115,7 +117,7 @@ describe('plain-send divert with attachments', () => {
       b.shell.submit()
       await b.runtime.flush()
 
-      expect(b.answerFn).toHaveBeenCalledWith('s1', '')
+      expect(b.answerFn).toHaveBeenCalledWith('s1', '', [{ type: 'file', receiptId: 'send-receipt' }])
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
       expect(b.prompt).toHaveBeenCalledWith(
         [{ type: 'file', receiptId: 'send-receipt' }], 'queue', expect.any(AbortSignal), expect.any(String),
@@ -134,7 +136,7 @@ describe('plain-send divert with attachments', () => {
       b.shell.submit()
       await b.runtime.flush()
 
-      expect(b.answerFn).toHaveBeenCalledWith('s1', '普通消息')
+      expect(b.answerFn).toHaveBeenCalledWith('s1', '普通消息', [{ type: 'file', receiptId: 'send-receipt' }])
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
       expect(b.prompt).toHaveBeenCalledWith(
         [{ type: 'file', receiptId: 'send-receipt' }, { type: 'text', text: '普通消息' }],
