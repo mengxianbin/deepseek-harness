@@ -11,11 +11,14 @@
  * chain (pullEventLoopHealth), so the fetch seam here is the page-global one
  * the chain resolves at call time. The hover label additionally carries the
  * routine p50 line (freshness-pill-1201) while the body keeps its single
- * value and its single lamp (禁双灯断言钉在这里).
+ * value and its single lamp (禁双灯断言钉在这里), and the cadence block pins
+ * the two pull rhythms (event-loop-roll-1213): `HEALTH_POLL_MS` (5 s) while
+ * idle, `HOVER_POLL_MS` (1 s) while the pointer rests on the pill.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { EventLoopFramePill } from '../src/client/EventLoopFramePill.tsx'
+import { HEALTH_POLL_MS, HOVER_POLL_MS } from '../src/client/event-loop-health.ts'
 import { en } from '../src/client/locales.ts'
 import type { EventLoopFramePillProps } from '../src/client/EventLoopFramePill.tsx'
 
@@ -23,6 +26,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 /** Dictionary stub: the seat's keys resolve, params interpolate (copy shape is asserted elsewhere). */
@@ -250,5 +254,66 @@ describe('EventLoopFramePill hover CPU (cpu-hover-live-1209)', () => {
     expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
     expect(pill.textContent).not.toContain('p50')
     expect(pill.textContent).not.toContain('12%')
+  })
+})
+
+describe('EventLoopFramePill pull cadence (event-loop-roll-1213)', () => {
+  /** jsdom has no ResizeObserver; the tooltip measures its bubble through it. */
+  function stubResizeObserver(): void {
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+  }
+
+  /** Both probe halves answer with valid payloads, so every pull round is two fetches. */
+  function stubCadenceFetch(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse(VALID_LOOP)
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('pulls at 5s while idle and at 1s while hovered (hover re-pulls at once)', async () => {
+    vi.useFakeTimers()
+    stubResizeObserver()
+    const fetchMock = stubCadenceFetch()
+
+    const { container } = render(<EventLoopFramePill t={t} />)
+    // 挂载即拉一次：one round = the two probe halves.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Idle rhythm = HEALTH_POLL_MS (5 s): 4 999 ms of nothing, then a round.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    // Entering the pill re-arms the effect: one immediate pull, then 1 s ticks.
+    const pill = container.querySelector('[data-event-loop-pill]') as HTMLElement
+    await act(async () => { fireEvent.pointerEnter(pill) })
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    await act(async () => { await vi.advanceTimersByTimeAsync(999) })
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(8)
+
+    // Leaving the pill drops back to the idle 5 s rhythm (again with one pull).
+    await act(async () => { fireEvent.pointerLeave(pill) })
+    expect(fetchMock).toHaveBeenCalledTimes(10)
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    expect(fetchMock).toHaveBeenCalledTimes(10)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(12)
+  })
+
+  it('pins the two cadence constants (5 s idle / 1 s hover)', () => {
+    expect(HEALTH_POLL_MS).toBe(5_000)
+    expect(HOVER_POLL_MS).toBe(1_000)
   })
 })
