@@ -160,10 +160,22 @@ export interface RestartSignalView {
    * ACTUALLY LOADED (E案生效版本, prod-version-mgmt-1211 分期3), already
    * formatted by {@link formatVersionLabel} (e.g. `m261212.111902-36f0aff2`,
    * trailing `*` on a dirty tree). The page's own baked twin rides the
-   * `DSH_CLIENT_VERSION_LABEL` define; the panel compares the two and splits
-   * into `host …` / `page …` rows when they fork. Absent whenever any leg is
-   * unreadable — the seat hides rather than guesses (不撒谎, fail-soft). */
+   * `DSH_CLIENT_VERSION_LABEL` define and the newest on-disk build rides the
+   * `buildVersion` seat; since 分期4 the panel prints all three numbers as
+   * their own rows instead of merging the two effective legs. Absent whenever
+   * any leg is unreadable — the row hides rather than guesses (不撒谎,
+   * fail-soft). */
   readonly effectiveVersion?: string
+  /** Build version (三号直显, prod-version-mgmt-1211 分期4): the label of the
+   * NEWEST build this tree holds on disk — the `versionLabel` block frozen
+   * into the manifest the collector read FRESH this run, already formatted by
+   * {@link formatVersionLabel}. It is the third machine source beside the
+   * host-effective seat (what this process loaded) and the page leg (what
+   * this bundle baked): a build finished after the last restart forks it from
+   * the host number and the panel prints the `Build` row. Absent on a pre-E
+   * manifest or a malformed block — the row hides rather than guesses
+   * (不撒谎, fail-soft). */
+  readonly buildVersion?: string
 }
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
@@ -273,12 +285,17 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
   // anything else (absent / empty / malformed) falls to absent — fail-soft, the
   // panel hides the seat instead of rendering a half-truth (不撒谎).
   const effectiveVersion: unknown = Reflect.get(value, 'effectiveVersion')
+  // Build version seat (三号直显, 分期4): the exact same fail-soft leg, one
+  // row further down the panel — an absent or unusable build number hides the
+  // `Build` row, never a guessed one.
+  const buildVersion: unknown = Reflect.get(value, 'buildVersion')
   return {
     host,
     client,
     ...(release === undefined ? {} : { release }),
     ...(version === undefined ? {} : { version }),
     ...(typeof effectiveVersion === 'string' && effectiveVersion !== '' ? { effectiveVersion } : {}),
+    ...(typeof buildVersion === 'string' && buildVersion !== '' ? { buildVersion } : {}),
   }
 }
 
