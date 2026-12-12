@@ -26,11 +26,11 @@ import type { InboxWireState } from '@deepseek-ai/dsh-agent/types'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ComposerChainProps, QuestionAnswerSink, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ComposerChainProps, QuestionAnswerSink, SubmitAttachment, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PendingInteractionPublisher } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TypertClientEventListener } from '@deepseek-ai/dsh-typert-protocol'
-import type { AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the slash-pipeline service face resolved as `inputTriggers`.
@@ -294,7 +294,7 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
     return result.value
   }
   const rpcFor = (sessionId: SessionId, callId: ToolCallId): QuestionRpcChannel => ({
-    answer: async answer => unwrap(await ctx.remote.userQuestions.answer(sessionId, callId, answer)),
+    answer: async (answer, sources) => unwrap(await ctx.remote.userQuestions.answer(sessionId, callId, answer, sources)),
   })
 
   const reconcile = (): void => {
@@ -452,7 +452,7 @@ export function apply(ctx: ClientContext): void {
    * shape rather than an empty-string text field.
    */
   const disposeAnswerSink = ctx.reflect.provide('questionAnswerSink', {
-    answer: async (sessionId: SessionId, text: string): Promise<SubmitOutcome | null> => {
+    answer: async (sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null> => {
       const pending = ctx.uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction
       if (!(pending instanceof PendingQuestion)) return null
       // The card presentations keep their own answer surface; only the
@@ -472,11 +472,20 @@ export function apply(ctx: ClientContext): void {
         answers,
         ...(questions.length === 1 || blank ? {} : { note: text }),
       }
+      // ask-attach-producer-1212: only a single-question batch records
+      // attachment sources (image bytes only — file receipts keep riding the
+      // message face), matching the Host's single-question materialization rule.
+      const sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined =
+        attachments !== undefined && questions.length === 1 && first !== undefined
+          ? attachments.flatMap(item => item.type === 'image'
+            ? [{ type: 'image' as const, mediaType: item.mediaType, data: item.data, ...(item.name === undefined ? {} : { name: item.name }) }]
+            : [])
+          : undefined
       // The external-store render can lag the carrier as a continued call
       // re-arms: read the channel answer() uses in this same event turn.
       const channel = pending.snapshot().channel
       try {
-        await pending.answer(answer)
+        await pending.answer(answer, sources)
         if (channel === 'rpc') await pending.dismiss().catch(() => undefined)
         return { kind: 'success' }
       } catch (cause: unknown) {

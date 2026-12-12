@@ -620,7 +620,7 @@ describe('apply', () => {
     expect(card.liveKeys()).toEqual(cards.map(item => item.key))
 
     await card.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
 
     b.remoteQuestions.answer.mockResolvedValueOnce({ ok: true, value: false })
     await expect(card.answer(ANSWER)).rejects.toThrow(/no longer answerable/)
@@ -640,7 +640,7 @@ describe('apply', () => {
     const earlier = b.pending.getSnapshot().find(card => card.callId === CALL)!
     expect(earlier.snapshot()).toMatchObject({ state: 'continued', channel: 'rpc' })
     await earlier.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
     expect(currentCard.snapshot().channel).toBe('waterfall')
 
     await currentCard.answer(ANSWER)

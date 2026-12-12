@@ -50,9 +50,13 @@ export interface QuestionAnswerSink {
    * Settle the Session's pending question with the sent draft.
    * @param sessionId - Session whose composer sent the draft.
    * @param text - the sent draft, verbatim.
+   * @param attachments - the draft's serialized attachments
+   *   (ask-attach-producer-1212): receipt-side payload the sink may record;
+   *   the ordinary message face that follows keeps carrying them to the model
+   *   either way. Absent when the draft has none.
    * @returns the submission outcome, or `null` when no pending question owns the Session (send as an ordinary message).
    */
-  answer(sessionId: SessionId, text: string): Promise<SubmitOutcome | null>
+  answer(sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null>
 }
 
 /** Command-mode credential supplied by one input-trigger source. */
