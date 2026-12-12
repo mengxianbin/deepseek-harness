@@ -683,15 +683,22 @@ function turnProcessControl(container: HTMLElement): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('[data-turn-process]')
 }
 
+/** The control's text with the turn number badge removed, for whole-text assertions. */
+function withoutTurnBadge(control: HTMLElement): string {
+  const badge = control.querySelector('[data-turn-badge]')?.textContent
+  const text = control.textContent ?? ''
+  return badge !== undefined && badge !== '' ? text.replace(badge, '') : text
+}
+
 /**
- * The control's duration/status label with the recorded window clock removed,
- * so label assertions keep pinning the whole label while the clock keeps its
- * own dedicated cases.
+ * The control's duration/status label with the recorded window clock and the
+ * turn number badge removed, so label assertions keep pinning the whole label
+ * while the clock and badge keep their own dedicated cases.
  */
 function controlWindowLabel(control: HTMLElement | null): string | null {
   if (control === null) return null
   const clock = control.querySelector('[data-turn-process-window]')
-  return (control.textContent ?? '').replace(clock?.textContent ?? '', '')
+  return withoutTurnBadge(control).replace(clock?.textContent ?? '', '')
 }
 
 function runningContent(container: HTMLElement): HTMLElement | null {
@@ -2916,7 +2923,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 6]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成，用时 4秒/u })
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.getAttribute('data-turn-process-tool-calls')).toBe('1')
     expect(toggle.getAttribute('data-turn-process-messages')).toBe('1')
@@ -2943,12 +2950,12 @@ describe('ChatView', () => {
     expect(members.map(member => member.getAttribute('hidden'))).toEqual([null, null])
 
     act(() => { h.set({ nodes: [user(1, 'question'), first] }) })
-    expect(view.getByRole('button', { name: /^已完成，用时 4秒/u }).getAttribute('aria-expanded')).toBe('false')
+    expect(view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u }).getAttribute('aria-expanded')).toBe('false')
     expect(view.getByText('earlier reply').closest('[hidden]')).toBeNull()
     act(() => { h.set({
       nodes: [user(1, 'question'), first, toolResult(3, 'a'), toolResult(4, 'b', 'subagent'), second],
     }) })
-    const renewedToggle = view.getByRole('button', { name: /^已完成，用时 4秒/u })
+    const renewedToggle = view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u })
     expect(renewedToggle.getAttribute('aria-expanded')).toBe('true')
     expect(reasoning()).toBeNull()
   })
@@ -3071,7 +3078,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 4]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成/u }) as HTMLButtonElement
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成/u }) as HTMLButtonElement
     const members = [...view.container.querySelectorAll<HTMLElement>('[data-turn-process-member]')]
 
     expect(toggle.disabled).toBe(false)
@@ -3158,6 +3165,12 @@ describe('ChatView', () => {
     })
     const view = render(<h.ChatView {...h.props} />)
     expect(turnProcessControl(view.container)).toBeNull()
+    // Turn number anchor renders alone while the Turn runs (turn-badge-render-1212).
+    const runningBadge = view.container.querySelector<HTMLElement>('[data-turn-badge="1"]')!
+    expect(runningBadge).not.toBeNull()
+    expect(runningBadge.textContent).toBe(h.props.t('message.turnProcess.number', { turn: 1 }))
+    expect(runningBadge.closest('[data-chat-flow-kind="turn-process"]')).not.toBeNull()
+    expect(runningBadge.parentElement?.hasAttribute('data-turn-process')).toBe(false)
     expect(runningContent(view.container)?.textContent).toMatch(/^深度求索中，用时 \d+秒 ···$/)
     const processRow = view.getByText('inspect').closest('[data-chat-flow-kind="assistant-step"]') as HTMLElement
     expect(processRow.getAttribute('hidden')).toBeNull()
@@ -3172,6 +3185,8 @@ describe('ChatView', () => {
     })
     const toggle = turnProcessControl(view.container)!
     expect(runningContent(view.container)).toBeNull()
+    expect(toggle.querySelector('[data-turn-badge]')?.textContent)
+      .toBe(h.props.t('message.turnProcess.number', { turn: 1 }))
     expect(controlWindowLabel(toggle)).toBe('已完成，用时 5秒')
     expect(toggle.disabled).toBe(false)
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -3246,7 +3261,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 4]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成/u })
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成/u })
     const reasoning = view.container.querySelector<HTMLElement>('[data-turn-process-inline]')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(reasoning?.getAttribute('hidden')).toBe('until-found')
@@ -3413,7 +3428,9 @@ describe('ChatView', () => {
     const h = makeHarness({ chat: snapshot, hasMore: true })
     if (grouped) h.setGrouped(groups)
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: new RegExp('^' + h.props.t('message.turnProcess.worked')) })
+    const toggle = view.getByRole('button', {
+      name: new RegExp('^' + h.props.t('message.turnProcess.number', { turn: 1 }) + h.props.t('message.turnProcess.worked')),
+    })
     let row = view.container.querySelector<HTMLElement>('[data-chat-node-key="fixture:tool:partial"]')!
     let group = view.container.querySelector<HTMLElement>('[data-chat-group-key]')
     for (const mode of ['compact', 'standard', 'detailed'] as const) {
@@ -3762,7 +3779,7 @@ describe('ChatView', () => {
     }) })
     const view = render(<h.ChatView {...h.props} />)
     const control = turnProcessControl(view.container)!
-    expect(control.textContent).toBe(
+    expect(withoutTurnBadge(control)).toBe(
       `已停止 ${formatMessageClock(0, h.props.t)} → ${formatMessageClock(400_000, h.props.t)}`,
     )
   })
@@ -3778,7 +3795,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const control = turnProcessControl(view.container)!
     expect(control.textContent).not.toContain(' → ')
-    expect(control.textContent).toBe(`已完成 ${formatMessageClock(3_000, h.props.t)}`)
+    expect(withoutTurnBadge(control)).toBe(`已完成 ${formatMessageClock(3_000, h.props.t)}`)
   })
 
   it('stamps the always-visible row clock at the row head', () => {
