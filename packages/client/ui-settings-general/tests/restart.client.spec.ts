@@ -67,9 +67,26 @@ describe('resolveRestartSignal', () => {
       .toEqual({ host: { state: 'NEED_ACTIVATE' }, client: { state: 'OK' } })
   })
 
-  it('passes a readable BUILDING start time through to the timer tooltip (build-timer-tooltip-1101)', () => {
+  it('passes the BUILDING start time through to the timer tooltip (build-timer-tooltip-1101)', () => {
     expect(resolveRestartSignal({ host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'OK' } }))
       .toEqual({ host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'OK' } })
+  })
+
+  it('passes both formatted version seats through as non-empty strings, failing soft otherwise (E案生效版本 + 三号直显)', () => {
+    expect(resolveRestartSignal({ host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' }))
+      .toEqual({ host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    expect(resolveRestartSignal({ host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.143005-aabbccdd' }))
+      .toEqual({ host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.143005-aabbccdd' })
+    // Absent / empty / non-string all fail soft to absent — the panel row hides
+    // rather than rendering a half-truth (不撒谎).
+    for (const buildVersion of ['', 42, null, {}, []]) {
+      expect(resolveRestartSignal({ host: { state: 'OK' }, client: { state: 'OK' }, buildVersion }))
+        .toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+    }
+    for (const effectiveVersion of ['', 42, null, {}, []]) {
+      expect(resolveRestartSignal({ host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion }))
+        .toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+    }
   })
 
   it('passes the linked-drift repository name through for the lamp copy (build-scope-rework-1105 A)', () => {

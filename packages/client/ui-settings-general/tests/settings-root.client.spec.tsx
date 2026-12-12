@@ -641,11 +641,13 @@ it('delivers the restart-signal judgment to the collapsed dot-button (FORK rail-
   expect(dot.querySelector('[aria-hidden="true"]')).toBeTruthy()
 })
 
-// E案 生效版本 (prod-version-mgmt-1211 分期3): SettingsRoot forwards the Host's
-// effective leg into the version panel grid; the page leg is baked into the
-// bundle (`DSH_CLIENT_VERSION_LABEL`) and read inside the button, so this
-// mount sees the host half through the wire and the page half through the env.
-it('forwards the Host effective version into the version panel grid (E案 生效版本)', () => {
+// E案 生效版本 (prod-version-mgmt-1211 分期3) + 三号直显 (分期4): SettingsRoot
+// forwards the Host's effective leg into the version panel grid; the page leg
+// is baked into the bundle (`DSH_CLIENT_VERSION_LABEL`) and read inside the
+// button, so this mount sees the host half through the wire and the page half
+// through the env — each as its own row (no merging), the build leg hiding
+// because this fixture publishes none.
+it('forwards the Host effective version into the version panel grid (三号直显)', () => {
   const hostEffective = 'm261212.125041-9f3e2a10'
   const pageEffective = 'm261212.111902-36f0aff2'
   vi.stubEnv('DSH_CLIENT_VERSION_LABEL', pageEffective)
@@ -653,14 +655,15 @@ it('forwards the Host effective version into the version panel grid (E案 生效
     restartSignal: { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: hostEffective } })
   openVersionPanel(zh)
   const panel = screen.getByRole('dialog', { name: zh['version.panel.title'] })
-  // The fork prints as two lines in ONE value cell, localized (宿主 / 页面)…
-  expect(panel.querySelector('[data-version-row="effective"]')?.textContent)
-    .toBe(`宿主 ${hostEffective}\n页面 ${pageEffective}`)
+  // Each leg prints its own row, localized (宿主 / 页面), in Host, Page order…
+  expect(panel.querySelector('[data-version-row="host"]')?.textContent).toBe(hostEffective)
+  expect(panel.querySelector('[data-version-row="page"]')?.textContent).toBe(pageEffective)
+  expect(panel.querySelector('[data-version-row="build"]')).toBeNull()
   // …no code number rides along (the signal carries no source version)…
   expect(panel.querySelector('[data-version-row="code"]')).toBeNull()
   // …and the grid leads the host row (panelHead → vgrid → host → client).
   expect(panel.querySelector('[data-axis="host"]')?.previousElementSibling
-    ?.querySelector('[data-version-row="effective"]')).toBeTruthy()
+    ?.querySelector('[data-version-row="host"]')).toBeTruthy()
 })
 
 // server-started-at-1117 → prod-version-mgmt-1211 P1: the start stamp moved
