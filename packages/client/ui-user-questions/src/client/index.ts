@@ -46,7 +46,7 @@ import {
 } from './contract/slots.ts'
 import { createQuestionDraftStore } from './draft-store.ts'
 import { QuestionComposer, intentSurfaceOf } from './QuestionComposer.tsx'
-import { answeredQuestionDefinition, questionReplyDefinition } from './question-reply.ts'
+import { answeredQuestionDefinition, queuedQuestionReplyDefinition, questionReplyDefinition } from './question-reply.ts'
 import { QuestionReplyView } from './QuestionReplyView.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type QuestionKey } from './locales.ts'
 
@@ -525,6 +525,8 @@ export function apply(ctx: ClientContext): void {
   ))
   ctx.uiConversation.events.register(questionReplyDefinition)
   ctx.uiConversation.events.register(answeredQuestionDefinition)
+  // Queued replies render from their durable inbox splice (ask-answer-immediate-1212).
+  ctx.uiConversation.events.register(queuedQuestionReplyDefinition)
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'question-reply',
