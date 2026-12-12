@@ -3,9 +3,11 @@
  * the trigger row's version tag and restart button. Its face carries the
  * host/client dual lamps — five states, one shared color map (五态同构同色),
  * one lamp per axis so a client-only gap never lights the host lamp. Hover
- * summarizes the version line plus the live start seat and any lit next
- * step; a click opens the version panel: host/client rows over
- * "running vs code-current", the restart/refresh actions, and the activation
+ * summarizes the effective version (E案 生效版本 — the two legs forked inline)
+ * plus the live start seat and any lit next step, and carries the code number
+ * only when the panel's Code row prints it; a click opens the version panel:
+ * the effective-version grid (Version, plus Code only on a difference) over
+ * host/client rows, the restart/refresh actions, and the activation
  * details (新构建 / 配置文件). The restart capability only gates the panel's
  * 重启 seat — the button itself always shows, because the version and the
  * lamps must stay glanceable without a configured restart command.
@@ -19,9 +21,9 @@ import {
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   RESTART_PATH,
+  formatVersionLabel,
   type RestartSignalAxisView,
   type RestartSignalView,
-  type RestartVersionLabel,
 } from '../restart.ts'
 import { restartDispatchReason } from './restart-reason.ts'
 import css from './VersionButton.module.css'
@@ -38,6 +40,9 @@ export type VersionButtonProps = PropsLocale<'settings'> & {
   signal?: RestartSignalView | undefined
   /** Host process start instant (the retired trigger-row stamp's seat); absent hides the seat. */
   startedAt?: string | undefined
+  /** Host effective version label, already formatted (E案 生效版本); absent hides the
+   * host leg — the page leg then stands alone, both absent fall back to `version.absent`. */
+  effectiveVersion?: string | undefined
 }
 
 /** Pad a clock component to two digits for time stamps. */
@@ -72,20 +77,6 @@ export function restartBuildElapsed(t: PropsLocale<'settings'>['t'], elapsedMs: 
     return seconds === 0 ? unit('min', totalMinutes) : `${unit('min', totalMinutes)} ${unit('sec', seconds)}`
   }
   return unit('sec', Math.max(seconds, 1))
-}
-
-/**
- * The version label the face hover and the panel header print:
- * `<branchInitial><YYMMDD.HHMMSS>-<hash8>` with a trailing `*` on a dirty
- * tree — display only (时间只给人读; the judgment itself compares hashes).
- * @param version - the wire's version-label parts.
- * @returns the formatted label.
- */
-export function formatVersionLabel(version: RestartVersionLabel): string {
-  const date = new Date(version.time)
-  const stamp = `${String(date.getFullYear()).slice(2)}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}`
-    + `.${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`
-  return `${version.branch.charAt(0)}${stamp}-${version.hash}${version.dirty ? '*' : ''}`
 }
 
 /**
@@ -186,6 +177,36 @@ function startedSeat(t: PropsLocale<'settings'>['t'], startedAt: string | undefi
   return t('serverStart.detail', { full, elapsed: restartBuildElapsed(t, Math.max(Date.now() - started, 0)) })
 }
 
+/**
+ * The effective-version legs as the lines they print (E案 生效版本 — the number
+ * the user reads to judge「什么功能可验、什么不可验」): both legs agreeing print
+ * the label ALONE (双绿零冗余 — the vetoed double version number), a fork prints
+ * `host …` / `page …` on separate lines, one published leg prints alone under
+ * its own prefix, and no leg at all falls back to the absent copy. An empty
+ * string is an unreadable leg, not a value: it hides like a missing one
+ * (fail-soft — 缺哪腿藏哪腿，全缺不撒谎).
+ * @param t - localized copy seat of the `settings` namespace.
+ * @param host - the Host's effective label (wire seat), already formatted.
+ * @param page - this page's baked effective label, already formatted.
+ * @returns one line per published leg, or the single absent line.
+ */
+export function effectiveVersionLines(
+  t: PropsLocale<'settings'>['t'],
+  host: string | undefined,
+  page: string | undefined,
+): string[] {
+  const hostLeg = host === '' ? undefined : host
+  const pageLeg = page === '' ? undefined : page
+  if (hostLeg !== undefined && pageLeg !== undefined) {
+    return hostLeg === pageLeg
+      ? [hostLeg]
+      : [`${t('version.effective.host')} ${hostLeg}`, `${t('version.effective.page')} ${pageLeg}`]
+  }
+  if (hostLeg !== undefined) return [`${t('version.effective.host')} ${hostLeg}`]
+  if (pageLeg !== undefined) return [`${t('version.effective.page')} ${pageLeg}`]
+  return [t('version.absent')]
+}
+
 /** One panel row: lamp + axis name + state copy + optional action + optional seats. */
 function PanelRow(props: {
   t: PropsLocale<'settings'>['t']
@@ -228,7 +249,7 @@ function PanelRow(props: {
  * @param props - localized copy, capability, and the display seats as plain data.
  * @returns the face plus its panel, notice line, and confirm dialog.
  */
-export function VersionButton({ t, configured, runningSessions, wide, signal, startedAt }: VersionButtonProps) {
+export function VersionButton({ t, configured, runningSessions, wide, signal, startedAt, effectiveVersion }: VersionButtonProps) {
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [result, setResult] = useState<'idle' | 'accepted' | 'failed' | 'busy'>('idle')
@@ -239,15 +260,28 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
 
   const host = signal?.host
   const client = signal?.client
-  const versionLabel = signal?.version === undefined ? undefined : formatVersionLabel(signal.version)
+  // E案 生效版本: the two effective legs — the Host's wire seat and this page's
+  // baked seat (`DSH_CLIENT_VERSION_LABEL`, inlined by client-build-environment
+  // exactly like the baked commit restart-signal-flow reads). Each leg is
+  // optional and hides on its own (fail-soft).
+  const effectiveLines = effectiveVersionLines(t, effectiveVersion, process.env.DSH_CLIENT_VERSION_LABEL)
+  const codeLabel = signal?.version === undefined ? undefined : formatVersionLabel(signal.version)
+  // The Code row carries the code number ONLY where the Version row does not
+  // already print it — behind a leg prefix counts as printed (the vetoed
+  // double version number) — while an all-absent Version row still gets the
+  // only number left (Code 必渲染).
+  const effectiveShown = effectiveLines.join('\n')
+  const codeRow = codeLabel !== undefined && !effectiveShown.includes(codeLabel) ? codeLabel : undefined
   // The hover resolves at show time (ServerStartedAt precedent): the running
   // age is current however long the page sat over the button.
   const hover = (): string => {
-    const lines: string[] = [versionLabel ?? t('version.absent')]
+    const lines: string[] = [effectiveLines.join(' · ')]
     const seat = startedSeat(t, startedAt)
     if (seat !== undefined) lines.push(seat)
     if (host !== undefined && host.state !== 'OK') lines.push(axisSignalCopy(t, 'host', host))
     if (client !== undefined && client.state !== 'OK') lines.push(axisSignalCopy(t, 'client', client))
+    // The code number rides the hover only when the Code row would print it.
+    if (codeRow !== undefined) lines.push(`${t('version.code.label')} ${codeRow}`)
     return lines.join(' · ')
   }
   const openConfirm = (): void => {
@@ -318,8 +352,19 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
               <IconCloseOutlineRegular size={14} />
             </button>
           </div>
-          <div className={css.versionLine} data-version={versionLabel ?? undefined}>
-            {t('version.line', { label: versionLabel ?? t('version.absent') })}
+          {/* The version area (E案 生效版本): a two-column grid — label left,
+              value left, `pre` so a host/page fork prints on its own two
+              lines. The Code row appears only where its number differs from
+              the effective rows above it. */}
+          <div className={css.vgrid}>
+            <span className={css.lbl}>{t('version.effective.label')}</span>
+            <span className={css.val} data-version-row="effective">{effectiveLines.join('\n')}</span>
+            {codeRow !== undefined && (
+              <>
+                <span className={css.lbl}>{t('version.code.label')}</span>
+                <span className={css.val} data-version-row="code">{codeRow}</span>
+              </>
+            )}
           </div>
           <PanelRow
             t={t} axisName="host" axis={host}

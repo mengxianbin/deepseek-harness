@@ -68,9 +68,10 @@ export interface RestartSignalInternals {
  * (build-timer-tooltip-1101) — a cached or timeout-served answer carries the
  * same absolute instant, so the client's own 30s refresh keeps the elapsed
  * age walking. `linkedRepo`/`linkedBuild` ride only on a linked-only host
- * NEED_BUILD. `release` (the served build identity) and `version` (label
- * parts) ride whenever the collector gathered them — display/merge data, an
- * absent seat reaches the browser as absent. Pass-through only: this route
+ * NEED_BUILD. `release` (the served build identity), `version` (label
+ * parts), and `effectiveVersion` (the formatted host-effective label,
+ * E案生效版本) ride whenever the collector gathered them — display/merge data,
+ * an absent seat reaches the browser as absent. Pass-through only: this route
  * never recomputes anything. */
 function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> {
   const axis = (seat: RestartSignalJudgment['host']): Record<string, unknown> => ({
@@ -86,6 +87,7 @@ function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> 
     client: axis(judgment.client),
     ...(judgment.release === undefined ? {} : { release: judgment.release }),
     ...(judgment.version === undefined ? {} : { version: judgment.version }),
+    ...(judgment.effectiveVersion === undefined ? {} : { effectiveVersion: judgment.effectiveVersion }),
   }
 }
 

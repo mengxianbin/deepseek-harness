@@ -73,6 +73,18 @@ describe('restart-signal recheck route', () => {
     expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
   })
 
+  it('carries the host effective version on the wire body (E案生效版本)', async () => {
+    const { ctx, post } = fixture()
+    registerRestartSignal(ctx, {
+      collect: async () => ({
+        ...judgment({ state: 'OK' }, { state: 'OK' }),
+        effectiveVersion: 'm261212.111902-36f0aff2',
+      }),
+    })
+    expect(await (await post()).json())
+      .toEqual({ host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+  })
+
   it('carries the build-start time with a BUILDING judgment (build-timer-tooltip-1101)', async () => {
     const { ctx, post } = fixture()
     registerRestartSignal(ctx, {

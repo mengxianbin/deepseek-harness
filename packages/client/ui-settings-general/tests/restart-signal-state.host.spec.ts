@@ -202,4 +202,46 @@ describe('state route over the collector state file', () => {
     off()
     expect(seen).toHaveLength(1)
   })
+
+  it('passes the host effective version through the wire body, dropping an unusable seat (E案生效版本)', async () => {
+    const dshHome = fixtureHome()
+    writeState(dshHome, {
+      host: { state: 'OK' }, client: { state: 'OK' },
+      effectiveVersion: 'm261212.111902-36f0aff2',
+    })
+    const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
+    expect(await (await post()).json())
+      .toEqual({ host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    // Fail-soft (不撒谎): an empty or non-string seat never reaches the wire —
+    // the panel hides the `host …` row instead of rendering a half-truth.
+    resetRestartSignalForTest()
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: '' })
+    expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+    resetRestartSignalForTest()
+    writeState(dshHome, {
+      host: { state: 'OK' }, client: { state: 'OK' },
+      effectiveVersion: 42 as unknown as string,
+    })
+    expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+  })
+
+  it('rings the observers when only the effective version moves — the push key reads it (E案生效版本)', async () => {
+    const dshHome = fixtureHome()
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    const seen: string[] = []
+    const off = onRestartSignalJudgment((judgment) => { seen.push(judgment.effectiveVersion ?? 'none') })
+    const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
+    await post()
+    // Identical rewrite: the stored answer re-fires nothing.
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    await post()
+    expect(seen).toEqual(['m261212.111902-36f0aff2'])
+    // A moved number is new information to a listener (the panel row changes),
+    // so the judgment key fires the push leg — different length keeps the
+    // stat key moving even inside one mtime quantum.
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.143005-aabbccdd*' })
+    await post()
+    off()
+    expect(seen).toEqual(['m261212.111902-36f0aff2', 'm261212.143005-aabbccdd*'])
+  })
 })

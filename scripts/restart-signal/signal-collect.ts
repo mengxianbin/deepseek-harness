@@ -32,7 +32,6 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -55,12 +54,15 @@ import {
 } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
 import { readBuildingCapture } from '../../packages/client/ui-settings-general/src/build-start-liveness.ts'
 import {
+  formatVersionLabel,
+  resolveVersion,
   type LinkedBuildSeat,
   type RestartBuildRelease,
   type RestartVersionLabel,
 } from '../../packages/client/ui-settings-general/src/restart.ts'
 import { readStartStamp } from './manifest.ts'
 import type { CurrentStamp } from './signal-cli.ts'
+import { combineVersionHash } from './version-label.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -218,10 +220,16 @@ function parseComponent(value: unknown, path: string, index: number): RestartMan
   if (dirty !== undefined && typeof dirty !== 'boolean') {
     throw new Error(`runtime capture component #${String(index)} has a malformed dirty (${path})`)
   }
+  // Build-frozen label (E案生效版本): display seat, fail-soft — absent or
+  // malformed drops to absent (the effective seat hides; a label never takes
+  // the whole collect down — 不撒谎), validated through the shared wire
+  // validator so an R the wire would reject can never enter the chain.
+  const versionLabel = resolveVersion(Reflect.get(value, 'versionLabel'))
   return {
     repository, kind, time, builtFaces, midBuildDirty, hostFaceHash, clientFaceHash,
     ...(commit === undefined ? {} : { commit }),
     ...(dirty === undefined ? {} : { dirty }),
+    ...(versionLabel === undefined ? {} : { versionLabel }),
   }
 }
 
@@ -544,6 +552,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   // version label. Each leg fails soft to absent on its own (不撒谎).
   const release = releaseOf(fresh)
   const version = collectVersion(fresh.components, stamps)
+  const effectiveVersion = collectEffectiveVersion(runtime, repositoryRoot)
   return {
     collectedAt: nowIso,
     repositoryRoot,
@@ -551,6 +560,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       ...judgment,
       ...(release === undefined ? {} : { release }),
       ...(version === undefined ? {} : { version }),
+      ...(effectiveVersion === undefined ? {} : { effectiveVersion }),
     },
   }
 }
@@ -643,10 +653,16 @@ function collectVersion(
   }
   if (rows.length === 0) return undefined
   const representative = rows.reduce((newest, row) => (row.commitTime > newest.commitTime ? row : newest))
-  const hash = createHash('sha256')
-    .update(rows.map(row => `${row.repository}=${row.host}/${row.client}`).sort().join('\n'))
-    .digest('hex')
-    .slice(0, 8)
+  // The ONE combine (E案生效版, prod-version-mgmt-1211 分期3): the source seat
+  // folds through the same `combineVersionHash` the host-effective seat and
+  // the build-time bake use, so a lexicographic equality across the three
+  // seats means "same code" by construction. Byte-equivalent to the previous
+  // inline sha256 (rows already carry normalized repositories, string faces,
+  // sorted-after-map line format) — the existing label vectors stand.
+  const hash = combineVersionHash(rows.map(row => ({
+    repository: row.repository, hostFaceHash: row.host, clientFaceHash: row.client,
+  })))
+  if (hash === undefined) return undefined
   return {
     branch: representative.branch,
     time: new Date(representative.commitTime * 1000).toISOString(),
@@ -658,6 +674,38 @@ function collectVersion(
 /** Separator-insensitive repository comparison (moved with the compute chain). */
 function normalizeRepository(repository: string): string {
   return repository.replace(/\\/g, '/')
+}
+
+/**
+ * The host effective version (E案生效版本, prod-version-mgmt-1211 分期3): the
+ * label of the build THIS host process actually loaded. The git seats
+ * (`branch`/`time`/`dirty`) come verbatim from the `versionLabel` block
+ * frozen into the manifest R read at process start — never recomputed from
+ * live git, so a commit after the build can never move this number — while
+ * the hash re-folds R's OWN component faces through `combineVersionHash`, so
+ * the hash always names the faces actually loaded: a linked tree that
+ * rebuilt between that build and this restart forks the hash and the panel
+ * splits (correct divergence), and a static tree re-folds exactly the block
+ * the page baked (page 号 == host 号 ⟺ 同一构建, by construction).
+ *
+ * Fail-soft per leg (不撒谎): a pre-E manifest without the block, an `INIT`
+ * capture (own component dropped), or an unreadable component set all answer
+ * `undefined` and the seat hides.
+ * @param runtime - The host's persisted runtime capture (R).
+ * @param repositoryRoot - The tree this judgment names; its component carries the block.
+ * @returns The formatted label, or `undefined` when any leg is unreadable.
+ */
+function collectEffectiveVersion(runtime: RestartStamp, repositoryRoot: string): string | undefined {
+  const own = runtime.components.find(component => normalizeRepository(component.repository) === normalizeRepository(repositoryRoot))
+  const block = own?.versionLabel
+  if (block === undefined) return undefined
+  const hash = combineVersionHash(runtime.components.map(component => ({
+    repository: component.repository,
+    hostFaceHash: component.hostFaceHash,
+    clientFaceHash: component.clientFaceHash,
+  })))
+  if (hash === undefined) return undefined
+  return formatVersionLabel({ branch: block.branch, time: block.time, hash, dirty: block.dirty })
 }
 
 /**

@@ -266,6 +266,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
         <VersionButton
           t={t} wide={wide} configured={restartConfigured} runningSessions={restartRunningSessions}
           signal={restartSignal}
+          // E案 生效版本: the Host's effective label rides the signal view
+          // (contract seat `effectiveVersion`, already formatted); the page
+          // leg is baked into the bundle and read inside the button.
+          effectiveVersion={restartSignal?.effectiveVersion}
           // Server start stamp seat (server-started-at-1117, moved off the row):
           // only while the connection carries a fresh answer — during an
           // outage the previous instant may already belong to a dead process.
