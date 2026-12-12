@@ -114,7 +114,7 @@ describe('restart stamp read', () => {
     expect(built.notices).toEqual([])
     expect(built.components).toHaveLength(2)
     // The linked补账 moves the combined hash: against an own-present BASELINE
-    // capture the R/B comparison raises NEED_RESTART `built` (acceptance ③).
+    // capture the R/B comparison raises NEED_ACTIVATE `built` (acceptance ③).
     expect(built.hostFaceHash).not.toBe(stamp.hostFaceHash)
   })
 

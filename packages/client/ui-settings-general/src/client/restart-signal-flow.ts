@@ -14,7 +14,7 @@
  *
  * P3 additions, both dark until the host's flag is on: every recheck carries
  * the page's own running-Session count (`runningCount`, the host's automatic
- * fork compares it against its own reading), and a `NEED_RESTART` badge keeps
+ * fork compares it against its own reading), and a `NEED_ACTIVATE` badge keeps
  * the attestation fresh with a quiet 30s refresh until the state moves on;
  * a `BUILDING` badge rides the same refresh so its timer tooltip's elapsed
  * age stays current (build-timer-tooltip-1101); a `NEED_BUILD` badge rides
@@ -22,7 +22,7 @@
  * cadence even when the host push leg never fires
  * (restart-badge-blindspot-1103).
  */
-import { RESTART_SIGNAL_STATE_PATH, resolveRestartSignal, type RestartSignalView } from '../restart.ts'
+import { mergeClientRelease, RESTART_SIGNAL_STATE_PATH, resolveRestartSignal, restartSignalActive, type RestartSignalView } from '../restart.ts'
 
 /** Minimal response facts the recheck acts on. */
 interface RecheckResponse {
@@ -31,7 +31,7 @@ interface RecheckResponse {
   json(): Promise<unknown>
 }
 
-/** Default cadence of the NEED_RESTART attestation refresh (P3; host freshness window 90s). */
+/** Default cadence of the NEED_ACTIVATE attestation refresh (P3; host freshness window 90s). */
 const DEFAULT_REFRESH_MS = 30_000
 
 /** Default ceiling for one recheck fetch: past it the attempt drops into the
@@ -57,7 +57,7 @@ export interface RestartSignalSurfaces {
   } | undefined
   /** The page's running-Session count, reported with every recheck (P3 attestation). */
   runningCount?: () => number | undefined
-  /** Cadence of the NEED_RESTART attestation refresh in milliseconds; `0` disables it. */
+  /** Cadence of the NEED_ACTIVATE attestation refresh in milliseconds; `0` disables it. */
   refreshMs?: number
   /** Ceiling for one recheck fetch in milliseconds; defaults to {@link DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number
@@ -152,16 +152,24 @@ export function startRestartSignalFlow(
       .then(() => withDeadline(fetchImpl(RESTART_SIGNAL_STATE_PATH, init), timeoutMs))
       .then(async (response) => {
         if (!response.ok) throw new Error(`recheck answered HTTP ${String(response.status)}`)
-        const view = resolveRestartSignal(await response.json())
-        if (view === undefined) throw new Error('recheck answered a malformed body')
+        const served = resolveRestartSignal(await response.json())
+        if (served === undefined) throw new Error('recheck answered a malformed body')
+        // The client axis's activation half is the browser's to judge (待核①):
+        // the server sends the served build's release, this page compares its
+        // baked identity against it — fail-soft to the server's axis when any
+        // half is missing.
+        const view = mergeClientRelease(served, {
+          commit: process.env.DSH_CLIENT_COMMIT_HASH,
+          dirty: process.env.DSH_CLIENT_GIT_DIRTY === 'true',
+        })
         publish(view)
-        // A NEED_RESTART badge keeps its attestation fresh (the host's fork
+        // An activation badge keeps its attestation fresh (the host's fork
         // window is 90s), a BUILDING badge keeps its timer tooltip's
         // elapsed age fresh on the same cadence (build-timer-tooltip-1101),
         // and a NEED_BUILD badge polls so the next state (BUILDING or OK)
         // lands within one cadence even when the host push leg is missed
-        // (restart-badge-blindspot-1103); any other state stops the refresh.
-        if (view.state === 'NEED_RESTART' || view.state === 'BUILDING' || view.state === 'NEED_BUILD') startRefresh()
+        // (restart-badge-blindspot-1103); any other pair stops the refresh.
+        if (restartSignalActive(view)) startRefresh()
         else stopRefresh()
       })
       .catch((error: unknown) => {

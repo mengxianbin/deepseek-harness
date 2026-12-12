@@ -1,12 +1,12 @@
 /**
  * Off-host collector (`signal-collect`): the gather chain moved out of the
  * host wholesale — runtime-capture read (loud on absent/malformed: the
- * NEED_RESTART branch depends on the HOST's R, never a collector-start
+ * NEED_ACTIVATE branch depends on the HOST's R, never a collector-start
  * capture), fresh manifest read, marker liveness with orphan recovery, the
  * single allowed signal-cli spawn (counting seam + one real end-to-end), the
- * pure judgment with machine facts attached — plus the atomic state write the
- * host consumes (round-tripped through `collectRestartSignal`) and the loud
- * journal/registration faces.
+ * pure two-axis judgment with machine facts attached — plus the atomic state
+ * write the host consumes (round-tripped through `collectRestartSignal`) and
+ * the loud journal/registration faces.
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -64,7 +64,7 @@ function fixtureTree(runtime: { readonly sCfg?: string; readonly hostFaceHash?: 
  * named, hostFaceHash is combined the way `restartStamp()` combines it (the
  * host captures the per-repository combination, never a raw manifest field),
  * with this capture's component set — the linked tree enters fresh later and
- * that difference is precisely what NEED_RESTART `built` keys on. */
+ * that difference is precisely what NEED_ACTIVATE `built` keys on. */
 function writeRuntimeCapture(
   dshHome: string,
   runtime: { readonly sCfg?: string; readonly hostFaceHash?: string; readonly state?: 'INIT' | 'BASELINE' } = {},
@@ -294,18 +294,21 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
 })
 
 describe('computeJudgment (the gather chain, off the host)', () => {
-  it('answers INIT from a missing own manifest, facts attached, without spawning the CLI', async () => {
+  it('answers a missing own manifest as NEED_BUILD[init] on both axes, facts attached, without spawning the CLI', async () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     const runStampCli = vi.fn()
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
-    expect(state.judgment.state).toBe('INIT')
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['init'])
+    expect(state.judgment.client.state).toBe('NEED_BUILD')
+    expect(state.judgment.client.reasons).toEqual(['init'])
     expect(state.collectedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     expect(state.repositoryRoot).toBe(repositoryRoot)
     expect(typeof state.judgment.facts?.configStamp).toBe('string')
     expect(runStampCli).not.toHaveBeenCalled()
   })
 
-  it('answers OK when current stamps equal the baseline, through the runtime combination mirror', async () => {
+  it('answers OK on both axes when current stamps equal the baseline, through the runtime combination mirror', async () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     writeBaseline(repositoryRoot, { host: HOST_HASH, client: CLIENT_HASH })
     const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
@@ -314,15 +317,16 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     // The persisted runtime stamp and the fresh read share one capture here;
     // the combination mirror is pinned by the OK outcome: a format drift
     // between combineHostFace and the runtime stamp's own hash would surface
-    // as NEED_RESTART instead.
+    // as NEED_BUILD instead.
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
-    expect(state.judgment.state).toBe('OK')
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.client.state).toBe('OK')
     // facts carry the COMBINED current face (what the R/B comparison consumed).
     expect(state.judgment.facts?.currentHostFace).toBe(combineHostFace([[repositoryRoot.replace(/\\/g, '/'), HOST_HASH]]))
     expect(state.judgment.facts?.ownFaceMoved).toBe(false)
   })
 
-  it('reports NEED_RESTART config when the configuration moved past the captured R', async () => {
+  it('reports NEED_ACTIVATE[config] on the host axis when the configuration moved past the captured R', async () => {
     const { repositoryRoot, dshHome } = fixtureTree({ sCfg: 'old-home' })
     writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
     // R was captured against the old value; the fresh enumeration (this run's
@@ -332,11 +336,11 @@ describe('computeJudgment (the gather chain, off the host)', () => {
       { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
     ])
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery, runStampCli })
-    expect(state.judgment.state).toBe('NEED_RESTART')
-    expect(state.judgment.reason).toBe('config')
+    expect(state.judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(state.judgment.host.reasons).toEqual(['config'])
   })
 
-  it('degrades to NEED_BUILD with one stderr line when the stamp CLI fails', async () => {
+  it('degrades to NEED_BUILD[unavailable] with one stderr line when the stamp CLI fails', async () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
     const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
@@ -346,7 +350,8 @@ describe('computeJudgment (the gather chain, off the host)', () => {
       registryQuery: () => '',
       runStampCli: vi.fn(async () => { throw new Error('git exploded') }),
     })
-    expect(state.judgment.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['unavailable'])
     expect(state.judgment.detail).toContain('unavailable')
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('git exploded'))
   })
@@ -373,28 +378,34 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     // allowed spawn site) from this module's own harness tree.
     writeRuntimeCapture(dshHome, { hostFaceHash: stamped.host }, repositoryRoot)
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '' })
-    expect(state.judgment.state).toBe('OK')
-  })
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.client.state).toBe('OK')
+    // Explicit budget: this is the suite's only real-git, real-CLI leg and its
+    // cost is the integration itself (measured 2026-12-12: git init/add/commit
+    // ~1.1s, stampRepository ~2.3s, the production CLI spawn ~3.3s), which sits
+    // over vitest's default 5s on a loaded Windows box. The assertions above
+    // still carry the judgment; only the clock was generous.
+  }, 60_000)
 
-  it('answers with a linked-manifest notice, then NEED_RESTART built once the linked tree stamps (R/B keeps linked)', async () => {
+  it('answers with a linked-manifest notice, then NEED_ACTIVATE[built] once the linked tree stamps (R/B keeps linked)', async () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     const linked = linkedTree()
     linkStampCapableRepository(dshHome, linked)
     writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
     writeRuntimeCapture(dshHome, { hostFaceHash: HOST_HASH }, repositoryRoot)
     // R captured with linked absent: the fresh read records the absence as a
-    // notice while the lamp stays OK (linked-split: INIT is own-manifest-only).
+    // notice while the host lamp stays OK (linked-split: INIT is own-manifest-only).
     const first = await computeJudgment({
       repositoryRoot, dshHome, registryQuery: () => '',
       runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
         { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
       ]),
     })
-    expect(first.judgment.state).toBe('OK')
+    expect(first.judgment.host.state).toBe('OK')
     expect(first.judgment.detail).toContain('linked manifest missing')
     // The linked tree gets stamped: its component enters the fresh
     // combination, the persisted R no longer matches, and the R/B comparison
-    // — which keeps linked in full — raises NEED_RESTART built. The collector
+    // — which keeps linked in full — raises NEED_ACTIVATE built. The collector
     // keeps no cache: the next run simply re-reads.
     writeBaseline(linked, { host: 'b'.repeat(64), client: null })
     const second = await computeJudgment({
@@ -404,8 +415,8 @@ describe('computeJudgment (the gather chain, off the host)', () => {
         { repository: linked, kind: 'harness', host: 'b'.repeat(64), client: CLIENT_HASH },
       ]),
     })
-    expect(second.judgment.state).toBe('NEED_RESTART')
-    expect(second.judgment.reason).toBe('built')
+    expect(second.judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(second.judgment.host.reasons).toEqual(['built'])
   })
 
   it('pins linked-only source drift on ownFaceMoved=false while the lamp stays NEED_BUILD', async () => {
@@ -422,10 +433,11 @@ describe('computeJudgment (the gather chain, off the host)', () => {
         { repository: linked, kind: 'harness', host: 'c'.repeat(64), client: CLIENT_HASH },
       ]),
     })
-    expect(state.judgment.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['source'])
     expect(state.judgment.facts?.ownFaceMoved).toBe(false)
     expect(state.judgment.detail).toContain('linked repository source moved')
-    expect(state.judgment.linkedRepo).toBe(linked)
+    expect(state.judgment.host.linkedRepo).toBe(linked)
     expect(state.judgment.detail).toContain(`drifted: ${linked}`)
   })
 
@@ -443,9 +455,9 @@ describe('computeJudgment (the gather chain, off the host)', () => {
 
     // No account at all: the judgment carries no guessed seat (plain linked copy).
     const bare = await computeJudgment(options)
-    expect(bare.judgment.state).toBe('NEED_BUILD')
-    expect(bare.judgment.linkedBuild).toBeUndefined()
-    expect(bare.judgment.linkedBuildFailures).toBeUndefined()
+    expect(bare.judgment.host.state).toBe('NEED_BUILD')
+    expect(bare.judgment.host.linkedBuild).toBeUndefined()
+    expect(bare.judgment.host.linkedBuildFailures).toBeUndefined()
 
     // Pre-fix shape: the old pre-claim wrote `outcome=failed` before the run;
     // the open dispatch line proves it in flight (transitional accounts kept
@@ -453,14 +465,14 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     writeLinkedAccount(repositoryRoot, { version: 1, repos: { [linked]: { failures: 1, outcome: 'failed' } } })
     writeLinkedJournal(repositoryRoot, [`2026-11-11T05:31:04.785Z [watchdog] linked-build repo=${linked} reason=linked-drift`])
     const building = await computeJudgment(options)
-    expect(building.judgment.linkedBuild).toBe('building')
-    expect(building.judgment.linkedBuildFailures).toBeUndefined()
+    expect(building.judgment.host.linkedBuild).toBe('building')
+    expect(building.judgment.host.linkedBuildFailures).toBeUndefined()
 
     // The terminal failure line closes the attempt: failed with the account count.
     writeLinkedJournal(repositoryRoot, [`2026-11-11T05:32:55.740Z [watchdog] linked-build-failed repo=${linked} exit=1 output-tail=tsc boom`])
     const failed = await computeJudgment(options)
-    expect(failed.judgment.linkedBuild).toBe('failed')
-    expect(failed.judgment.linkedBuildFailures).toBe(1)
+    expect(failed.judgment.host.linkedBuild).toBe('failed')
+    expect(failed.judgment.host.linkedBuildFailures).toBe(1)
   })
 
   it('recovers from a killed build process in the very next run — no permanent BUILDING (O-1103)', async () => {
@@ -493,7 +505,7 @@ describe('computeJudgment (the gather chain, off the host)', () => {
 
     // While the named process lives, the judgment is BUILDING: a live build is
     // never misjudged by the probe (the anti-blind-clearing half).
-    expect((await computeJudgment(options)).judgment.state).toBe('BUILDING')
+    expect((await computeJudgment(options)).judgment.host.state).toBe('BUILDING')
 
     buildProcess.kill('SIGKILL')
     await new Promise<void>((resolve) => { buildProcess.once('exit', () => { resolve() }) })
@@ -501,7 +513,8 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     // One run after the kill: the orphan marker is gone, its recovery line is
     // in the journal, and the judgment has recovered.
     const after = await computeJudgment(options)
-    expect(after.judgment.state).toBe('OK')
+    expect(after.judgment.host.state).toBe('OK')
+    expect(after.judgment.client.state).toBe('OK')
     expect(existsSync(capturePath)).toBe(false)
     const journal = readFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.log'), 'utf8')
     expect(journal).toContain('orphan-start-marker-cleared')
@@ -527,15 +540,16 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     }))
     const runStampCli = vi.fn()
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
-    expect(state.judgment.state).toBe('BUILDING')
-    expect(state.judgment.startedAt).toBeTruthy()
+    expect(state.judgment.host.state).toBe('BUILDING')
+    expect(state.judgment.client.state).toBe('BUILDING')
+    expect(state.judgment.host.startedAt).toBeTruthy()
     // A build in flight answers before any source gather: no CLI spawn.
     expect(runStampCli).not.toHaveBeenCalled()
     // The live marker stays — the anti-blind-clearing half.
     expect(existsSync(capturePath)).toBe(true)
   })
 
-  it('answers INIT and clears an orphan start marker while the baseline manifest is missing (restart-lamp-building-init-1129)', async () => {
+  it('answers NEED_BUILD[init] and clears an orphan start marker while the baseline manifest is missing (restart-lamp-building-init-1129)', async () => {
     // The other half of the order swap: with no live build behind the
     // marker, the liveness probe clears it (journal line) and the judgment
     // falls back to INIT — never a stuck BUILDING over a dead pid.
@@ -551,7 +565,8 @@ describe('computeJudgment (the gather chain, off the host)', () => {
       sStart: { repo: 'r', host: HOST_HASH, client: CLIENT_HASH },
     }))
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli: vi.fn() })
-    expect(state.judgment.state).toBe('INIT')
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['init'])
     expect(existsSync(capturePath)).toBe(false)
     const journal = readFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.log'), 'utf8')
     expect(journal).toContain('orphan-start-marker-cleared')
@@ -577,7 +592,8 @@ describe('state write the host consumes', () => {
     expect(Number.isFinite(Date.parse(String(onDisk.collectedAt)))).toBe(true)
     // The host's own reader answers the very judgment the collector judged.
     const served = await collectRestartSignal({ dshHome })
-    expect(served.state).toBe(collected.judgment.state)
+    expect(served.host.state).toBe(collected.judgment.host.state)
+    expect(served.client.state).toBe(collected.judgment.client.state)
     expect(served.detail).toBe(collected.judgment.detail)
     expect(served.facts?.configStamp).toBe(collected.judgment.facts?.configStamp)
     resetRestartSignalForTest()
@@ -589,11 +605,15 @@ describe('state write the host consumes', () => {
     writeStateFile(path, {
       collectedAt: new Date().toISOString(),
       repositoryRoot,
-      judgment: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9, detail: 'linked drift' },
+      judgment: {
+        host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9, detail: 'linked drift' },
+        client: { state: 'OK', detail: 'client agrees' },
+        detail: 'linked drift',
+      },
     })
     const served = await collectRestartSignal({ dshHome })
-    expect(served.linkedBuild).toBe('failed')
-    expect(served.linkedBuildFailures).toBe(9)
+    expect(served.host.linkedBuild).toBe('failed')
+    expect(served.host.linkedBuildFailures).toBe(9)
     resetRestartSignalForTest()
 
     // Malformed pair (failed without a count): the seat drops fail-open, the
@@ -601,12 +621,16 @@ describe('state write the host consumes', () => {
     writeStateFile(path, {
       collectedAt: new Date().toISOString(),
       repositoryRoot,
-      judgment: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', detail: 'linked drift' },
+      judgment: {
+        host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', detail: 'linked drift' },
+        client: { state: 'OK', detail: 'client agrees' },
+        detail: 'linked drift',
+      },
     })
     const degraded = await collectRestartSignal({ dshHome })
-    expect(degraded.state).toBe('NEED_BUILD')
-    expect(degraded.linkedBuild).toBeUndefined()
-    expect(degraded.linkedBuildFailures).toBeUndefined()
+    expect(degraded.host.state).toBe('NEED_BUILD')
+    expect(degraded.host.linkedBuild).toBeUndefined()
+    expect(degraded.host.linkedBuildFailures).toBeUndefined()
     resetRestartSignalForTest()
   })
 
@@ -614,17 +638,25 @@ describe('state write the host consumes', () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     const path = join(dshHome, RESTART_SIGNAL_STATE_FILE)
     const seen: string[] = []
-    const off = onRestartSignalStateRefresh((judgment) => { seen.push(judgment.linkedBuild ?? 'none') })
+    const off = onRestartSignalStateRefresh((judgment) => { seen.push(judgment.host.linkedBuild ?? 'none') })
     writeStateFile(path, {
       collectedAt: new Date().toISOString(),
       repositoryRoot,
-      judgment: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', detail: 'linked drift' },
+      judgment: {
+        host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', detail: 'linked drift' },
+        client: { state: 'OK', detail: 'client agrees' },
+        detail: 'linked drift',
+      },
     })
     await collectRestartSignal({ dshHome })
     writeStateFile(path, {
       collectedAt: new Date().toISOString(),
       repositoryRoot,
-      judgment: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building', detail: 'linked drift' },
+      judgment: {
+        host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building', detail: 'linked drift' },
+        client: { state: 'OK', detail: 'client agrees' },
+        detail: 'linked drift',
+      },
     })
     await collectRestartSignal({ dshHome })
     off()
@@ -637,7 +669,7 @@ describe('state write the host consumes', () => {
     const collected: CollectedState = {
       collectedAt: new Date(Date.now() - STATE_FRESH_MS - 60_000).toISOString(),
       repositoryRoot,
-      judgment: { state: 'OK', detail: 'ancient' },
+      judgment: { host: { state: 'OK', detail: 'ancient' }, client: { state: 'OK', detail: 'ancient' }, detail: 'ancient' },
     }
     const path = join(dshHome, RESTART_SIGNAL_STATE_FILE)
     writeStateFile(path, collected)

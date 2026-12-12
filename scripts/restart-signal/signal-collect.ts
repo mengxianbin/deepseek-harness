@@ -1,13 +1,13 @@
 /**
  * Restart-signal off-host collector: the ONE process that computes the
- * seven-state judgment — the host never spawns signal-cli again
- * (负载外移, offhost-1110).
+ * five-state-per-axis judgment (prod-version-mgmt-1211 P1, 7→5) — the host
+ * never spawns signal-cli again (负载外移, offhost-1110).
  *
  * Each run re-reads the stamp CLI single source (`signal-cli.ts`, spawned
  * exactly here), the host's persisted runtime capture (R — what the running
  * dsh web process loaded, written once at route registration), the fresh
  * manifest/baseline read, and the build markers, judges through the same pure
- * `judgeRestartSignal` the machine always used (判定逻辑零改动), and
+ * `judgeRestartSignal` (two axes over one five-state vocabulary), and
  * atomically writes the DSH-home state file with its collection instant. The
  * host route only reads that file (fresh / stale / unavailable semantics live
  * there).
@@ -32,6 +32,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -53,7 +54,12 @@ import {
   type RestartStamp,
 } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
 import { readBuildingCapture } from '../../packages/client/ui-settings-general/src/build-start-liveness.ts'
-import { type LinkedBuildSeat } from '../../packages/client/ui-settings-general/src/restart.ts'
+import {
+  type LinkedBuildSeat,
+  type RestartBuildRelease,
+  type RestartVersionLabel,
+} from '../../packages/client/ui-settings-general/src/restart.ts'
+import { readStartStamp } from './manifest.ts'
 import type { CurrentStamp } from './signal-cli.ts'
 
 const execFileAsync = promisify(execFile)
@@ -203,14 +209,27 @@ function parseComponent(value: unknown, path: string, index: number): RestartMan
   if (typeof midBuildDirty !== 'boolean') throw new Error(`runtime capture component #${String(index)} has no midBuildDirty (${path})`)
   if (hostFaceHash !== null && typeof hostFaceHash !== 'string') throw new Error(`runtime capture component #${String(index)} has a malformed hostFaceHash (${path})`)
   if (clientFaceHash !== null && typeof clientFaceHash !== 'string') throw new Error(`runtime capture component #${String(index)} has a malformed clientFaceHash (${path})`)
-  return { repository, kind, time, builtFaces, midBuildDirty, hostFaceHash, clientFaceHash }
+  // Release identity seats (P1): optional (a pre-P1 capture lacks them), strict when present.
+  const commit: unknown = Reflect.get(value, 'commit')
+  const dirty: unknown = Reflect.get(value, 'dirty')
+  if (commit !== undefined && commit !== null && typeof commit !== 'string') {
+    throw new Error(`runtime capture component #${String(index)} has a malformed commit (${path})`)
+  }
+  if (dirty !== undefined && typeof dirty !== 'boolean') {
+    throw new Error(`runtime capture component #${String(index)} has a malformed dirty (${path})`)
+  }
+  return {
+    repository, kind, time, builtFaces, midBuildDirty, hostFaceHash, clientFaceHash,
+    ...(commit === undefined ? {} : { commit }),
+    ...(dirty === undefined ? {} : { dirty }),
+  }
 }
 
 /**
  * Read the host's persisted runtime capture (R). The host writes it once at
  * route registration; before the first restart onto the off-host code there is
  * none — and that is a loud, expected failure, not something to guess around
- * (a fresh B compared against a fresh R could never raise NEED_RESTART).
+ * (a fresh B compared against a fresh R could never raise NEED_ACTIVATE['built']).
  * @param path - Absolute runtime-capture path.
  * @throws When the file is missing or malformed.
  */
@@ -242,13 +261,34 @@ function parseCliStamps(text: string): CurrentStamp[] {
     const host: unknown = Reflect.get(entry, 'host')
     const client: unknown = Reflect.get(entry, 'client')
     if (typeof host !== 'string' || typeof client !== 'string') throw new Error('restart-signal: stamp CLI reported a non-string face stamp')
-    return { repository: String(Reflect.get(entry, 'repository')), kind, host, client }
+    // Version seats (display only): optional so an older CLI stays readable,
+    // strict when present — the CLI is this machine's own writer.
+    const branch: unknown = Reflect.get(entry, 'branch')
+    const commitTime: unknown = Reflect.get(entry, 'commitTime')
+    const dirty: unknown = Reflect.get(entry, 'dirty')
+    if (branch !== undefined && branch !== null && typeof branch !== 'string') {
+      throw new Error('restart-signal: stamp CLI reported a malformed branch')
+    }
+    if (commitTime !== undefined && commitTime !== null && typeof commitTime !== 'number') {
+      throw new Error('restart-signal: stamp CLI reported a malformed commitTime')
+    }
+    if (dirty !== undefined && typeof dirty !== 'boolean') {
+      throw new Error('restart-signal: stamp CLI reported a malformed dirty')
+    }
+    return {
+      repository: String(Reflect.get(entry, 'repository')),
+      kind, host, client,
+      ...(branch === undefined ? {} : { branch }),
+      ...(commitTime === undefined ? {} : { commitTime }),
+      ...(dirty === undefined ? {} : { dirty }),
+    }
   })
 }
 
 /**
  * The single production gatherer spawn: run the stamp CLI against every
- * repository whose manifest carries a host-face baseline (a `null` baseline
+ * repository whose manifest carries a host- OR client-face baseline (a
+ * component with neither owes no stamp; a `null` baseline on one face
  * contributes the combination's `ABSENT` token on both sides). This call site
  * IS the boundary the machine check guards — signal-cli runs here, in the
  * external collector, and nowhere in the host package.
@@ -264,7 +304,7 @@ export async function runStampCli(
   const cli = join(repositoryRoot, 'scripts', 'restart-signal', 'signal-cli.ts')
   const args: string[] = [cli]
   for (const component of components) {
-    if (component.hostFaceHash === null) continue
+    if (component.hostFaceHash === null && component.clientFaceHash === null) continue
     args.push('--stamp', `${component.repository}:${component.kind}`)
   }
   if (args.length === 1) return []
@@ -400,7 +440,7 @@ export function readLinkedBuild(repositoryRoot: string, linkedRepo: string): Lin
  * pure judgment). Nothing here differs from what `collectRestartSignal` used
  * to do in the host process, except that R is read from the host's persisted
  * capture instead of this process's memory (a collector-start `restartStamp()`
- * would only ever mirror fresh B and erase NEED_RESTART).
+ * would only ever mirror fresh B and erase the NEED_ACTIVATE['built'] branch).
  * @param options - Seams; production uses this tree, the pinned data home, and the CLI spawn.
  * @returns The judgment plus the tree it judged.
  */
@@ -417,6 +457,13 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   // marker is cleared (journal line in the tree's auto-build journal) so the
   // judgment recovers in this pass instead of staying BUILDING forever.
   const building = readBuildingCapture(repositoryRoot)
+  // BUILDING 按面拆 (prod-version-mgmt-1211 P1): the start capture names the
+  // faces this build rebuilds, so only those axes show BUILDING. A faceless
+  // capture (pre-P1 writer) or one racing this read away reads as covering
+  // both — the old global BUILDING, conservatively.
+  const buildingFaces: readonly ('host' | 'client')[] | undefined = building
+    ? readStartStamp(repositoryRoot)?.faces ?? ['host', 'client']
+    : undefined
   const buildingStartedAt = building ? readBuildStartCaptureTime(repositoryRoot) : undefined
   const failed = existsSync(join(repositoryRoot, STAMP_DIR, FAILURE_FILE))
   const configStamp = fresh.sCfg
@@ -426,12 +473,14 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       collectedAt: nowIso,
       repositoryRoot,
       judgment: attachFacts(judgeRestartSignal({
-        runtime, fresh, configStamp, building, buildingStartedAt, failed,
+        runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
         currentHostFace: undefined, currentClientFace: undefined,
       }), { currentHostFace: undefined, configStamp }),
     }
   }
-  const needsHostStamp = fresh.components.some(component => component.hostFaceHash !== null)
+  // The stamp gather serves BOTH axes: a component carrying only a client-face
+  // baseline still owes a current client stamp (and vice versa).
+  const needsStamp = fresh.components.some(component => component.hostFaceHash !== null || component.clientFaceHash !== null)
   // 构建触发口径 = 主仓面: this tree's own component (always present at BASELINE —
   // INIT owns the missing-own case) and its current stamp decide ownFaceMoved.
   const own = fresh.components.find(component => normalizeRepository(component.repository) === normalizeRepository(repositoryRoot))
@@ -439,19 +488,27 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   let linkedRepos: readonly string[] | undefined
   let currentHostFace: string | undefined
   let currentClientFace: string | undefined
-  if (needsHostStamp) {
+  let stamps: readonly CurrentStamp[] | undefined
+  if (needsStamp) {
     try {
       // The CLI always launches from this module's own harness tree (it lives
       // there); the components it stamps may name other repositories.
-      const stamps = await (options.runStampCli ?? runStampCli)(defaultRepositoryRoot(), fresh.components)
+      stamps = await (options.runStampCli ?? runStampCli)(defaultRepositoryRoot(), fresh.components)
       const byRepository = new Map(stamps.map(stamp => [normalizeRepository(stamp.repository), stamp]))
       currentHostFace = combineHostFace(
         fresh.components.map(component => [component.repository, component.hostFaceHash === null
           ? 'ABSENT'
           : byRepository.get(normalizeRepository(component.repository))?.host ?? 'ABSENT'] as const),
       )
-      const harness = stamps.find(stamp => stamp.kind === 'harness')
-      currentClientFace = harness?.client
+      // 跨仓补齐: the current CLIENT face mirrors the host combination over the
+      // client baselines — a null-baseline component contributes `ABSENT` on
+      // both sides (dsh-web's constant `client: 'n/a'` never enters the
+      // combination raw, so its always-null baseline stays equal on both sides).
+      currentClientFace = combineHostFace(
+        fresh.components.map(component => [component.repository, component.clientFaceHash === null
+          ? 'ABSENT'
+          : byRepository.get(normalizeRepository(component.repository))?.client ?? 'ABSENT'] as const),
+      )
       if (own !== undefined && own.hostFaceHash !== null) {
         ownFaceMoved = byRepository.get(normalizeRepository(own.repository))?.host !== own.hostFaceHash
       }
@@ -468,6 +525,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       process.stderr.write(`collect: restart-signal stamp gathering failed: ${message}\n`)
+      stamps = undefined
       currentHostFace = undefined
       currentClientFace = undefined
       ownFaceMoved = undefined
@@ -477,13 +535,23 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
     currentHostFace = undefined
     currentClientFace = undefined
   }
+  const judgment = attachLinkedBuild(attachFacts(judgeRestartSignal({
+    runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
+    currentHostFace, currentClientFace, ownFaceMoved, linkedRepos,
+  }), { currentHostFace, configStamp, ownFaceMoved }), repositoryRoot)
+  // Display seats, attached post-judge — never judgment inputs: the served
+  // build identity the browser merges against its own baked identity, and the
+  // version label. Each leg fails soft to absent on its own (不撒谎).
+  const release = releaseOf(fresh)
+  const version = collectVersion(fresh.components, stamps)
   return {
     collectedAt: nowIso,
     repositoryRoot,
-    judgment: attachLinkedBuild(attachFacts(judgeRestartSignal({
-      runtime, fresh, configStamp, building, buildingStartedAt, failed,
-      currentHostFace, currentClientFace, ownFaceMoved, linkedRepos,
-    }), { currentHostFace, configStamp, ownFaceMoved }), repositoryRoot),
+    judgment: {
+      ...judgment,
+      ...(release === undefined ? {} : { release }),
+      ...(version === undefined ? {} : { version }),
+    },
   }
 }
 
@@ -500,18 +568,91 @@ function attachFacts(
 /**
  * Attach the data-confirmed linked build state AFTER the pure judgment
  * (linked-lamp-twostate-1111) — the same post-judge spread `facts` rides, so
- * `judgeRestartSignal` and every seven-state input stay untouched. Only a
- * linked-only NEED_BUILD that names a tree consults the account/journal; any
- * unreadable/contradictory/unconfirmed reading leaves the judgment verbatim
- * (the plain linked copy), never a guessed seat.
+ * `judgeRestartSignal` and every axis input stay untouched. Only the HOST
+ * axis's linked-only NEED_BUILD that names a tree consults the account/journal
+ * (linked drift is a host-face concept); any unreadable/contradictory/
+ * unconfirmed reading leaves the judgment verbatim (the plain linked copy),
+ * never a guessed seat.
  * @param judgment - The judged output.
  * @param repositoryRoot - Harness tree holding `.dsh-build`.
- * @returns The judgment, optionally carrying the confirmed pair.
+ * @returns The judgment, optionally carrying the confirmed pair on its host axis.
  */
 function attachLinkedBuild(judgment: RestartSignalJudgment, repositoryRoot: string): RestartSignalJudgment {
-  if (judgment.state !== 'NEED_BUILD' || judgment.linkedRepo === undefined) return judgment
-  const seat = readLinkedBuild(repositoryRoot, judgment.linkedRepo)
-  return seat === undefined ? judgment : { ...judgment, ...seat }
+  const host = judgment.host
+  if (host.state !== 'NEED_BUILD' || host.linkedRepo === undefined) return judgment
+  const seat = readLinkedBuild(repositoryRoot, host.linkedRepo)
+  return seat === undefined ? judgment : { ...judgment, host: { ...host, ...seat } }
+}
+
+/**
+ * The served build identity off the harness component (the only tree whose
+ * builds bake the client artifacts): `undefined` on a manifest that predates
+ * the field or carries no identity — the browser then keeps its server-side
+ * judgment (fail-soft, 不撒谎).
+ * @param fresh - The fresh manifest read.
+ * @returns The release seat, or `undefined` when unreadable.
+ */
+function releaseOf(fresh: RestartStamp): RestartBuildRelease | undefined {
+  const harness = fresh.components.find(component => component.kind === 'harness')
+  if (harness?.commit === undefined || harness.commit === null || harness.commit === '') return undefined
+  return { commit: harness.commit, dirty: harness.dirty === true }
+}
+
+/** One component's validated version-gather row. */
+interface VersionRow {
+  readonly repository: string
+  readonly branch: string
+  readonly commitTime: number
+  readonly dirty: boolean
+  readonly host: string
+  readonly client: string
+}
+
+/**
+ * Gather the version label's parts (display only — 时间只给人读, the judgment
+ * itself compares hashes): EVERY in-scope component must contribute a stamp
+ * with a branch and a committer time, else the label hides entirely (不撒谎).
+ * The representative repository is the newest committer time (its branch and
+ * instant label the build); the hash combines every repository's host/client
+ * face stamps (sorted lines, sha256 → first 8 hex); `dirty` is any repository.
+ * @param components - Fresh manifest components naming the in-scope repositories.
+ * @param stamps - Current stamps from the CLI gather; `undefined` when it did not run.
+ * @returns The label parts, or `undefined` when any leg is unreadable.
+ */
+function collectVersion(
+  components: readonly RestartManifestComponent[],
+  stamps: readonly CurrentStamp[] | undefined,
+): RestartVersionLabel | undefined {
+  if (stamps === undefined) return undefined
+  const byRepository = new Map(stamps.map(stamp => [normalizeRepository(stamp.repository), stamp]))
+  const rows: VersionRow[] = []
+  for (const component of components) {
+    const stamp = byRepository.get(normalizeRepository(component.repository))
+    if (stamp === undefined) return undefined
+    if (stamp.branch === undefined || stamp.branch === null || stamp.branch === '') return undefined
+    if (stamp.commitTime === undefined || stamp.commitTime === null || !Number.isFinite(stamp.commitTime)) return undefined
+    if (stamp.commitTime <= 0) return undefined
+    rows.push({
+      repository: normalizeRepository(component.repository),
+      branch: stamp.branch,
+      commitTime: stamp.commitTime,
+      dirty: stamp.dirty === true,
+      host: stamp.host,
+      client: stamp.client,
+    })
+  }
+  if (rows.length === 0) return undefined
+  const representative = rows.reduce((newest, row) => (row.commitTime > newest.commitTime ? row : newest))
+  const hash = createHash('sha256')
+    .update(rows.map(row => `${row.repository}=${row.host}/${row.client}`).sort().join('\n'))
+    .digest('hex')
+    .slice(0, 8)
+  return {
+    branch: representative.branch,
+    time: new Date(representative.commitTime * 1000).toISOString(),
+    hash,
+    dirty: rows.some(row => row.dirty),
+  }
 }
 
 /** Separator-insensitive repository comparison (moved with the compute chain). */
@@ -639,8 +780,11 @@ async function collectOnce(checkOnly: boolean): Promise<number> {
     return 0
   }
   writeStateFile(join(dataHome, RESTART_SIGNAL_STATE_FILE), state)
-  writeRunJournal(dataHome, `ok state=${state.judgment.state} tree=${state.repositoryRoot} collectedAt=${state.collectedAt}`)
-  process.stdout.write(`${JSON.stringify({ state: state.judgment.state, collectedAt: state.collectedAt, path: join(dataHome, RESTART_SIGNAL_STATE_FILE) })}\n`)
+  // `state=` stays the HOST axis (the probe's original comparison); the client
+  // axis rides as its own seat so a client-only build's BUILDING is visible to
+  // the historical pairing (per-face BUILDING, prod-version-mgmt-1211 P1).
+  writeRunJournal(dataHome, `ok state=${state.judgment.host.state} client=${state.judgment.client.state} tree=${state.repositoryRoot} collectedAt=${state.collectedAt}`)
+  process.stdout.write(`${JSON.stringify({ host: state.judgment.host.state, client: state.judgment.client.state, collectedAt: state.collectedAt, path: join(dataHome, RESTART_SIGNAL_STATE_FILE) })}\n`)
   return 0
 }
 

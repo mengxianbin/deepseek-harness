@@ -61,25 +61,31 @@ export interface RestartSignalInternals {
   readonly persistRuntime?: () => void
 }
 
-/** The wire body of one judgment: only the fields the badge renders.
- * `startedAt` rides only on a BUILDING judgment whose start capture carried a
- * readable time; the browser renders it as the timer tooltip's start stamp +
- * elapsed age (build-timer-tooltip-1101) — a cached or timeout-served answer
- * carries the same absolute instant, so the client's own 30s refresh keeps the
- * elapsed age walking. `linkedRepo` rides only on a linked-only NEED_BUILD:
- * the drifted tree the copy names (build-scope-rework-1105 A). The
- * `linkedBuild`/`linkedBuildFailures` pair rides only when the collector
- * confirmed it (linked-lamp-twostate-1111) — an absent pair reaches the
- * browser as an absent pair, so the copy falls back to the plain linked line.
- * Pass-through only: this route never recomputes anything. */
+/** The wire body of one judgment: the two axes plus the display seats the
+ * version button renders (prod-version-mgmt-1211 P1). `startedAt` rides only
+ * on a BUILDING axis whose start capture carried a readable time; the browser
+ * renders it as the timer tooltip's start stamp + elapsed age
+ * (build-timer-tooltip-1101) — a cached or timeout-served answer carries the
+ * same absolute instant, so the client's own 30s refresh keeps the elapsed
+ * age walking. `linkedRepo`/`linkedBuild` ride only on a linked-only host
+ * NEED_BUILD. `release` (the served build identity) and `version` (label
+ * parts) ride whenever the collector gathered them — display/merge data, an
+ * absent seat reaches the browser as absent. Pass-through only: this route
+ * never recomputes anything. */
 function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> {
+  const axis = (seat: RestartSignalJudgment['host']): Record<string, unknown> => ({
+    state: seat.state,
+    ...(seat.reasons === undefined ? {} : { reasons: seat.reasons }),
+    ...(seat.startedAt === undefined ? {} : { startedAt: seat.startedAt }),
+    ...(seat.linkedRepo === undefined ? {} : { linkedRepo: seat.linkedRepo }),
+    ...(seat.linkedBuild === undefined ? {} : { linkedBuild: seat.linkedBuild }),
+    ...(seat.linkedBuildFailures === undefined ? {} : { linkedBuildFailures: seat.linkedBuildFailures }),
+  })
   return {
-    state: judgment.state,
-    ...(judgment.reason === undefined ? {} : { reason: judgment.reason }),
-    ...(judgment.startedAt === undefined ? {} : { startedAt: judgment.startedAt }),
-    ...(judgment.linkedRepo === undefined ? {} : { linkedRepo: judgment.linkedRepo }),
-    ...(judgment.linkedBuild === undefined ? {} : { linkedBuild: judgment.linkedBuild }),
-    ...(judgment.linkedBuildFailures === undefined ? {} : { linkedBuildFailures: judgment.linkedBuildFailures }),
+    host: axis(judgment.host),
+    client: axis(judgment.client),
+    ...(judgment.release === undefined ? {} : { release: judgment.release }),
+    ...(judgment.version === undefined ? {} : { version: judgment.version }),
   }
 }
 
@@ -103,7 +109,7 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   const offRefresh = onRestartSignalStateRefresh(() => { emitChanged() })
   ctx.effect(() => () => { offRefresh() }, 'ui-settings-general: restart-signal state push')
   // Off-host wiring ②: R (what this process loaded) leaves the process here,
-  // once, so the collector's judgment can keep its NEED_RESTART branch.
+  // once, so the collector's judgment can keep its NEED_ACTIVATE['built'] branch.
   const persistRuntime = internals.persistRuntime ?? ((): void => { persistRestartSignalRuntime() })
   persistRuntime()
   // The browser rides its own running-count report on the state pull (P3

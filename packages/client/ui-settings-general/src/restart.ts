@@ -30,29 +30,56 @@ export function resolveRestartCapability(value: unknown): boolean {
 export const RESTART_SIGNAL_STATE_PATH = '/api/restart-signal/state'
 
 /**
- * The seven-state restart signal plus its informational twin, judged by the
- * Host from the design's S/B/R stamp comparison: `INIT` (no build baseline),
- * `BUILDING` (a build is running), `BUILD_FAILED` (the last build failed),
- * `NEED_BUILD` (host-face source moved past the baseline), `NEED_RESTART`
- * (built artifacts or configuration are ahead of the running process),
- * `CLIENT_UPDATED` (client-face source moved; F5/HMR territory, no restart
- * lamp), and `OK` (everything agrees).
+ * The five-state restart signal, judged per axis (prod-version-mgmt-1211 P1,
+ * 7→5 breaking): `OK` (that axis agrees), `NEED_BUILD` (source moved past the
+ * build baseline, or no baseline yet — the old `INIT` folds in as the `init`
+ * reason), `BUILDING` (a build covering that face is running), `BUILD_FAILED`
+ * (the last build failed), `NEED_ACTIVATE` (a newer build or a configuration
+ * change awaits activation — the old `NEED_RESTART`; on the client axis the
+ * activation is a page refresh). The informational twin `CLIENT_UPDATED` is
+ * gone: a client-face gap is a `NEED_BUILD` like any other, and a stale page
+ * against a newer build is the client axis's `NEED_ACTIVATE`.
  */
-export type RestartSignalState = 'INIT' | 'BUILDING' | 'BUILD_FAILED' | 'NEED_BUILD' | 'NEED_RESTART' | 'CLIENT_UPDATED' | 'OK'
+export type RestartSignalState = 'OK' | 'NEED_BUILD' | 'BUILDING' | 'BUILD_FAILED' | 'NEED_ACTIVATE'
 
-/** Which restart branch a `NEED_RESTART` judgment landed on. */
-export type RestartSignalReason = 'config' | 'built'
+/** Which face of the product a judgment describes. */
+export type RestartSignalAxis = 'host' | 'client'
 
-/** One restart-signal judgment as the browser store carries it. */
-export interface RestartSignalView {
+/**
+ * Why an axis sits where it sits; the seat is a LIST so dual causes both show
+ * (双因都列 — a configuration change and a newer build light the same lamp
+ * together, in that priority order).
+ *
+ * - `init` — `NEED_BUILD`: no build baseline yet (never built / manifest missing).
+ * - `source` — `NEED_BUILD`: source moved past the build baseline.
+ * - `unavailable` — `NEED_BUILD`: current stamps unreadable; conservatively a gap.
+ * - `config` — `NEED_ACTIVATE` (host): configuration changed since R.
+ * - `built` — `NEED_ACTIVATE`: a newer build awaits activation (host restart,
+ *   client refresh).
+ */
+export type RestartSignalReason = 'init' | 'source' | 'unavailable' | 'config' | 'built'
+
+/** Every legal signal state, for response validation. */
+export const RESTART_SIGNAL_STATES: readonly RestartSignalState[] = [
+  'OK', 'NEED_BUILD', 'BUILDING', 'BUILD_FAILED', 'NEED_ACTIVATE',
+]
+
+/** Every legal reason, for response validation. */
+export const RESTART_SIGNAL_REASONS: readonly RestartSignalReason[] = [
+  'init', 'source', 'unavailable', 'config', 'built',
+]
+
+/** One axis's seat on the wire: state plus the display seats that hang off it. */
+export interface RestartSignalAxisView {
   readonly state: RestartSignalState
-  /** Present only on `NEED_RESTART`: configuration vs built-artifact cause. */
-  readonly reason?: RestartSignalReason
-  /** Present only on `BUILDING` when the Host's start capture carried a
-   * readable time: build start (ISO 8601), rendered locally as the restart
-   * button's timer tooltip — `HH:mm 起 · 已 <elapsed>` (build-timer-tooltip-1101). */
+  /** Present only on `NEED_BUILD` / `NEED_ACTIVATE`: why the axis sits there;
+   * absent on the other states (the state alone carries them). */
+  readonly reasons?: readonly RestartSignalReason[]
+  /** Present only on `BUILDING` when the start capture carried a readable
+   * time: build start (ISO 8601), rendered locally as the timer tooltip —
+   * `HH:mm 起 · 已 <elapsed>` (build-timer-tooltip-1101). */
   readonly startedAt?: string
-  /** Present only on a linked-only `NEED_BUILD` (own face agrees, a linked
+  /** Present only on a linked-only host `NEED_BUILD` (own face agrees, a linked
    * tree drifted): the drifted linked repository path the copy names, so the
    * lamp points at the tree that owes a build instead of sending the user to
    * a main-tree build that cannot clear it (build-scope-rework-1105 A). */
@@ -73,10 +100,46 @@ export interface RestartSignalView {
 /** A data-confirmed machine build state for the linked tree the lamp names. */
 export type LinkedBuildState = 'building' | 'failed'
 
-/** Every legal signal state, for response validation. */
-export const RESTART_SIGNAL_STATES: readonly RestartSignalState[] = [
-  'INIT', 'BUILDING', 'BUILD_FAILED', 'NEED_BUILD', 'NEED_RESTART', 'CLIENT_UPDATED', 'OK',
-]
+/**
+ * The build identity the Host currently serves, read from the harness build
+ * manifest (written by every build). The browser compares it against its own
+ * build-time identity (the `DSH_CLIENT_COMMIT_HASH` / `DSH_CLIENT_GIT_DIRTY`
+ * defines baked into the page bundle) to judge its axis's `NEED_ACTIVATE` —
+ * hash comparison only; nothing here reads a clock.
+ */
+export interface RestartBuildRelease {
+  /** Build-time HEAD of the harness tree (short form), as the manifest recorded it. */
+  readonly commit: string
+  /** Whether that build ran on a dirty tree. */
+  readonly dirty: boolean
+}
+
+/**
+ * The version label's parts — display only (时间只给人读, prod-version-mgmt-1211
+ * 判据: judgment compares hashes, never time). The renderer formats
+ * `<branchInitial><YYMMDD.HHMMSS>-<hash8>` and appends `*` when `dirty`.
+ */
+export interface RestartVersionLabel {
+  /** Branch of the representative repository (the newest committer time). */
+  readonly branch: string
+  /** Newest commit instant across the in-scope repositories (ISO 8601). */
+  readonly time: string
+  /** Combined source hash over the in-scope repositories' face stamps — first 8 hex. */
+  readonly hash: string
+  /** Whether any in-scope repository is dirty; the renderer marks `*`. */
+  readonly dirty: boolean
+}
+
+/** One restart-signal answer as the browser store carries it: two axes plus display seats. */
+export interface RestartSignalView {
+  readonly host: RestartSignalAxisView
+  readonly client: RestartSignalAxisView
+  /** The build the Host serves; absent on a manifest that predates the field
+   * (the client axis then keeps its server-side judgment — fail-soft). */
+  readonly release?: RestartBuildRelease
+  /** Version label parts; absent when any gather leg was unreadable (不撒谎). */
+  readonly version?: RestartVersionLabel
+}
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
 export interface LinkedBuildSeat {
@@ -102,6 +165,69 @@ export function resolveLinkedBuildSeat(value: unknown, failures: unknown): Linke
   return { linkedBuild: 'failed', linkedBuildFailures: failures }
 }
 
+/** Shape-check one axis seat; `undefined` = absent (no axis at all), `'invalid'` = malformed.
+ * Exported for the collector's state-file parser, which shares the wire's
+ * validation so one vocabulary can never drift between the two readers. */
+export function resolveRestartSignalAxis(value: unknown): RestartSignalAxisView | undefined | 'invalid' {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'invalid'
+  const state: unknown = Reflect.get(value, 'state')
+  if (typeof state !== 'string' || !RESTART_SIGNAL_STATES.includes(state as RestartSignalState)) return 'invalid'
+  const rawReasons: unknown = Reflect.get(value, 'reasons')
+  let reasons: readonly RestartSignalReason[] | undefined
+  if (rawReasons !== undefined) {
+    if (!Array.isArray(rawReasons)) return 'invalid'
+    // An empty list carries no cause: fail open to absent (the state stands).
+    if (rawReasons.length === 0) reasons = undefined
+    else {
+      if (!rawReasons.every(reason => typeof reason === 'string' && RESTART_SIGNAL_REASONS.includes(reason as RestartSignalReason))) return 'invalid'
+      reasons = rawReasons as readonly RestartSignalReason[]
+    }
+  }
+  // An unreadable build-start time fails the axis (the badge keeps its
+  // previous state) rather than rendering a broken timer string.
+  const startedAt: unknown = Reflect.get(value, 'startedAt')
+  if (startedAt !== undefined && (typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt)))) return 'invalid'
+  // The linked-drift repository name is copy data: an empty or non-string
+  // value fails the axis the same way (never render a broken repo seat).
+  const linkedRepo: unknown = Reflect.get(value, 'linkedRepo')
+  if (linkedRepo !== undefined && (typeof linkedRepo !== 'string' || linkedRepo === '')) return 'invalid'
+  // The linked-build pair is display data: a missing or malformed half fails
+  // open to no new state (the plain linked line keeps the lamp honest).
+  const linkedBuild = resolveLinkedBuildSeat(Reflect.get(value, 'linkedBuild'), Reflect.get(value, 'linkedBuildFailures'))
+  return {
+    state: state as RestartSignalState,
+    ...(reasons === undefined ? {} : { reasons }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(linkedRepo === undefined ? {} : { linkedRepo }),
+    ...(linkedBuild === undefined ? {} : linkedBuild),
+  }
+}
+
+/** Shape-check the release seat; malformed = absent (fail-soft, server judgment stands). */
+function resolveRelease(value: unknown): RestartBuildRelease | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const commit: unknown = Reflect.get(value, 'commit')
+  if (typeof commit !== 'string' || commit === '') return undefined
+  const dirty: unknown = Reflect.get(value, 'dirty')
+  if (typeof dirty !== 'boolean') return undefined
+  return { commit, dirty }
+}
+
+/** Shape-check the version seat; malformed = absent (the label simply hides). */
+function resolveVersion(value: unknown): RestartVersionLabel | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const branch: unknown = Reflect.get(value, 'branch')
+  const time: unknown = Reflect.get(value, 'time')
+  const hash: unknown = Reflect.get(value, 'hash')
+  const dirty: unknown = Reflect.get(value, 'dirty')
+  if (typeof branch !== 'string' || branch === '') return undefined
+  if (typeof time !== 'string' || !Number.isFinite(Date.parse(time))) return undefined
+  if (typeof hash !== 'string' || !/^[0-9a-f]{6,16}$/u.test(hash)) return undefined
+  if (typeof dirty !== 'boolean') return undefined
+  return { branch, time, hash, dirty }
+}
+
 /**
  * Validate a recheck response; an absent or malformed body leaves the
  * previous badge state in place instead of failing the page.
@@ -110,26 +236,55 @@ export function resolveLinkedBuildSeat(value: unknown, failures: unknown): Linke
  */
 export function resolveRestartSignal(value: unknown): RestartSignalView | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const state: unknown = Reflect.get(value, 'state')
-  if (typeof state !== 'string' || !RESTART_SIGNAL_STATES.includes(state as RestartSignalState)) return undefined
-  const reason: unknown = Reflect.get(value, 'reason')
-  if (reason !== undefined && reason !== 'config' && reason !== 'built') return undefined
-  // An unreadable build-start time fails the whole view (the badge keeps its
-  // previous state) rather than rendering a broken timer string.
-  const startedAt: unknown = Reflect.get(value, 'startedAt')
-  if (startedAt !== undefined && (typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt)))) return undefined
-  // The linked-drift repository name is copy data: an empty or non-string
-  // value fails the view the same way (never render a broken repo seat).
-  const linkedRepo: unknown = Reflect.get(value, 'linkedRepo')
-  if (linkedRepo !== undefined && (typeof linkedRepo !== 'string' || linkedRepo === '')) return undefined
-  // The linked-build pair is display data: a missing or malformed half fails
-  // open to no new state (the plain linked line keeps the lamp honest).
-  const linkedBuild = resolveLinkedBuildSeat(Reflect.get(value, 'linkedBuild'), Reflect.get(value, 'linkedBuildFailures'))
+  const host = resolveRestartSignalAxis(Reflect.get(value, 'host'))
+  const client = resolveRestartSignalAxis(Reflect.get(value, 'client'))
+  if (host === undefined || client === undefined || host === 'invalid' || client === 'invalid') return undefined
+  const release = resolveRelease(Reflect.get(value, 'release'))
+  const version = resolveVersion(Reflect.get(value, 'version'))
   return {
-    state: state as RestartSignalState,
-    ...(reason === undefined ? {} : { reason }),
-    ...(startedAt === undefined ? {} : { startedAt }),
-    ...(linkedRepo === undefined ? {} : { linkedRepo }),
-    ...(linkedBuild === undefined ? {} : linkedBuild),
+    host,
+    client,
+    ...(release === undefined ? {} : { release }),
+    ...(version === undefined ? {} : { version }),
   }
+}
+
+/**
+ * Merge the browser's own build identity into the client axis — the missing
+ * half the server cannot know (prod-version-mgmt-1211 P1, 待核①): the server
+ * judges stamps, but only the page knows which bundle it loaded. A server
+ * build state (`NEED_BUILD` / `BUILDING` / `BUILD_FAILED`) stands verbatim;
+ * on a stamp-clean `OK` the page compares its baked
+ * `DSH_CLIENT_COMMIT_HASH` / `DSH_CLIENT_GIT_DIRTY` against the served
+ * build `release` and reports `NEED_ACTIVATE['built']` when they differ
+ * (hash comparison only). Every missing half — no release seat (a manifest
+ * predating the field), no baked commit (a partial/dev build) — fails soft
+ * to the server's judgment: never a guessed lamp (不撒谎).
+ * @param view - The server's validated answer.
+ * @param page - This page's build-time identity, read from the baked defines.
+ * @returns The view with the client axis completed.
+ */
+export function mergeClientRelease(
+  view: RestartSignalView,
+  page: { readonly commit: string | undefined; readonly dirty: boolean },
+): RestartSignalView {
+  if (view.client.state !== 'OK') return view
+  const release = view.release
+  if (release === undefined || page.commit === undefined || page.commit === '') return view
+  if (page.commit === release.commit && page.dirty === release.dirty) return view
+  return { ...view, client: { state: 'NEED_ACTIVATE', reasons: ['built'] } }
+}
+
+/**
+ * Whether either axis sits in a state that keeps the recheck cadence alive:
+ * build gaps and builds keep polling so the next state lands within one
+ * cadence even when the host push leg is missed (restart-badge-blindspot-1103),
+ * and an activation keeps the attestation (host fork window 90s) and the
+ * BUILDING timer walking; any other pair stops the refresh.
+ * @param view - The current view.
+ * @returns true when the cadence must continue.
+ */
+export function restartSignalActive(view: RestartSignalView): boolean {
+  return [view.host.state, view.client.state]
+    .some(state => state === 'NEED_BUILD' || state === 'BUILDING' || state === 'NEED_ACTIVATE')
 }

@@ -26,8 +26,7 @@ import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-con
 import css from './SettingsRoot.module.css'
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator.tsx'
 import { EventLoopFramePill } from './EventLoopFramePill.tsx'
-import { RestartServerButton } from './RestartServerButton.tsx'
-import { ServerStartedAt } from './ServerStartedAt.tsx'
+import { VersionButton } from './VersionButton.tsx'
 
 const RECOVERY_CONFIRMATION_MS = 2_000
 
@@ -257,21 +256,20 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             {renderSlot('settings.trigger', { wide })}
           </button>
         </Tooltip> })}
-        {/* Server start stamp (server-started-at-1117): wide column only,
-            and only while the connection carries a fresh answer — during an
-            outage the previous instant may already belong to a dead process,
-            so the row hides it rather than implying continuity. */}
-        {wide && connectionState === 'connected' && (
-          <ServerStartedAt t={t} startedAt={serverStartedAt} />
-        )}
         {/* Frame-interval pill (event-loop-frame-pill-1123): wide column only,
-            beside the gear like the start stamp. It owns its fail-soft — no
-            probe answer renders nothing — so it needs no connection gate, and
-            it rides the System-health pull chain (no new polling). */}
+            beside the gear. It owns its fail-soft — no probe answer renders
+            nothing — so it needs no connection gate, and it rides the
+            System-health pull chain (no new polling). The version button and
+            the retired start stamp's seat live in the version control
+            (prod-version-mgmt-1211 P1). */}
         {wide && <EventLoopFramePill t={t} />}
-        <RestartServerButton
+        <VersionButton
           t={t} wide={wide} configured={restartConfigured} runningSessions={restartRunningSessions}
-          signal={restartSignal} />
+          signal={restartSignal}
+          // Server start stamp seat (server-started-at-1117, moved off the row):
+          // only while the connection carries a fresh answer — during an
+          // outage the previous instant may already belong to a dead process.
+          startedAt={connectionState === 'connected' ? serverStartedAt : undefined} />
         <ConnectionIndicator
           state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
           disconnectedLabel={t('connection.error')}

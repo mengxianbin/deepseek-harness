@@ -1,7 +1,8 @@
 /**
  * State route: `POST /api/restart-signal/state` rides Connection's
  * authenticated exact-fetch fence like the restart dispatch — the externally
- * collected judgment answers as JSON with its restart branch, a malformed
+ * collected judgment answers as its two-axis JSON body (host + client), a
+ * malformed
  * state file answers 500 with one stderr line, an absent/unfresh state
  * answers 504 with one stderr line, a read past the deadline answers the last
  * fresh judgment (504 with none) instead of hanging (the 1107 cache/timeout
@@ -24,7 +25,7 @@ import {
   resetRestartSignalForTest,
   type RestartSignalJudgment,
 } from '../src/restart-signal.ts'
-import { RESTART_SIGNAL_STATE_PATH } from '../src/restart.ts'
+import { RESTART_SIGNAL_STATE_PATH, type RestartSignalAxisView } from '../src/restart.ts'
 
 /** Throwaway DSH homes this spec wrote state files into. */
 const temporary: string[] = []
@@ -50,33 +51,41 @@ function fixture() {
   return { ctx, post, get }
 }
 
+/** A fixture judgment: the two axis seats plus the detail every judgment
+ * carries — the per-axis `detail` is log surface this route never serializes,
+ * so the helper fills it instead of spelling it in every case. */
+function judgment(host: RestartSignalAxisView, client: RestartSignalAxisView): RestartSignalJudgment {
+  return { host: { detail: 'fixture', ...host }, client: { detail: 'fixture', ...client }, detail: 'fixture' }
+}
+
 describe('restart-signal recheck route', () => {
   it('answers the fresh judgment as JSON', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'NEED_RESTART', reason: 'config', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'NEED_ACTIVATE', reasons: ['config'] }, { state: 'OK' }) })
     const response = await post()
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ state: 'NEED_RESTART', reason: 'config' })
+    expect(await response.json()).toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } })
   })
 
-  it('omits the restart branch on branchless states', async () => {
+  it('omits the reason seat on branchless states', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'OK', detail: 'fixture' }) })
-    expect(await (await post()).json()).toEqual({ state: 'OK' })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'OK' }, { state: 'OK' }) })
+    expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
   })
 
   it('carries the build-start time with a BUILDING judgment (build-timer-tooltip-1101)', async () => {
     const { ctx, post } = fixture()
     registerRestartSignal(ctx, {
-      collect: async () => ({ state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z', detail: 'fixture' }),
+      collect: async () => judgment({ state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, { state: 'BUILDING' }),
     })
-    expect(await (await post()).json()).toEqual({ state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' })
+    expect(await (await post()).json())
+      .toEqual({ host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'BUILDING' } })
   })
 
   it('omits the start time on a BUILDING judgment without one', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'BUILDING', detail: 'fixture' }) })
-    expect(await (await post()).json()).toEqual({ state: 'BUILDING' })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'BUILDING' }, { state: 'BUILDING' }) })
+    expect(await (await post()).json()).toEqual({ host: { state: 'BUILDING' }, client: { state: 'BUILDING' } })
   })
 
   it('answers 500 with one stderr line when the gather rejects', async () => {
@@ -93,8 +102,8 @@ describe('restart-signal recheck route', () => {
     const { ctx, post } = fixture()
     const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     const hung: RestartSignalJudgment = {
-      state: 'BUILDING',
-      startedAt: '2026-11-06T19:30:17.345Z',
+      host: { state: 'BUILDING', startedAt: '2026-11-06T19:30:17.345Z', detail: 'previous computation' },
+      client: { state: 'BUILDING', detail: 'previous computation' },
       detail: 'previous computation',
     }
     registerRestartSignal(ctx, {
@@ -108,7 +117,8 @@ describe('restart-signal recheck route', () => {
     // bounded wait, no throw, no 70s hang.
     expect(Date.now() - started).toBeLessThan(5_000)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ state: 'BUILDING', startedAt: '2026-11-06T19:30:17.345Z' })
+    expect(await response.json())
+      .toEqual({ host: { state: 'BUILDING', startedAt: '2026-11-06T19:30:17.345Z' }, client: { state: 'BUILDING' } })
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('timed out after 5ms'))
   })
 
@@ -149,31 +159,35 @@ describe('restart-signal recheck route', () => {
       schema: RESTART_SIGNAL_STATE_SCHEMA,
       collectedAt: new Date().toISOString(),
       repositoryRoot: 'C:\\repo',
-      judgment: { state: 'NEED_BUILD', detail: 'refreshed by a new state file' },
+      judgment: {
+        host: { state: 'NEED_BUILD', reasons: ['source'], detail: 'host-face source moved past the last build baseline' },
+        client: { state: 'OK', detail: 'client face agrees with the combined build baseline' },
+        detail: 'refreshed by a new state file',
+      },
     }))
     registerRestartSignal(ctx, { collect: () => collectRestartSignal({ dshHome }) })
     const response = await post()
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ state: 'NEED_BUILD' })
+    expect(await response.json()).toEqual({ host: { state: 'NEED_BUILD', reasons: ['source'] }, client: { state: 'OK' } })
     await vi.waitFor(() => { expect(pushed).toHaveLength(1) })
   })
 
   it('keeps other methods on the natural 404 path', async () => {
     const { ctx, get } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'OK', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'OK' }, { state: 'OK' }) })
     expect((await get()).status).toBe(404)
   })
 
   it('registers unconditionally, without the restart configuration gate', async () => {
     vi.stubEnv('DSH_WEB_RESTART_COMMAND', undefined)
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'INIT', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'NEED_BUILD', reasons: ['init'] }, { state: 'NEED_BUILD', reasons: ['init'] }) })
     expect((await post()).status).toBe(200)
   })
 
   it('records the client running-count attestation from the recheck body (P3)', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'OK', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'OK' }, { state: 'OK' }) })
     const response = await post(JSON.stringify({ runningCount: 4 }))
     expect(response.status).toBe(200)
     await vi.waitFor(() => {
@@ -184,18 +198,18 @@ describe('restart-signal recheck route', () => {
 
   it('keeps the previous attestation on a malformed body and still answers the judgment', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'OK', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'OK' }, { state: 'OK' }) })
     await post(JSON.stringify({ runningCount: 0 }))
     await vi.waitFor(() => { expect(latestClientAttestation()?.count).toBe(0) })
     const response = await post('{not json')
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ state: 'OK' })
+    expect(await response.json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
     expect(latestClientAttestation()?.count).toBe(0)
   })
 
   it('ignores a body whose runningCount is not a clean count', async () => {
     const { ctx, post } = fixture()
-    registerRestartSignal(ctx, { collect: async () => ({ state: 'OK', detail: 'fixture' }) })
+    registerRestartSignal(ctx, { collect: async () => judgment({ state: 'OK' }, { state: 'OK' }) })
     await post(JSON.stringify({ runningCount: -2 }))
     await post(JSON.stringify({ runningCount: 1.5 }))
     await post(JSON.stringify({ runningCount: '7' }))

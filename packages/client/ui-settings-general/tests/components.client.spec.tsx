@@ -2,7 +2,7 @@
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GeneralSectionComponentProps } from '../src/client/GeneralSection.tsx'
 import { GeneralSection } from '../src/client/GeneralSection.tsx'
@@ -31,8 +31,8 @@ import { CurrentVersionRow } from '../src/client/CurrentVersionRow.tsx'
 import { DesktopUpdateBadge } from '../src/client/DesktopUpdateIndicator.tsx'
 import { HostReleasePrompt, type HostReleasePromptProps } from '../src/client/HostReleasePrompt.tsx'
 import { AuthExpiredOverlay, type AuthExpiredOverlayProps } from '../src/client/AuthExpiredOverlay.tsx'
-import { RestartServerButton, restartBuildElapsed, restartSignalCopy, type RestartServerButtonProps } from '../src/client/RestartServerButton.tsx'
-import { RESTART_PATH } from '../src/restart.ts'
+import { VersionButton, restartBuildElapsed, restartSignalCopy, type VersionButtonProps } from '../src/client/VersionButton.tsx'
+import { RESTART_PATH, type RestartSignalView } from '../src/restart.ts'
 import type { DesktopUpdateView } from '../src/types.ts'
 
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
@@ -356,40 +356,70 @@ describe('Host release change confirmation', () => {
   })
 })
 
-describe('Restart server button', () => {
+describe('Version button', () => {
   const t = makeTranslate(en)
-  const base: RestartServerButtonProps = { t, configured: true, runningSessions: 0, wide: true }
+  const base: VersionButtonProps = { t, configured: true, runningSessions: 0, wide: true }
 
-  it('renders nothing until the Host announced a command, and keeps a clickable entry when collapsed', () => {
-    const view = render(<RestartServerButton {...base} configured={false} />)
-    expect(screen.queryByRole('button')).toBeNull()
-    // FORK rail-restart-entry-1030: the collapsed rail keeps a clickable entry.
-    view.rerender(<RestartServerButton {...base} wide={false} />)
-    expect(screen.getByRole('button', { name: en['restart.button'] })).toBeTruthy()
-    view.rerender(<RestartServerButton {...base} />)
-    expect(screen.getByRole('button', { name: en['restart.button'] })).toBeTruthy()
+  /** The face's `data-lamp-state` values, host first (the judgment's render seat). */
+  function lampStates(button: Element = screen.getByRole('button', { name: en['version.button'] })): (string | null)[] {
+    return [...button.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
+  }
+
+  /** Click the face and return the portalled version panel. */
+  function openPanel(): HTMLElement {
+    fireEvent.click(screen.getByRole('button', { name: en['version.button'] }))
+    return screen.getByRole('dialog', { name: en['version.panel.title'] })
+  }
+
+  /** Open the panel, press its 重启 seat, and return the confirm dialog. */
+  function openConfirm(): HTMLElement {
+    openPanel()
+    fireEvent.click(screen.getByRole('button', { name: en['version.action.restart'] }))
+    return screen.getByRole('dialog', { name: en['restart.confirm.title'] })
+  }
+
+  /** Press the confirm dialog's primary action (scoped: the panel's own 重启 shares its label). */
+  function pressConfirm(dialog: HTMLElement): void {
+    fireEvent.click(within(dialog).getByRole('button', { name: en['restart.confirm.confirm'] }))
+  }
+
+  it('always renders the face; configured=false hides only the panel restart seat', () => {
+    const view = render(<VersionButton {...base} configured={false} />)
+    // The face always shows — the version and lamps stay glanceable without a
+    // configured restart command (prod-version-mgmt-1211 P1).
+    expect(screen.getByRole('button', { name: en['version.button'] })).toBeTruthy()
+    const panel = openPanel()
+    expect(screen.queryByRole('button', { name: en['version.action.restart'] })).toBeNull()
+    expect(panel.querySelector('[data-axis="host"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: en['version.action.refresh'] })).toBeTruthy()
+    // FORK rail-restart-entry-1030: the collapsed rail keeps a clickable entry too.
+    view.rerender(<VersionButton {...base} wide={false} />)
+    expect(screen.getByRole('button', { name: en['version.button'] })).toBeTruthy()
+    view.rerender(<VersionButton {...base} />)
+    expect(screen.getByRole('button', { name: en['version.button'] })).toBeTruthy()
   })
 
   it('confirms against the running count and reports a dispatched restart', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true })
     vi.stubGlobal('fetch', fetchMock)
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} runningSessions={2} />)
+    render(<VersionButton {...base} runningSessions={2} />)
 
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    const dialog = screen.getByRole('dialog', { name: en['restart.confirm.title'] })
+    const dialog = openConfirm()
     expect(dialog.textContent).toContain(en['restart.confirm.description.some'].replace('{n}', '2'))
-    const confirm = screen.getByRole('button', { name: en['restart.confirm.confirm'] })
+    const confirm = within(dialog).getByRole('button', { name: en['restart.confirm.confirm'] })
     // The dialog opens from this click, so Enter dispatches the restart.
     expect(document.activeElement).toBe(confirm)
-    fireEvent.click(confirm)
+    pressConfirm(dialog)
+    // The version panel stays open behind the closed confirm — only the confirm goes.
+    expect(screen.queryByRole('dialog', { name: en['restart.confirm.title'] })).toBeNull()
+    expect(screen.getByRole('dialog', { name: en['version.panel.title'] })).toBeTruthy()
     // 3a0ddb507c added the machine-readable reason body; this assertion follows the component.
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(RESTART_PATH, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ reason: 'manual' }),
     })
-    expect(screen.queryByRole('dialog')).toBeNull()
     const status = await screen.findByRole('status')
     expect(status.textContent).toBe(en['restart.accepted'])
   })
@@ -398,30 +428,32 @@ describe('Restart server button', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true })
     vi.stubGlobal('fetch', fetchMock)
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} />)
+    render(<VersionButton {...base} />)
 
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    expect(screen.getByRole('dialog').textContent).toContain(en['restart.confirm.description.zero'])
+    const dialog = openConfirm()
+    expect(dialog.textContent).toContain(en['restart.confirm.description.zero'])
     // The footer action and the dialog's close control share the cancel label.
     fireEvent.click(screen.getAllByRole('button', { name: en['restart.confirm.cancel'] }).at(-1)!)
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: en['restart.confirm.title'] })).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    fireEvent.click(screen.getByRole('button', { name: en['restart.confirm.confirm'] }))
+    // Press restart again: the confirm reopens from the still-open panel.
+    fireEvent.click(screen.getByRole('button', { name: en['version.action.restart'] }))
+    const reopened = screen.getByRole('dialog', { name: en['restart.confirm.title'] })
+    pressConfirm(reopened)
     expect(await screen.findByRole('status')).toBeTruthy()
-    // Reopening starts from a clean slate: the previous outcome line is gone.
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
+    // Reopening the confirm starts from a clean slate: the outcome line is gone.
+    fireEvent.click(screen.getByRole('button', { name: en['version.action.restart'] }))
     expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: en['restart.confirm.title'] })).toBeTruthy()
   })
 
   it('reports a dispatch the Host refused', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} />)
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    fireEvent.click(screen.getByRole('button', { name: en['restart.confirm.confirm'] }))
+    render(<VersionButton {...base} />)
+    const dialog = openConfirm()
+    pressConfirm(dialog)
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(en['restart.failed'])
   })
@@ -429,9 +461,9 @@ describe('Restart server button', () => {
   it('reports an in-flight 409 as busy — neither a fake success nor a false failure (D)', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 409 }))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} />)
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    fireEvent.click(screen.getByRole('button', { name: en['restart.confirm.confirm'] }))
+    render(<VersionButton {...base} />)
+    const dialog = openConfirm()
+    pressConfirm(dialog)
     const status = await screen.findByRole('status')
     expect(status.textContent).toBe(en['restart.busy'])
     expect(screen.queryByRole('alert')).toBeNull()
@@ -440,37 +472,51 @@ describe('Restart server button', () => {
   it('reports a dispatch that never reached the Host', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} />)
-    fireEvent.click(screen.getByRole('button', { name: en['restart.button'] }))
-    fireEvent.click(screen.getByRole('button', { name: en['restart.confirm.confirm'] }))
+    render(<VersionButton {...base} />)
+    const dialog = openConfirm()
+    pressConfirm(dialog)
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(en['restart.failed'])
   })
 
-  it('lights the button with the state copy as its name and prints no copy pill', () => {
-    render(<RestartServerButton {...base} signal={{ state: 'NEED_BUILD' }} />)
-    const button = screen.getByRole('button', { name: en['restart.signal.needBuild'] })
-    expect(button.getAttribute('data-restart-signal')).toBe('NEED_BUILD')
+  it('lights the face lamps with the judgment and prints no copy pill', () => {
+    render(<VersionButton {...base} signal={{ host: { state: 'NEED_BUILD' }, client: { state: 'OK' } }} />)
+    // One lamp per axis, host first: the judgment rides `data-lamp-state`
+    // (the old `data-restart-signal` attribute died with RestartServerButton.tsx).
+    expect(lampStates()).toEqual(['NEED_BUILD', 'OK'])
     // FORK sidebar-footer-ui-1026 (design §角标条款修订): the wide column
-    // prints no always-visible pill — the reason rides the tooltip/dialog.
+    // prints no always-visible pill — the reason rides the tooltip/panel.
     expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('leads the confirm dialog with the lit reason (the second-level layer carries it too)', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} signal={{ state: 'NEED_RESTART', reason: 'built' }} />)
-    fireEvent.click(screen.getByRole('button', { name: en['restart.signal.needRestart.built'] }))
-    const dialog = screen.getByRole('dialog', { name: en['restart.confirm.title'] })
-    expect(dialog.textContent).toContain(en['restart.signal.needRestart.built'])
+    render(<VersionButton {...base} signal={{ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } }} />)
+    const dialog = openConfirm()
+    expect(dialog.textContent).toContain(en['restart.signal.needActivate.host'])
     expect(dialog.textContent).toContain(en['restart.confirm.description.zero'])
   })
 
-  it('names the restart branch in the NEED_RESTART copy', () => {
-    const view = render(<RestartServerButton {...base} signal={{ state: 'NEED_RESTART', reason: 'config' }} />)
-    expect(screen.getByRole('button', { name: en['restart.signal.needRestart.config'] })).toBeTruthy()
-    view.rerender(<RestartServerButton {...base} signal={{ state: 'NEED_RESTART', reason: 'built' }} />)
-    expect(screen.getByRole('button', { name: en['restart.signal.needRestart.built'] })).toBeTruthy()
+  it('names the activation causes as chips in the panel (config / built / dual 双因都列)', () => {
+    const configOnly: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } }
+    const builtOnly: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } }
+    const dual: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['config', 'built'] }, client: { state: 'OK' } }
+    render(<VersionButton {...base} signal={configOnly} />)
+    let panel = openPanel()
+    expect(panel.textContent).toContain(en['version.detail.config'])
+    expect(panel.textContent).not.toContain(en['version.detail.built'])
+    cleanup()
+    render(<VersionButton {...base} signal={builtOnly} />)
+    panel = openPanel()
+    expect(panel.textContent).toContain(en['version.detail.built'])
+    expect(panel.textContent).not.toContain(en['version.detail.config'])
+    cleanup()
+    // 双因都列: a configuration change and a newer build light the same lamp together.
+    render(<VersionButton {...base} signal={dual} />)
+    panel = openPanel()
+    expect(panel.textContent).toContain(en['version.detail.config'])
+    expect(panel.textContent).toContain(en['version.detail.built'])
   })
 
   it('names the drifted linked repository in the NEED_BUILD copy (build-scope-rework-1105 A)', () => {
@@ -478,14 +524,14 @@ describe('Restart server button', () => {
     const named = en['restart.signal.needBuild.linked'].replace('{repo}', linkedRepo)
     // Function seat: the linked branch replaces the generic line; a main-tree
     // NEED_BUILD (no linkedRepo) keeps the generic seat exactly.
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD', linkedRepo })).toBe(named)
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD' })).toBe(en['restart.signal.needBuild'])
-    // Render seat: the named line lands on the button's accessible name — the
-    // tooltip / aria-label / confirm-Modal-first-sentence seats R-1026 allows.
-    render(<RestartServerButton {...base} signal={{ state: 'NEED_BUILD', linkedRepo }} />)
-    const button = screen.getByRole('button')
-    expect(button.getAttribute('aria-label')).toBe(named)
-    expect(button.getAttribute('data-restart-signal')).toBe('NEED_BUILD')
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo }, client: { state: 'OK' } })).toBe(named)
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD' }, client: { state: 'OK' } })).toBe(en['restart.signal.needBuild'])
+    // Render seat: the named line lands on the panel's host row — the
+    // hover/panel/confirm seats R-1026 allows (the face keeps the version label).
+    render(<VersionButton {...base} signal={{ host: { state: 'NEED_BUILD', linkedRepo }, client: { state: 'OK' } }} />)
+    const panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(named)
+    expect(lampStates()).toEqual(['NEED_BUILD', 'OK'])
   })
 
   it('keeps the linked NEED_BUILD copy machine-voiced with a failure exit in all shipped languages (restart-lamp-copy-1111)', () => {
@@ -510,16 +556,17 @@ describe('Restart server button', () => {
     const failed = en['restart.signal.needBuild.linked.failed'].replace('{repo}', linkedRepo).replace('{n}', '9')
     const plain = en['restart.signal.needBuild.linked'].replace('{repo}', linkedRepo)
     // building: the machine is rebuilding that tree right now.
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'building' })).toBe(building)
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'building' }, client: { state: 'OK' } })).toBe(building)
     // failed: the per-tree account names the failure count.
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'failed', linkedBuildFailures: 9 })).toBe(failed)
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'failed', linkedBuildFailures: 9 }, client: { state: 'OK' } })).toBe(failed)
     // Unconfirmed shapes keep the plain linked line — never a guessed state:
     // absent pair (old host), failed without a readable count.
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD', linkedRepo })).toBe(plain)
-    expect(restartSignalCopy(base.t, { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'failed' })).toBe(plain)
-    // Render seat: the building line lands on the button's accessible name.
-    render(<RestartServerButton {...base} signal={{ state: 'NEED_BUILD', linkedRepo, linkedBuild: 'building' }} />)
-    expect(screen.getByRole('button').getAttribute('aria-label')).toBe(building)
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo }, client: { state: 'OK' } })).toBe(plain)
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'failed' }, client: { state: 'OK' } })).toBe(plain)
+    // Render seat: the building line lands on the panel's host row.
+    render(<VersionButton {...base} signal={{ host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'building' }, client: { state: 'OK' } }} />)
+    const panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(building)
   })
 
   it('keeps both new linked build copy seats machine-voiced in all shipped languages (linked-lamp-twostate-1111)', () => {
@@ -541,33 +588,47 @@ describe('Restart server button', () => {
     expect(zh['restart.signal.needBuild.linked.failed']).toContain('失败')
   })
 
-  it.each([['INIT'], ['BUILDING'], ['BUILD_FAILED']] as const)('lights the %s button with its single next step', (state) => {
-    render(<RestartServerButton {...base} signal={{ state }} />)
-    const copy = {
-      INIT: en['restart.signal.init'],
-      BUILDING: en['restart.signal.building'],
-      BUILD_FAILED: en['restart.signal.buildFailed'],
-    }[state]
-    expect(screen.getByRole('button', { name: copy }).getAttribute('data-restart-signal')).toBe(state)
+  const LIT_CASES: readonly (readonly [string, RestartSignalView, string, string])[] = [
+    ['INIT folds into NEED_BUILD[init] on both axes',
+      { host: { state: 'NEED_BUILD', reasons: ['init'] }, client: { state: 'NEED_BUILD', reasons: ['init'] } },
+      'NEED_BUILD', en['restart.signal.init']],
+    ['BUILDING', { host: { state: 'BUILDING' }, client: { state: 'OK' } },
+      'BUILDING', en['restart.signal.building']],
+    ['BUILD_FAILED', { host: { state: 'BUILD_FAILED' }, client: { state: 'OK' } },
+      'BUILD_FAILED', en['restart.signal.buildFailed']],
+  ]
+  it.each(LIT_CASES)('lights the %s judgment with its single next step', (_label, signal, lamp, copy) => {
+    render(<VersionButton {...base} signal={signal} />)
+    expect(lampStates()).toContain(lamp)
+    // The single next step lands on the panel's host row (the face keeps the
+    // version accessible name).
+    const panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(copy)
   })
 
   it('appends the build start stamp and elapsed age to the BUILDING copy (build-timer-tooltip-1101)', () => {
     // Local-clock anchored: 21:58 local renders as `21:58` in any test TZ.
     const startedAt = new Date(2026, 10, 1, 21, 58, 0).toISOString()
     const now = new Date(2026, 10, 1, 22, 35, 0).getTime() // 37 minutes later
+    const signal: RestartSignalView = { host: { state: 'BUILDING', startedAt }, client: { state: 'OK' } }
     // Function seat, pinned clock: the task's exact face in both key languages.
-    expect(restartSignalCopy(base.t, { state: 'BUILDING', startedAt }, now))
+    expect(restartSignalCopy(base.t, signal, now))
       .toBe('Building · started at 21:58 · 37 min elapsed')
-    expect(restartSignalCopy(makeTranslate(zh), { state: 'BUILDING', startedAt }, now))
+    expect(restartSignalCopy(makeTranslate(zh), signal, now))
       .toBe('构建中 · 21:58 起 · 已 37 分钟')
-    // Render seat: the assembled line lands on the button's accessible name.
-    render(<RestartServerButton {...base} signal={{ state: 'BUILDING', startedAt }} />)
-    expect(screen.getByRole('button').getAttribute('aria-label'))
-      .toMatch(/^Building · started at 21:58 · /)
+    // Render seat: the assembled line lands on the panel's host row (the live
+    // age resolves against the wall clock there, so only the face is pinned).
+    // The row concatenates its axis name ahead of the state copy, so anchor on
+    // the copy's own opening instead of the row start.
+    render(<VersionButton {...base} signal={signal} />)
+    const panel = openPanel()
+    const hostRow = panel.querySelector('[data-axis="host"]')?.textContent ?? ''
+    expect(hostRow).toContain('Building · started at 21:58 · ')
+    expect(hostRow).toContain('elapsed')
   })
 
   it('keeps the plain BUILDING copy when the Host delivered no start time (build-timer-tooltip-1101)', () => {
-    expect(restartSignalCopy(base.t, { state: 'BUILDING' })).toBe(en['restart.signal.building'])
+    expect(restartSignalCopy(base.t, { host: { state: 'BUILDING' }, client: { state: 'OK' } })).toBe(en['restart.signal.building'])
   })
 
   describe('restartBuildElapsed', () => {
@@ -585,34 +646,42 @@ describe('Restart server button', () => {
     })
   })
 
-  it('lights nothing for OK or the client-only state', () => {
-    const view = render(<RestartServerButton {...base} signal={{ state: 'OK' }} />)
-    const dark = screen.getByRole('button', { name: en['restart.button'] })
-    expect(dark.hasAttribute('data-restart-signal')).toBe(false)
+  it('keeps a clean judgment warning-free: both lamps OK, a client-only gap never lights the host lamp', () => {
+    const view = render(<VersionButton {...base} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    expect(lampStates()).toEqual(['OK', 'OK'])
     expect(screen.queryByRole('status')).toBeNull()
-    view.rerender(<RestartServerButton {...base} signal={{ state: 'CLIENT_UPDATED' }} />)
-    const stillDark = screen.getByRole('button', { name: en['restart.button'] })
-    expect(stillDark.hasAttribute('data-restart-signal')).toBe(false)
+    // The old CLIENT_UPDATED seat is gone: a client-only activation gap lights
+    // only the client lamp (its action is the panel's refresh) — the host lamp
+    // stays OK and no restart motivation appears anywhere.
+    view.rerender(<VersionButton {...base} signal={{ host: { state: 'OK' }, client: { state: 'NEED_ACTIVATE', reasons: ['built'] } }} />)
+    expect(lampStates()).toEqual(['OK', 'NEED_ACTIVATE'])
     expect(screen.queryByRole('status')).toBeNull()
+    // Before the first delivery both lamps read hollow — honest absence.
+    view.rerender(<VersionButton {...base} />)
+    expect(lampStates()).toEqual(['absent', 'absent'])
   })
 
-  it('collapses the lit lamp into a clickable dot-button opening the same dialog (FORK rail-restart-entry-1030)', () => {
+  it('collapses the dual-lamp face into a clickable dot-button opening the version panel (FORK rail-restart-entry-1030)', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    render(<RestartServerButton {...base} wide={false} signal={{ state: 'NEED_RESTART', reason: 'built' }} />)
-    const dot = screen.getByRole('button', { name: en['restart.signal.needRestart.built'] })
-    expect(dot.getAttribute('data-restart-signal')).toBe('NEED_RESTART')
-    // The dot is the decorative child; the reason stays on the button's accessible name.
+    render(<VersionButton {...base} wide={false} signal={{ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } }} />)
+    const dot = screen.getByRole('button', { name: en['version.button'] })
+    expect(lampStates(dot)).toEqual(['NEED_ACTIVATE', 'OK'])
+    // The lamps are the decorative child; the version label stays on the accessible name.
     expect(dot.querySelector('[aria-hidden="true"]')).toBeTruthy()
+    // The rail entry opens the version panel…
     fireEvent.click(dot)
+    expect(screen.getByRole('dialog', { name: en['version.panel.title'] })).toBeTruthy()
+    // …and the lit host line leads the confirm behind its 重启 seat.
+    fireEvent.click(screen.getByRole('button', { name: en['version.action.restart'] }))
     const dialog = screen.getByRole('dialog', { name: en['restart.confirm.title'] })
-    expect(dialog.textContent).toContain(en['restart.signal.needRestart.built'])
+    expect(dialog.textContent).toContain(en['restart.signal.needActivate.host'])
   })
 
-  it('shows no collapsed dot without a configured restart command or while the judgment is dark', () => {
-    const view = render(<RestartServerButton {...base} wide={false} configured={false} signal={{ state: 'NEED_BUILD' }} />)
+  it('keeps the collapsed face silent — no outcome line without the capability or while the judgment is dark', () => {
+    const view = render(<VersionButton {...base} wide={false} configured={false} signal={{ host: { state: 'NEED_BUILD' }, client: { state: 'OK' } }} />)
     expect(screen.queryByRole('status')).toBeNull()
-    view.rerender(<RestartServerButton {...base} wide={false} signal={{ state: 'OK' }} />)
+    view.rerender(<VersionButton {...base} wide={false} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
     expect(screen.queryByRole('status')).toBeNull()
   })
 })

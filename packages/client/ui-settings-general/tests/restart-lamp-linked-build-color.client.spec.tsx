@@ -1,112 +1,117 @@
 // @vitest-environment jsdom
-/** The linked-build lamp tier: `data-linked-build` decides red vs amber for a
- *  linked-only NEED_BUILD, and the module's own rules resolve that seat
- *  (restart-lamp-buildfail-red-1201). Three-way fixture — failed → red,
- *  no failure seat → amber with the attribute absent, BUILD_FAILED → still red. */
+/** Five-state lamp color map (五态同构同色, prod-version-mgmt-1211 P1).
+ *
+ * PREMISE CHANGE (restart-lamp-buildfail-red-1201 → prod-version-mgmt-1211):
+ * the old spec walked RestartServerButton.module.css for a SECOND lamp tier —
+ * `data-linked-build` repainting a linked-only NEED_BUILD red — plus the
+ * `.restartLit` button class. Both died with RestartServerButton.tsx: the
+ * version button paints ONE lamp per axis keyed only on `data-lamp-state`, a
+ * NEED_BUILD lamp is amber regardless of the linked tree's machine build
+ * state (that state moved into the panel copy), and the old module file is
+ * deleted. What survives is the shared five-state color map in
+ * VersionButton.module.css — this spec pins that map, the hollow absent ring,
+ * and the render seat (a linked failure never repaints the lamp). */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
-import { RestartServerButton, type RestartServerButtonProps } from '../src/client/RestartServerButton.tsx'
+import { VersionButton, type VersionButtonProps } from '../src/client/VersionButton.tsx'
 import type { RestartSignalView } from '../src/restart.ts'
 import { en } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup() })
 
-const t: RestartServerButtonProps['t'] = key => (en as Record<string, string>)[key] ?? key
-const base: RestartServerButtonProps = { t, configured: true, runningSessions: 0, wide: true }
+const t: VersionButtonProps['t'] = key => (en as Record<string, string>)[key] ?? key
+const base: VersionButtonProps = { t, configured: true, runningSessions: 0, wide: true }
 
-const ERROR = 'var(--dsw-alias-state-error-primary)'
+const SUCCESS = 'var(--dsw-alias-state-success-primary)'
 const WARN = 'var(--dsw-alias-state-warn-primary)'
-const SECONDARY = 'var(--dsw-alias-label-secondary)'
+const IDLE = 'var(--dsw-alias-state-idle-primary)'
+const ERROR = 'var(--dsw-alias-state-error-primary)'
+const BUSINESS = 'var(--dsw-alias-state-business-primary)'
 
 // The stylesheet is a CSS module: tests never inject it, jsdom does not
 // substitute `var()`, and vitest stubs the module import — the rendered
-// button carries NO class names, so `element.matches('.restart')` can never
-// fire. Walk the module's own source instead and run the same specificity +
-// source-order cascade the browser runs for this file, anchoring the match on
-// the element's data attributes (the seat that survives the stub) plus the
-// component's own button class ids.
-const moduleCss = readFileSync(resolve(import.meta.dirname, '../src/client/RestartServerButton.module.css'), 'utf8')
+// button carries NO class names. Walk the module's own source instead and
+// read the rule that hangs off each `[data-lamp-state]` seat.
+const moduleCss = readFileSync(resolve(import.meta.dirname, '../src/client/VersionButton.module.css'), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '')
 
-/** Class ids RestartServerButton.tsx composes onto this one `<button>`. */
-const BUTTON_CLASS_IDS = new Set(['restart', 'restartWide', 'restartRail', 'restartLit'])
-
-/** Whether one raw-source selector applies to the rendered button. */
-function selectorFires(selector: string, button: Element): boolean {
-  // A pseudo state (`:hover`) never decides the lamp's hue.
-  if (selector.includes(':')) return false
-  // Only rules hanging off the button itself qualify — `.notice` and
-  // `.signalDot` are other elements living in the same module.
-  const classes = [...selector.matchAll(/\.([\w-]+)/g)].map(match => match[1] ?? '')
-  if (classes.length === 0 || !classes.every(id => BUTTON_CLASS_IDS.has(id))) return false
-  for (const [, name, value] of selector.matchAll(/\[([\w-]+)(?:='([^']*)')?\]/g)) {
-    if (name === undefined) continue
-    if (value === undefined) {
-      if (!button.hasAttribute(name)) return false
-      continue
-    }
-    if (button.getAttribute(name) !== value) return false
+/** The declarations of one exact-selector rule in the module source. */
+function ruleBody(selector: string): string | undefined {
+  for (const [, rawSelector, body] of moduleCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if ((rawSelector ?? '').trim() === selector) return body
   }
-  return true
+  return undefined
 }
 
-function lampColor(button: Element): string | undefined {
-  let winner: { weight: number; order: number; color: string } | undefined
-  for (const [order, rule] of [...moduleCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].entries()) {
-    const selector = rule[1]?.trim() ?? ''
-    if (selector === '' || !selectorFires(selector, button)) continue
-    const color = /(?:^|[\s;])color:\s*([^;]+)/.exec(rule[2] ?? '')
-    if (color === null) continue
-    const value = color[1]?.trim()
-    if (value === undefined || value === '') continue
-    const weight = (selector.match(/\./g) ?? []).length + (selector.match(/\[/g) ?? []).length
-    if (winner === undefined || weight > winner.weight || (weight === winner.weight && order > winner.order)) {
-      winner = { weight, order, color: value }
+/** The paint (background) one state's lamp rule resolves to. */
+function lampPaint(state: string): string | undefined {
+  const body = ruleBody(`.lamp[data-lamp-state='${state}']`)
+  if (body === undefined) return undefined
+  return /(?:^|[\s;])background:\s*([^;]+)/.exec(body)?.[1]?.trim()
+}
+
+/** The rendered face lamps' `data-lamp-state` values, host first. */
+function renderLamps(signal?: RestartSignalView): (string | null)[] {
+  render(<VersionButton {...base} signal={signal} />)
+  const button = screen.getByRole('button', { name: en['version.button'] })
+  return [...button.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
+}
+
+describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构同色)', () => {
+  it('paints every one of the five states from its own rule', () => {
+    expect(lampPaint('OK')).toBe(SUCCESS)
+    expect(lampPaint('NEED_BUILD')).toBe(WARN)
+    expect(lampPaint('BUILDING')).toBe(IDLE)
+    expect(lampPaint('BUILD_FAILED')).toBe(ERROR)
+    expect(lampPaint('NEED_ACTIVATE')).toBe(BUSINESS)
+    // One map per state — no second tier may exist beside it.
+    expect([...moduleCss.matchAll(/\.lamp\[data-lamp-state=/g)]).toHaveLength(5)
+  })
+
+  it('keeps an absent judgment as a hollow ring — fail-soft gray, never a false green', () => {
+    // No state rule owns `absent`: the base `.lamp` ring does (transparent
+    // fill + inset stroke), and no `data-lamp-state='absent'` rule may appear.
+    expect(lampPaint('absent')).toBeUndefined()
+    const baseRule = ruleBody('.lamp')
+    expect(baseRule).toContain('background: transparent')
+    expect(baseRule).toContain('inset 0 0 0 1.5px')
+  })
+
+  it('renders both axis lamps from the judgment (host first) with no legacy seat', () => {
+    expect(renderLamps()).toEqual(['absent', 'absent'])
+    cleanup()
+    expect(renderLamps({ host: { state: 'BUILDING' }, client: { state: 'OK' } })).toEqual(['BUILDING', 'OK'])
+    cleanup()
+    expect(renderLamps({ host: { state: 'OK' }, client: { state: 'NEED_ACTIVATE', reasons: ['built'] } }))
+      .toEqual(['OK', 'NEED_ACTIVATE'])
+  })
+
+  it('never repaints a NEED_BUILD lamp for a linked failure — the linked tier is copy, not color (restart-lamp-buildfail-red-1201 retired)', () => {
+    const failed: RestartSignalView = {
+      host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 35 },
+      client: { state: 'OK' },
     }
-  }
-  return winner?.color
-}
-
-function renderSignal(signal: RestartSignalView): Element {
-  render(<RestartServerButton {...base} signal={signal} />)
-  return screen.getByRole('button')
-}
-
-describe('restart lamp linked-build color tier (restart-lamp-buildfail-red-1201)', () => {
-  it('paints a confirmed linked build FAILURE red through the optional seat', () => {
-    const button = renderSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 35 })
-    expect(button.getAttribute('data-restart-signal')).toBe('NEED_BUILD')
-    expect(button.getAttribute('data-linked-build')).toBe('failed')
-    expect(lampColor(button)).toBe(ERROR)
-  })
-
-  it('keeps a plain NEED_BUILD amber and writes no failure seat at all (no false red)', () => {
-    const button = renderSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' })
-    expect(button.getAttribute('data-restart-signal')).toBe('NEED_BUILD')
-    // The seat rides only when the collector confirmed it — an old Host or an
-    // unconfirmed pair must not paint red by default.
-    expect(button.hasAttribute('data-linked-build')).toBe(false)
-    expect(lampColor(button)).toBe(WARN)
-  })
-
-  it('reads a linked build still IN PROGRESS as the same gray as BUILDING', () => {
-    const button = renderSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' })
-    expect(button.getAttribute('data-linked-build')).toBe('building')
-    expect(lampColor(button)).toBe(SECONDARY)
-  })
-
-  it('keeps the own-tree BUILD_FAILED lamp red with the seat absent (zero regression)', () => {
-    const button = renderSignal({ state: 'BUILD_FAILED' })
-    expect(button.getAttribute('data-restart-signal')).toBe('BUILD_FAILED')
-    expect(button.hasAttribute('data-linked-build')).toBe(false)
-    expect(lampColor(button)).toBe(ERROR)
-  })
-
-  it('drops the lamp and the seat together when the judgment goes dark', () => {
-    const button = renderSignal({ state: 'OK' })
+    const building: RestartSignalView = {
+      host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' },
+      client: { state: 'OK' },
+    }
+    // The lamp keys on the state alone: linked `failed` / `building` are no
+    // longer a second attribute, so NEED_BUILD stays amber in both shapes…
+    expect(renderLamps(failed)).toEqual(['NEED_BUILD', 'OK'])
+    cleanup()
+    expect(renderLamps(building)).toEqual(['NEED_BUILD', 'OK'])
+    expect(lampPaint('NEED_BUILD')).toBe(WARN)
+    // …and the retired seats are gone from the DOM entirely.
+    const button = screen.getByRole('button', { name: en['version.button'] })
     expect(button.hasAttribute('data-restart-signal')).toBe(false)
     expect(button.hasAttribute('data-linked-build')).toBe(false)
+  })
+
+  it('keeps the own-tree BUILD_FAILED lamp red (zero regression)', () => {
+    expect(renderLamps({ host: { state: 'BUILD_FAILED' }, client: { state: 'OK' } }))
+      .toEqual(['BUILD_FAILED', 'OK'])
+    expect(lampPaint('BUILD_FAILED')).toBe(ERROR)
   })
 })

@@ -620,8 +620,12 @@ async function stabilityDecision(
   } catch (error) {
     return { kind: 'defer', line: `defer unstable (re-judge failed: ${errorText(error)})` }
   }
-  if (after.state !== before.state || !factsEqual(after.facts, before.facts)) {
-    return { kind: 'defer', line: `defer unstable from=${before.state} to=${after.state}` }
+  // Either axis flipping breaks the window: a client-face gap appearing
+  // mid-build self-heals on the next tick exactly like a host-face one.
+  const beforeKey = `${before.host.state}/${before.client.state}`
+  const afterKey = `${after.host.state}/${after.client.state}`
+  if (beforeKey !== afterKey || !factsEqual(after.facts, before.facts)) {
+    return { kind: 'defer', line: `defer unstable from=${beforeKey} to=${afterKey}` }
   }
   return 'stable'
 }
@@ -677,58 +681,75 @@ function failedVersionAnchor(o: NormalizedExec): AnchorVerdict {
 }
 
 async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<Decision> {
-  switch (fresh.state) {
-    case 'BUILDING':
-      return { kind: 'defer', line: 'defer state=BUILDING (build in flight)' }
-    case 'BUILD_FAILED': {
-      const ageMs = o.failedMarkerAgeMs()
-      if (ageMs !== undefined && ageMs < FAILURE_COOLDOWN_MS) {
-        return { kind: 'defer', line: `defer state=BUILD_FAILED (failure marker age ${String(Math.round(ageMs / 1000))}s < cooldown)` }
-      }
-      // Past the cooldown the retry itself is the recovery: the new build's
-      // opening clears the failure marker (P0 build-stamp semantics).
-      // build-fail-version-anchor-1209: the retry still owes a content check —
-      // the failure record's start stamps vs the live capture. Unchanged ⇒ the
-      // retry would reproduce the same failure ⇒ skip (the lamp stays red; the
-      // defer line is the audit). Unreadable/abnormal states fall through to
-      // the retry — fail-open, the anchor never blocks a build. The anchor runs
-      // BEFORE stabilityDecision: a skipped pass never burns the window.
-      const anchor = failedVersionAnchor(o)
-      if (anchor.skip) return { kind: 'defer', line: anchor.line }
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'failed-retry' } : stable
-    }
-    case 'INIT': {
-      // Bootstrap defenses moved with the execution authority (old dispatcher
-      // INIT branch): a foreign build in flight defers; a present own manifest
-      // means INIT can only name a linked tree's baseline — no build here fixes it.
-      if (o.buildingMarker()) return { kind: 'defer', line: 'defer state=INIT (build marker in flight)' }
-      if (o.ownBaseline()) return { kind: 'defer', line: 'defer init-linked-baseline' }
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'init-bootstrap' } : stable
-    }
-    case 'NEED_BUILD': {
-      // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift owes
-      // no build of THIS tree — straight to the per-tree leg.
-      if (fresh.facts?.ownFaceMoved === false) return { kind: 'linked' }
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'need-build' } : stable
-    }
-    case 'CLIENT_UPDATED': {
-      // client-only-build-gap-1114 (A案, ask 回执 client-only-build「2 A」2026-12-04):
-      // client-face source moved owes a build of THIS tree. Falling to the default
-      // 'linked' leg never built here and save doesn't build either (2026-11-05 Q2 乙),
-      // so client-only edits waited for the nightly/manual build — the 2026-11-14 实录
-      // (kicks with zero dispatch). Facts are host-face-only, so the stability window
-      // catches state flips but not in-flight client edits: a mid-edit build self-heals
-      // on the next tick (watchdog kicks every minute until the state returns OK).
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'client-moved' } : stable
-    }
-    default:
-      // OK / NEED_RESTART: own face agrees — the linked leg owns the rest.
-      return { kind: 'linked' }
+  const host = fresh.host
+  const client = fresh.client
+  // Build-gate states are global (one build queue, one start capture): any
+  // face in flight — or the last build failed — gates the whole executor,
+  // exactly as the seven-state machine's single BUILDING/BUILD_FAILED did.
+  if (host.state === 'BUILDING' || client.state === 'BUILDING') {
+    return { kind: 'defer', line: 'defer state=BUILDING (build in flight)' }
   }
+  if (host.state === 'BUILD_FAILED' || client.state === 'BUILD_FAILED') {
+    const ageMs = o.failedMarkerAgeMs()
+    if (ageMs !== undefined && ageMs < FAILURE_COOLDOWN_MS) {
+      return { kind: 'defer', line: `defer state=BUILD_FAILED (failure marker age ${String(Math.round(ageMs / 1000))}s < cooldown)` }
+    }
+    // Past the cooldown the retry itself is the recovery: the new build's
+    // opening clears the failure marker (P0 build-stamp semantics).
+    // build-fail-version-anchor-1209: the retry still owes a content check —
+    // the failure record's start stamps vs the live capture. Unchanged ⇒ the
+    // retry would reproduce the same failure ⇒ skip (the lamp stays red; the
+    // defer line is the audit). Unreadable/abnormal states fall through to
+    // the retry — fail-open, the anchor never blocks a build. The anchor runs
+    // BEFORE stabilityDecision: a skipped pass never burns the window.
+    const anchor = failedVersionAnchor(o)
+    if (anchor.skip) return { kind: 'defer', line: anchor.line }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'failed-retry' } : stable
+  }
+  // Host bootstrap (the old INIT state, now NEED_BUILD['init']): a foreign
+  // build in flight defers; a present own manifest means INIT can only name a
+  // linked tree's baseline — no build here fixes it.
+  if (host.state === 'NEED_BUILD' && host.reasons?.includes('init')) {
+    // Bootstrap defenses moved with the execution authority (old dispatcher
+    // INIT branch): a foreign build in flight defers; a present own manifest
+    // means INIT can only name a linked tree's baseline — no build here fixes it.
+    if (o.buildingMarker()) return { kind: 'defer', line: 'defer state=INIT (build marker in flight)' }
+    if (o.ownBaseline()) return { kind: 'defer', line: 'defer init-linked-baseline' }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'init-bootstrap' } : stable
+  }
+  // Host source gap (构建触发口径 = 主仓面, linked-split 2026-11-01): linked-only
+  // drift owes no build of THIS tree — straight to the per-tree leg.
+  if (host.state === 'NEED_BUILD') {
+    // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift owes
+    // no build of THIS tree — straight to the per-tree leg.
+    if (fresh.facts?.ownFaceMoved === false) return { kind: 'linked' }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'need-build' } : stable
+  }
+  // Client-face gap (the old CLIENT_UPDATED state, and a never-built client
+  // face alike — NEED_BUILD['init'] on the client axis): client-face source
+  // moved owes a build of THIS tree. Falling to the default 'linked' leg
+  // never built here and save doesn't build either (2026-11-05 Q2 乙), so
+  // client-only edits waited for the nightly/manual build — the 2026-11-14
+  // 实录 (kicks with zero dispatch). Facts are host-face-only, so the
+  // stability window catches state flips but not in-flight client edits: a
+  // mid-edit build self-heals on the next tick (watchdog kicks every minute
+  // until the state returns OK).
+  if (client.state === 'NEED_BUILD') {
+    // client-only-build-gap-1114 (A案, ask 回执 client-only-build「2 A」2026-12-04):
+    // client-face source moved owes a build of THIS tree. Falling to the default
+    // 'linked' leg never built here and save doesn't build either (2026-11-05 Q2 乙),
+    // so client-only edits waited for the nightly/manual build — the 2026-11-14 实录
+    // (kicks with zero dispatch). Facts are host-face-only, so the stability window
+    // catches state flips but not in-flight client edits: a mid-edit build self-heals
+    // on the next tick (watchdog kicks every minute until the state returns OK).
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'client-moved' } : stable
+  }
+  // OK / NEED_ACTIVATE: own face agrees — the linked leg owns the rest.
+  return { kind: 'linked' }
 }
 
 /** One gated own-tree build: failout capture, terminal journal line
@@ -1098,7 +1119,7 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
       await journal.flush?.()
       return 2
     }
-    say(`auto-build-exec: judge state=${fresh.state}`)
+    say(`auto-build-exec: judge state=${fresh.host.state}`)
     const decision = await decide(fresh, o)
     switch (decision.kind) {
       case 'defer':

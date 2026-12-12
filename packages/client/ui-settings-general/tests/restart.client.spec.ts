@@ -46,43 +46,58 @@ describe('countRunningSessions', () => {
 })
 
 describe('resolveRestartSignal', () => {
-  it('accepts every legal state, with a restart branch only when one is named', () => {
+  it('accepts every legal state on either axis (prod-version-mgmt-1211 P1, 7→5 two-axis)', () => {
     for (const state of RESTART_SIGNAL_STATES) {
-      expect(resolveRestartSignal({ state })).toEqual({ state })
+      expect(resolveRestartSignal({ host: { state }, client: { state } })).toEqual({ host: { state }, client: { state } })
     }
-    expect(resolveRestartSignal({ state: 'NEED_RESTART', reason: 'config' })).toEqual({ state: 'NEED_RESTART', reason: 'config' })
-    expect(resolveRestartSignal({ state: 'NEED_RESTART', reason: 'built' })).toEqual({ state: 'NEED_RESTART', reason: 'built' })
+  })
+
+  it('passes the activation reason LIST through — config, built, and the dual cause', () => {
+    expect(resolveRestartSignal({ host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } })
+    expect(resolveRestartSignal({ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } })
+    // 双因都列: a configuration change and a newer build ride the same seat together.
+    expect(resolveRestartSignal({ host: { state: 'NEED_ACTIVATE', reasons: ['config', 'built'] }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['config', 'built'] }, client: { state: 'OK' } })
+  })
+
+  it('drops an empty reason list to absent — the state alone stands', () => {
+    expect(resolveRestartSignal({ host: { state: 'NEED_ACTIVATE', reasons: [] }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_ACTIVATE' }, client: { state: 'OK' } })
   })
 
   it('passes a readable BUILDING start time through to the timer tooltip (build-timer-tooltip-1101)', () => {
-    expect(resolveRestartSignal({ state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }))
-      .toEqual({ state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' })
+    expect(resolveRestartSignal({ host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'OK' } })
   })
 
   it('passes the linked-drift repository name through for the lamp copy (build-scope-rework-1105 A)', () => {
-    expect(resolveRestartSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web-worktrees/auto-route-1024' }))
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web-worktrees/auto-route-1024' })
+    expect(resolveRestartSignal({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web-worktrees/auto-route-1024' }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web-worktrees/auto-route-1024' }, client: { state: 'OK' } })
     // Absent stays absent: a main-tree NEED_BUILD keeps the generic copy seat.
-    expect(resolveRestartSignal({ state: 'NEED_BUILD' })).toEqual({ state: 'NEED_BUILD' })
+    expect(resolveRestartSignal({ host: { state: 'NEED_BUILD' }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_BUILD' }, client: { state: 'OK' } })
   })
 
   it('passes the data-confirmed linked build pair through as one seat (linked-lamp-twostate-1111)', () => {
-    expect(resolveRestartSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' }))
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' })
-    expect(resolveRestartSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 }))
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 })
+    expect(resolveRestartSignal({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' }, client: { state: 'OK' } })
+    expect(resolveRestartSignal({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 }, client: { state: 'OK' } })
     // A count is meaningless beside `building`: the stray half is dropped, never rendered.
-    expect(resolveRestartSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building', linkedBuildFailures: 3 }))
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' })
+    expect(resolveRestartSignal({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building', linkedBuildFailures: 3 }, client: { state: 'OK' } }))
+      .toEqual({ host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' }, client: { state: 'OK' } })
   })
 
   it('fails the linked build pair open to the plain linked line (old host, malformed half)', () => {
     // Old-host serialization sample: the seats simply do not exist — the view
     // stays valid and the copy shows the plain linked line, never a crash.
-    expect(resolveRestartSignal({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' }))
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' })
-    const plain = { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' }
-    for (const value of [
+    const plainHost = { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' }
+    expect(resolveRestartSignal({ host: plainHost, client: { state: 'OK' } }))
+      .toEqual({ host: plainHost, client: { state: 'OK' } })
+    const plain = { host: plainHost, client: { state: 'OK' } }
+    for (const host of [
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'maybe' },
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 7 },
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: null },
@@ -91,21 +106,25 @@ describe('resolveRestartSignal', () => {
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 2.5 },
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: '9' },
       { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuildFailures: 9 },
-    ]) expect(resolveRestartSignal(value)).toEqual(plain)
+    ]) expect(resolveRestartSignal({ host, client: { state: 'OK' } })).toEqual(plain)
   })
 
   it.each([
     ['absent', undefined],
     ['null', null],
     ['an array', []],
-    ['a missing state', { reason: 'config' }],
-    ['an unknown state', { state: 'RESTART_SOON' }],
-    ['a non-string state', { state: 7 }],
-    ['an unknown branch', { state: 'NEED_RESTART', reason: 'someday' }],
-    ['a non-string build start', { state: 'BUILDING', startedAt: 7 }],
-    ['an unreadable build start', { state: 'BUILDING', startedAt: 'yesterday' }],
-    ['a non-string linked repo', { state: 'NEED_BUILD', linkedRepo: 7 }],
-    ['an empty linked repo', { state: 'NEED_BUILD', linkedRepo: '' }],
+    ['a missing host axis', { client: { state: 'OK' } }],
+    ['a missing client axis', { host: { state: 'OK' } }],
+    ['a missing state', { host: {}, client: { state: 'OK' } }],
+    ['an unknown state', { host: { state: 'RESTART_SOON' }, client: { state: 'OK' } }],
+    ['a non-string state', { host: { state: 7 }, client: { state: 'OK' } }],
+    ['an unknown reason', { host: { state: 'NEED_ACTIVATE', reasons: ['someday'] }, client: { state: 'OK' } }],
+    ['a non-list reason', { host: { state: 'NEED_ACTIVATE', reasons: 'config' }, client: { state: 'OK' } }],
+    ['a malformed client axis', { host: { state: 'OK' }, client: { state: 'RESTART_SOON' } }],
+    ['a non-string build start', { host: { state: 'BUILDING', startedAt: 7 }, client: { state: 'OK' } }],
+    ['an unreadable build start', { host: { state: 'BUILDING', startedAt: 'yesterday' }, client: { state: 'OK' } }],
+    ['a non-string linked repo', { host: { state: 'NEED_BUILD', linkedRepo: 7 }, client: { state: 'OK' } }],
+    ['an empty linked repo', { host: { state: 'NEED_BUILD', linkedRepo: '' }, client: { state: 'OK' } }],
   ])('rejects %s', (_label, value) => {
     expect(resolveRestartSignal(value)).toBeUndefined()
   })

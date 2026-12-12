@@ -1,6 +1,6 @@
 /**
  * Automatic-restart fork driver (P3, design §四): observes the state machine's
- * judgment stream and, on entering `NEED_RESTART`, runs the disposition — the
+ * judgment stream and, on entering the host axis's `NEED_ACTIVATE`, runs the disposition — the
  * host running count (P11 口径: the agents registry that the `session/list`
  * rows and `api-session/status` events are computed from), the client
  * running-count attestation, and the shared in-flight dispatch lock — and
@@ -31,14 +31,17 @@ export interface RunningAgentsFace {
   list(): ReadonlyArray<{ readonly status: string }>
 }
 
-/** Minimal judgment shape the entry detector consumes. */
+/** Minimal judgment shape the entry detector consumes: the host axis alone —
+ * an automatic restart is a HOST activation, never a client refresh. */
 export interface DispositionJudgment {
-  readonly state: RestartSignalState
-  /** Present only on `NEED_RESTART`: which restart branch fired (config vs
-   * built) — surfaced on the dispatched line so the automatic route's motive
-   * is auditable (restart-reason-audit-1111 ②; judgment producer unchanged —
-   * `judgeRestartSignal` already carries this field). */
-  readonly reason?: RestartSignalReason
+  readonly host: {
+    readonly state: RestartSignalState
+    /** Present only on `NEED_ACTIVATE`: which causes fired (config/built,
+     * both when both — 双因都列) — joined on the dispatched line so the
+     * automatic route's motive stays auditable (restart-reason-audit-1111 ②;
+     * judgment producer unchanged — `judgeRestartSignal` carries these). */
+    readonly reasons?: readonly RestartSignalReason[]
+  }
 }
 
 /** Injection seams for one registration; production defaults come from this process. */
@@ -59,8 +62,9 @@ export interface RestartDispositionInternals {
 
 /**
  * Register the automatic fork on the host context: subscribe to fresh
- * judgments, detect the entry into `NEED_RESTART` (the design's single
- * judgment tick), and hold-or-dispatch per the pure disposition. Disposal
+ * judgments, detect the entry into the host axis's `NEED_ACTIVATE` (the
+ * design's single judgment tick), and hold-or-dispatch per the pure
+ * disposition. Disposal
  * unsubscribes.
  * @param ctx - Host context; the count resolves `agents` lazily per tick so
  *   registration order against the session controller does not matter.
@@ -83,8 +87,8 @@ export function registerRestartDisposition(ctx: Context, internals: RestartDispo
 
   let wasNeedRestart = false
   const unsubscribe = subscribe((judgment) => {
-    const entry = judgment.state === 'NEED_RESTART' && !wasNeedRestart
-    wasNeedRestart = judgment.state === 'NEED_RESTART'
+    const entry = judgment.host.state === 'NEED_ACTIVATE' && !wasNeedRestart
+    wasNeedRestart = judgment.host.state === 'NEED_ACTIVATE'
     if (!entry) return
     const env = internals.env ?? process.env
     const at = now()
@@ -112,9 +116,10 @@ export function registerRestartDisposition(ctx: Context, internals: RestartDispo
       return
     }
     dispatchRestart(commandLine, internals.launch ?? spawnDetached)
-    // reason rides the line (`config` | `built` | `-` when the judgment carried
-    // none): the motive joins the existing who/when account (restart-reason-audit-1111 ②).
-    warn(`ui-settings-general: auto-restart dispatched (0 running sessions, attestation agreed, reason=${judgment.reason ?? '-'})`)
+    // reasons ride the line (`config` / `built` / `config+built`, joined in
+    // priority order; `-` when the judgment carried none): the motive joins
+    // the existing who/when account (restart-reason-audit-1111 ②).
+    warn(`ui-settings-general: auto-restart dispatched (0 running sessions, attestation agreed, reason=${judgment.host.reasons?.join('+') ?? '-'})`)
   })
 
   ctx.effect(() => () => { unsubscribe() }, 'ui-settings-general: restart disposition')
