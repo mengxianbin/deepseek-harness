@@ -16,6 +16,7 @@
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { resolveVersion, type RestartVersionLabel } from '../../packages/client/ui-settings-general/src/restart.ts'
 
 /** Gitignored directory holding the per-tree build stamp. */
 export const STAMP_DIR = '.dsh-build'
@@ -72,6 +73,16 @@ export interface HarnessManifest {
   readonly sStart: FaceHashes
   /** Source stamps captured when the build ended. */
   readonly sEnd: FaceHashes
+  /**
+   * Build-frozen version label (E案生效版本, prod-version-mgmt-1211 分期3):
+   * `{branch, time, hash, dirty}` captured at the OPENING step — before any
+   * artifact exists — so the page bake (reads the start stamp) and the
+   * host-effective seat (reads it back through R) fold ONE frozen block and
+   * a label equality means "same build" by construction. Absent on manifests
+   * written before this seat existed, or when a git leg was unreadable at
+   * capture (the seat hides; display data never fails a build — 不撒谎).
+   */
+  readonly versionLabel?: RestartVersionLabel
 }
 
 /** Build-start capture left by the opening step. */
@@ -88,6 +99,12 @@ export interface StartStamp {
   readonly faces: readonly BuildFace[]
   /** Source stamps captured at build start. */
   readonly sStart: FaceHashes
+  /**
+   * Build-frozen version label captured with this opening step (E案生效版本);
+   * the closing step carries it into the manifest verbatim. Absent when a git
+   * leg was unreadable — the label hides instead of guessing (不撒谎).
+   */
+  readonly versionLabel?: RestartVersionLabel
 }
 
 /** Failure record the runner leaves when the build command exits non-zero. */
@@ -188,6 +205,9 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
     if (typeof parsed.dirty !== 'boolean') return undefined
     dirty = parsed.dirty
   }
+  // Display seat (E案生效版本): absent or malformed → absent, never a failed
+  // baseline read — a label must not take the manifest down with it (不撒谎).
+  const versionLabel = resolveVersion(Reflect.get(parsed, 'versionLabel'))
   return {
     version: 1,
     kind: 'harness',
@@ -199,6 +219,7 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
     clientFaceHash: parsed.clientFaceHash,
     ...(commit === undefined ? {} : { commit }),
     ...(dirty === undefined ? {} : { dirty }),
+    ...(versionLabel === undefined ? {} : { versionLabel }),
     sStart: parsed.sStart,
     sEnd: parsed.sEnd,
   }
@@ -219,6 +240,9 @@ export function readStartStamp(root: string): StartStamp | undefined {
   if (typeof parsed.pid !== 'number') return undefined
   if (!Array.isArray(parsed.faces) || !parsed.faces.every(isBuildFace)) return undefined
   if (!isFaceHashes(parsed.sStart)) return undefined
+  // Display seat: a malformed versionLabel drops to absent (fail-soft — the
+  // label hides, the start stamp itself stays readable).
+  const versionLabel = resolveVersion(Reflect.get(parsed, 'versionLabel'))
   return {
     version: 1,
     kind: 'harness-start',
@@ -226,6 +250,7 @@ export function readStartStamp(root: string): StartStamp | undefined {
     pid: parsed.pid,
     faces: parsed.faces.filter(isBuildFace),
     sStart: parsed.sStart,
+    ...(versionLabel === undefined ? {} : { versionLabel }),
   }
 }
 

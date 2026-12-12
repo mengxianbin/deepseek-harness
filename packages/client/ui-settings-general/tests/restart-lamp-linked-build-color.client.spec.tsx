@@ -26,7 +26,6 @@ const base: VersionButtonProps = { t, configured: true, runningSessions: 0, wide
 
 const SUCCESS = 'var(--dsw-alias-state-success-primary)'
 const WARN = 'var(--dsw-alias-state-warn-primary)'
-const IDLE = 'var(--dsw-alias-state-idle-primary)'
 const ERROR = 'var(--dsw-alias-state-error-primary)'
 const BUSINESS = 'var(--dsw-alias-state-business-primary)'
 
@@ -61,11 +60,14 @@ function renderLamps(signal?: RestartSignalView): (string | null)[] {
 
 describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构同色)', () => {
   it('paints every one of the five states from its own rule', () => {
+    // 2026-12-12 实拍改判 (判据源 = 用户原话「等激活 应该是 黄灯，蓝灯 应该是
+    // 构建中」): NEED_ACTIVATE = warn 黄 (待人动手), BUILDING = business 蓝
+    // (机器在干活); idle 灰退出灯面.
     expect(lampPaint('OK')).toBe(SUCCESS)
     expect(lampPaint('NEED_BUILD')).toBe(WARN)
-    expect(lampPaint('BUILDING')).toBe(IDLE)
+    expect(lampPaint('BUILDING')).toBe(BUSINESS)
     expect(lampPaint('BUILD_FAILED')).toBe(ERROR)
-    expect(lampPaint('NEED_ACTIVATE')).toBe(BUSINESS)
+    expect(lampPaint('NEED_ACTIVATE')).toBe(WARN)
     // One map per state — no second tier may exist beside it.
     expect([...moduleCss.matchAll(/\.lamp\[data-lamp-state=/g)]).toHaveLength(5)
   })

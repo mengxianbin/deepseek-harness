@@ -64,7 +64,9 @@ describe('stamp CLI', () => {
     const rewritten = JSON.parse(readFileSync(cachePath, 'utf8')) as { signature: string }
     expect(rewritten.signature).toBe(signature)
     expect(second.host.size).toBe(first.host.size)
-  })
+    // Explicit clock: git fixture + stamp work measures seconds on the shared
+    // machine — the default 5s is load-bound, not logic-bound (assertions unchanged).
+  }, 30_000)
 
   it('stamps by manifest kind: harness resolves faces, dsh-web stamps the whole tree', () => {
     const root = fixtureRepository()
@@ -74,7 +76,7 @@ describe('stamp CLI', () => {
     const whole = stampRepository({ repository: root, kind: 'dsh-web' })
     expect(whole.host).toMatch(/^[0-9a-f]{64}$/)
     expect(whole.client).toBe('n/a')
-  })
+  }, 30_000)
 
   it('answers parseable JSON over a real spawn', () => {
     const root = fixtureRepository()
@@ -90,7 +92,7 @@ describe('stamp CLI', () => {
     expect(parsed.stamps[0]?.repository).toBe(root)
     expect(parsed.stamps[0]?.kind).toBe('harness')
     expect(parsed.stamps[0]?.host).toMatch(/^[0-9a-f]{64}$/)
-  })
+  }, 30_000)
 
   it('lists the cohort as linkedStampRepositories verbatim — one source for the lamp and its consumers (build-scope-rework-1105 B)', () => {
     const cli = resolve(import.meta.dirname, 'signal-cli.ts')
@@ -115,5 +117,7 @@ describe('stamp CLI', () => {
       expect(entry.current).not.toBeNull()
       expect(entry.current?.host).toMatch(/^[0-9a-f]{64}$/)
     }
-  })
+    // Explicit clock: a real tsx spawn plus the real-home cohort scan — the
+    // default 5s is load-bound, not logic-bound (assertions unchanged).
+  }, 30_000)
 })

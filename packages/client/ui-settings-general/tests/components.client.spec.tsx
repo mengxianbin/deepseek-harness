@@ -684,6 +684,134 @@ describe('Version button', () => {
     view.rerender(<VersionButton {...base} wide={false} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
     expect(screen.queryByRole('status')).toBeNull()
   })
+
+  // E案 生效版本 (prod-version-mgmt-1211 分期3): the panel's version area is a
+  // two-column grid — Version first (the number that answers「什么功能可验」),
+  // Code only where its number differs from what Version already printed.
+  /** Both legs agreeing: the code number below IS the effective number. */
+  const AGREED = 'm261212.111902-36f0aff2'
+  /** The host leg two hours ahead of it (page not refreshed yet). */
+  const AHEAD = 'm261212.125041-9f3e2a10'
+  /** The page leg on an older build than both — neither leg is the code number. */
+  const STALE = 'm261212.111902-11111111'
+  /** The code number's parts — formats to {@link AGREED} in any test TZ. */
+  const codeSignal: RestartSignalView = {
+    host: { state: 'OK' }, client: { state: 'OK' },
+    version: { branch: 'main', time: new Date(2026, 11, 12, 11, 19, 2).toISOString(), hash: '36f0aff2', dirty: false },
+  }
+
+  /** The open panel's version-area value for one grid row (the `data-version-row` seat). */
+  function versionRow(panel: HTMLElement, row: 'effective' | 'code'): string | null {
+    return panel.querySelector(`[data-version-row="${row}"]`)?.textContent ?? null
+  }
+
+  it('prints the effective version as ONE line when the host and page legs agree (E案 生效版本)', () => {
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AGREED)
+    render(<VersionButton {...base} effectiveVersion={AGREED} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    const panel = openPanel()
+    // One number, no leg prefixes, no Code row — the vetoed double number stays gone.
+    expect(versionRow(panel, 'effective')).toBe(AGREED)
+    expect(versionRow(panel, 'code')).toBeNull()
+    // DOM order: panelHead → vgrid version area → host row → client row.
+    const hostRow = panel.querySelector('[data-axis="host"]')
+    expect(hostRow?.previousElementSibling?.querySelector('[data-version-row="effective"]')).toBeTruthy()
+    expect(within(panel).getByText(en['version.effective.label'])).toBeTruthy()
+  })
+
+  it('splits the effective row into host/page lines when the legs fork (可验粒度)', () => {
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AGREED)
+    render(<VersionButton {...base} effectiveVersion={AHEAD}
+      signal={{ host: { state: 'OK' }, client: { state: 'NEED_ACTIVATE', reasons: ['built'] } }} />)
+    const panel = openPanel()
+    // Two lines in ONE value cell — the grid keeps them column-aligned.
+    expect(versionRow(panel, 'effective')).toBe(`host ${AHEAD}\npage ${AGREED}`)
+    expect(versionRow(panel, 'code')).toBeNull()
+  })
+
+  it('prints the single published leg under its own prefix and hides the missing one', () => {
+    // Host leg only (no baked page label): one prefixed line.
+    render(<VersionButton {...base} effectiveVersion={AHEAD} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    expect(versionRow(openPanel(), 'effective')).toBe(`host ${AHEAD}`)
+    cleanup()
+    // Page leg only (the Host publishes no effective seat yet): one prefixed line.
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AGREED)
+    render(<VersionButton {...base} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    expect(versionRow(openPanel(), 'effective')).toBe(`page ${AGREED}`)
+  })
+
+  it('appends the Code row only while its number differs from the printed effective numbers', () => {
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AHEAD)
+    render(<VersionButton {...base} effectiveVersion={AHEAD} signal={codeSignal} />)
+    let panel = openPanel()
+    expect(versionRow(panel, 'effective')).toBe(AHEAD)
+    expect(versionRow(panel, 'code')).toBe(AGREED)
+    cleanup()
+    // The code number already printed as the effective number → no Code row
+    // (双号并列 — exactly the redundancy the user vetoed).
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AGREED)
+    render(<VersionButton {...base} effectiveVersion={AGREED} signal={codeSignal} />)
+    panel = openPanel()
+    expect(versionRow(panel, 'effective')).toBe(AGREED)
+    expect(versionRow(panel, 'code')).toBeNull()
+    cleanup()
+    // A fork that prints the code number on one of its own lines hides it too.
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AHEAD)
+    render(<VersionButton {...base} effectiveVersion={AGREED} signal={codeSignal} />)
+    panel = openPanel()
+    expect(versionRow(panel, 'effective')).toBe(`host ${AGREED}\npage ${AHEAD}`)
+    expect(versionRow(panel, 'code')).toBeNull()
+  })
+
+  it('falls back to the absent copy when both effective legs are missing (fail-soft 全缺不撒谎)', () => {
+    // No host prop and no baked page label (env stubbed away): the absent seat
+    // stands, and the code number — the only number left — still renders.
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', undefined)
+    render(<VersionButton {...base} signal={codeSignal} />)
+    let panel = openPanel()
+    expect(versionRow(panel, 'effective')).toBe(en['version.absent'])
+    expect(versionRow(panel, 'code')).toBe(AGREED)
+    cleanup()
+    // Neither leg nor code number: the absent seat alone, no empty Code row.
+    render(<VersionButton {...base} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    panel = openPanel()
+    expect(versionRow(panel, 'effective')).toBe(en['version.absent'])
+    expect(versionRow(panel, 'code')).toBeNull()
+  })
+
+  it('leads the hover with the effective summary and appends the code number only when the Code row prints it', () => {
+    // Neither leg carries the code number, so the Code row prints — and the
+    // hover carries it too, at the tail.
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', STALE)
+    render(<VersionButton {...base} effectiveVersion={AHEAD} signal={codeSignal} />)
+    fireEvent.focus(screen.getByRole('button', { name: en['version.button'] }))
+    const forked = screen.getByRole('tooltip').textContent ?? ''
+    // The forked effective summary leads, inline (host … · page …)…
+    expect(forked).toContain(`host ${AHEAD} · page ${STALE}`)
+    // …and the code number rides the tail because the Code row prints it.
+    expect(forked).toBe(`host ${AHEAD} · page ${STALE} · ${en['version.code.label']} ${AGREED}`)
+    cleanup()
+    // With the code number already printed as the effective number the hover
+    // ends without it — no second copy of the same number.
+    vi.stubEnv('DSH_CLIENT_VERSION_LABEL', AGREED)
+    render(<VersionButton {...base} effectiveVersion={AGREED} signal={codeSignal} />)
+    fireEvent.focus(screen.getByRole('button', { name: en['version.button'] }))
+    expect(screen.getByRole('tooltip').textContent).toBe(AGREED)
+  })
+
+  it('keeps the version-area seats in every shipped language and drops version.line everywhere (增删键全语一致)', () => {
+    const dicts = { zh, en, ja, es, fr, de, ru, pt }
+    const seats = ['version.effective.label', 'version.effective.host', 'version.effective.page', 'version.code.label'] as const
+    for (const [name, dict] of Object.entries(dicts)) {
+      for (const seat of seats) expect(dict[seat], `${name} ${seat}`).toBeTruthy()
+      expect(dict, name).not.toHaveProperty('version.line')
+      expect(Object.keys(dict).sort(), name).toEqual(Object.keys(en).sort())
+    }
+    // The fork prefixes name each leg in the panel's own vocabulary (host/page).
+    expect(zh['version.effective.host']).toBe('宿主')
+    expect(zh['version.effective.page']).toBe('页面')
+    expect(en['version.effective.host']).toBe('host')
+    expect(en['version.effective.page']).toBe('page')
+  })
 })
 
 it('shows channel load errors and waits for an explicit selection to settle', async () => {

@@ -228,6 +228,12 @@ export interface RestartSignalJudgment {
   /** Version label parts gathered across the in-scope repositories (attached
    * post-judge; display only — 时间只给人读). Absent when any leg unreadable. */
   readonly version?: RestartVersionLabel
+  /** Host effective version (E案生效版本, prod-version-mgmt-1211 分期3): the
+   * formatted label of the build THIS host process actually loaded, folded
+   * from R's frozen `versionLabel` block + R's component faces by the
+   * collector (this route recomputes nothing). Absent when any leg is
+   * unreadable — the seat hides rather than guesses (不撒谎, fail-soft). */
+  readonly effectiveVersion?: string
   /** Human-readable facts behind the judgment (both axes + linked notices);
    * log and test surface, never copy text. */
   readonly detail: string
@@ -508,6 +514,9 @@ function parseStateJudgment(value: unknown): RestartSignalJudgment | undefined {
     client,
     ...(view.release === undefined ? {} : { release: view.release }),
     ...(view.version === undefined ? {} : { version: view.version }),
+    // Effective-version seat rides the shared wire validator (non-empty string
+    // passes through, anything else is absent — fail-soft, 不撒谎).
+    ...(view.effectiveVersion === undefined ? {} : { effectiveVersion: view.effectiveVersion }),
     detail,
     ...(facts === undefined ? {} : { facts }),
   }
@@ -561,6 +570,9 @@ function judgmentKey(judgment: RestartSignalJudgment): string {
     axis(judgment.client),
     judgment.release ?? null,
     judgment.version ?? null,
+    // E案生效版本: a moved effective number is new information to a listener
+    // (the panel row changes), so it keys the change detection like `version`.
+    judgment.effectiveVersion ?? null,
     judgment.detail,
     judgment.facts === undefined
       ? null

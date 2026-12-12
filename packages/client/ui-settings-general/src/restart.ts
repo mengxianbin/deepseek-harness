@@ -130,6 +130,23 @@ export interface RestartVersionLabel {
   readonly dirty: boolean
 }
 
+/**
+ * The version label the face hover and the panel header print:
+ * `<branchInitial><YYMMDD.HHMMSS>-<hash8>` with a trailing `*` on a dirty
+ * tree — display only (时间只给人读; the judgment itself compares hashes).
+ * Lives beside its parts type so the scripts side (E案生效号、构建期烤入)
+ * formats through the ONE formatter — no second implementation to drift.
+ * @param version - the version-label parts (source / effective / baked).
+ * @returns the formatted label.
+ */
+export function formatVersionLabel(version: RestartVersionLabel): string {
+  const date = new Date(version.time)
+  const pad2 = (value: number): string => String(value).padStart(2, '0')
+  const stamp = `${String(date.getFullYear()).slice(2)}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}`
+    + `.${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`
+  return `${version.branch.charAt(0)}${stamp}-${version.hash}${version.dirty ? '*' : ''}`
+}
+
 /** One restart-signal answer as the browser store carries it: two axes plus display seats. */
 export interface RestartSignalView {
   readonly host: RestartSignalAxisView
@@ -139,6 +156,14 @@ export interface RestartSignalView {
   readonly release?: RestartBuildRelease
   /** Version label parts; absent when any gather leg was unreadable (不撒谎). */
   readonly version?: RestartVersionLabel
+  /** Host effective version — the label of the build this host process
+   * ACTUALLY LOADED (E案生效版本, prod-version-mgmt-1211 分期3), already
+   * formatted by {@link formatVersionLabel} (e.g. `m261212.111902-36f0aff2`,
+   * trailing `*` on a dirty tree). The page's own baked twin rides the
+   * `DSH_CLIENT_VERSION_LABEL` define; the panel compares the two and splits
+   * into `host …` / `page …` rows when they fork. Absent whenever any leg is
+   * unreadable — the seat hides rather than guesses (不撒谎, fail-soft). */
+  readonly effectiveVersion?: string
 }
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
@@ -214,8 +239,11 @@ function resolveRelease(value: unknown): RestartBuildRelease | undefined {
   return { commit, dirty }
 }
 
-/** Shape-check the version seat; malformed = absent (the label simply hides). */
-function resolveVersion(value: unknown): RestartVersionLabel | undefined {
+/** Shape-check the version seat; malformed = absent (the label simply hides).
+ * Exported for the build-frozen `versionLabel` readers (E案生效版本): the
+ * start-stamp / manifest parse and the R parse share this one validator with
+ * the wire, so a block the wire would reject can never enter the chain. */
+export function resolveVersion(value: unknown): RestartVersionLabel | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const branch: unknown = Reflect.get(value, 'branch')
   const time: unknown = Reflect.get(value, 'time')
@@ -241,11 +269,16 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
   if (host === undefined || client === undefined || host === 'invalid' || client === 'invalid') return undefined
   const release = resolveRelease(Reflect.get(value, 'release'))
   const version = resolveVersion(Reflect.get(value, 'version'))
+  // Host effective version seat: a non-empty string passes through verbatim,
+  // anything else (absent / empty / malformed) falls to absent — fail-soft, the
+  // panel hides the seat instead of rendering a half-truth (不撒谎).
+  const effectiveVersion: unknown = Reflect.get(value, 'effectiveVersion')
   return {
     host,
     client,
     ...(release === undefined ? {} : { release }),
     ...(version === undefined ? {} : { version }),
+    ...(typeof effectiveVersion === 'string' && effectiveVersion !== '' ? { effectiveVersion } : {}),
   }
 }
 

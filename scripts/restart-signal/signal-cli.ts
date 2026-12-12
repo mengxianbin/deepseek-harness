@@ -195,8 +195,11 @@ export function cachedFacePathSets(root: string): { host: Set<string>; client: S
  * @throws If git cannot read the tree.
  */
 /** The three version seats for one tree; a git failure yields `null`/`false`
- * (the label then hides — display data never guesses, 不撒谎). */
-function versionSeats(root: string): { branch: string | null; commitTime: number | null; dirty: boolean } {
+ * (the label then hides — display data never guesses, 不撒谎). Exported for
+ * the build-frozen label capture (E案生效版本): the opening step freezes these
+ * exact seats, so the effective label equals the source label whenever the
+ * source has not moved since that build (the conditional `Code` row). */
+export function versionSeats(root: string): { branch: string | null; commitTime: number | null; dirty: boolean } {
   let branch: string | null = null
   try {
     branch = git(root, ['symbolic-ref', '--short', 'HEAD']).toString('utf8').trim() || null

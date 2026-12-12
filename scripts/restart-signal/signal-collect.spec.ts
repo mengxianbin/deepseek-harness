@@ -24,8 +24,10 @@ import {
   onRestartSignalStateRefresh,
   resetRestartSignalForTest,
 } from '../../packages/client/ui-settings-general/src/restart-signal.ts'
-import { computeConfigStamp, resetRestartStampForTest } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
-import { writeHarnessManifest } from './manifest.ts'
+import { computeConfigStamp, readRestartStamp, resetRestartStampForTest } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
+import { formatVersionLabel } from '../../packages/client/ui-settings-general/src/restart.ts'
+import { beginBuild, endBuild } from './build-stamp.ts'
+import { readHarnessManifest, writeHarnessManifest } from './manifest.ts'
 import {
   COLLECT_TASK_MINUTES,
   COLLECT_TASK_NAME,
@@ -37,6 +39,7 @@ import {
   type CollectedState,
 } from './signal-collect.ts'
 import { stampRepository, type CurrentStamp } from './signal-cli.ts'
+import { combineVersionHash } from './version-label.ts'
 
 const HOST_HASH = 'a'.repeat(64)
 const CLIENT_HASH = 'b'.repeat(64)
@@ -44,7 +47,7 @@ const CLIENT_HASH = 'b'.repeat(64)
 const temporary: string[] = []
 
 /** Throwaway tree pair plus a valid host runtime capture in its DSH home. */
-function fixtureTree(runtime: { readonly sCfg?: string; readonly hostFaceHash?: string; readonly state?: 'INIT' | 'BASELINE' } = {}): {
+function fixtureTree(runtime: { readonly sCfg?: string; readonly hostFaceHash?: string; readonly state?: 'INIT' | 'BASELINE'; readonly versionLabel?: unknown } = {}): {
   readonly repositoryRoot: string
   readonly dshHome: string
 } {
@@ -67,7 +70,7 @@ function fixtureTree(runtime: { readonly sCfg?: string; readonly hostFaceHash?: 
  * that difference is precisely what NEED_ACTIVATE `built` keys on. */
 function writeRuntimeCapture(
   dshHome: string,
-  runtime: { readonly sCfg?: string; readonly hostFaceHash?: string; readonly state?: 'INIT' | 'BASELINE' } = {},
+  runtime: { readonly sCfg?: string; readonly hostFaceHash?: string; readonly state?: 'INIT' | 'BASELINE'; readonly versionLabel?: unknown } = {},
   repositoryRoot?: string,
 ): void {
   const raw = runtime.hostFaceHash ?? HOST_HASH
@@ -85,6 +88,9 @@ function writeRuntimeCapture(
     components: [{
       repository: (repositoryRoot ?? dshHome).replace(/\\/g, '/'), kind: 'harness', time: '2026-11-07T00:00:00.000Z',
       builtFaces: ['host', 'client'], midBuildDirty: false, hostFaceHash: null, clientFaceHash: null,
+      // E案生效版本: an explicit (possibly malformed) block enters R verbatim
+      // so the parse's fail-soft leg can be pinned from the file side.
+      ...(runtime.versionLabel === undefined ? {} : { versionLabel: runtime.versionLabel }),
     }],
   }))
 }
@@ -118,6 +124,31 @@ function linkStampCapableRepository(dshHome: string, repository: string): void {
   )
 }
 
+/** Persist R the way the host does at route registration — the REAL
+ * `readRestartStamp` snapshot, so the collector judges exactly what a
+ * restarted process would have frozen (E案生效版本 invariant legs). */
+function persistRealRuntime(dshHome: string, repositoryRoot: string): void {
+  const stamp = readRestartStamp({ repositoryRoot, dshHome, registryQuery: () => '' })
+  writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify({ schema: RESTART_SIGNAL_RUNTIME_SCHEMA, ...stamp }))
+}
+
+/** A real git tree the build stamp can open and freeze a version label from
+ * (git init + sources + tsconfig graphs + one commit, the production-CLI
+ * leg's shape). */
+function gitBuildTree(repositoryRoot: string): void {
+  writeFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'packages: []\n')
+  writeFileSync(join(repositoryRoot, '.gitignore'), '.dsh-build/\n')
+  writeFileSync(join(repositoryRoot, 'tsconfig.host.json'), '{"include":["src/host/**/*.ts"]}\n')
+  writeFileSync(join(repositoryRoot, 'tsconfig.client.json'), '{"include":["src/client/**/*.ts"]}\n')
+  mkdirSync(join(repositoryRoot, 'src', 'host'), { recursive: true })
+  mkdirSync(join(repositoryRoot, 'src', 'client'), { recursive: true })
+  writeFileSync(join(repositoryRoot, 'src', 'host', 'a.ts'), 'export const a = 1\n')
+  writeFileSync(join(repositoryRoot, 'src', 'client', 'b.ts'), 'export const b = 2\n')
+  execFileSync('git', ['-C', repositoryRoot, 'init'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', repositoryRoot, 'add', '.'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', repositoryRoot, '-c', 'user.name=stamp-fixture', '-c', 'user.email=stamp@fixture.invalid', 'commit', '-m', 'fixture'], { stdio: 'ignore' })
+}
+
 /** A throwaway linked repository directory, tracked for cleanup. */
 function linkedTree(): string {
   const repository = mkdtempSync(join(tmpdir(), 'signal-collect-linked-'))
@@ -145,10 +176,17 @@ function writeLinkedJournal(repositoryRoot: string, lines: readonly string[]): v
   appendFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.log'), `${lines.join('\n')}\n`)
 }
 
+/** E案生效版本: the label capture's linked scan home — legs that open a real
+ * build point it at their fixture home (see `labelDataHome` in build-stamp);
+ * everyone else runs against the pinned default, so the restore matters. */
+const originalStampHome = process.env.DSH_BUILD_STAMP_DSH_HOME
+
 afterEach(() => {
   resetRestartSignalForTest()
   resetRestartStampForTest()
   vi.restoreAllMocks()
+  if (originalStampHome === undefined) Reflect.deleteProperty(process.env, 'DSH_BUILD_STAMP_DSH_HOME')
+  else process.env.DSH_BUILD_STAMP_DSH_HOME = originalStampHome
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
@@ -572,6 +610,117 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(journal).toContain('orphan-start-marker-cleared')
     expect(journal).toContain('pid=2147480000')
   })
+
+  it('folds ONE frozen label into the page bake and the host seat — page==host ⟺ 同一构建, 生效==源码 when static (E案生效版本 不变量①/③)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    gitBuildTree(repositoryRoot)
+    // The opening step freezes the label — the exact value the runner hands
+    // the bundlers as DSH_CLIENT_VERSION_LABEL (the page's `page …` seat).
+    const pageParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(pageParts).toBeDefined()
+    const pageLabel = formatVersionLabel(pageParts!)
+    endBuild(repositoryRoot)
+    // The closing step carries it into the manifest — the block R freezes.
+    expect(readHarnessManifest(repositoryRoot)?.versionLabel).toEqual(pageParts)
+    persistRealRuntime(dshHome, repositoryRoot)
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+      ]),
+    })
+    // 不变量① (static): host re-folds R's own component faces through the
+    // same combineVersionHash over the same frozen git seats → identical string.
+    expect(state.judgment.effectiveVersion).toBe(pageLabel)
+    expect(state.judgment.effectiveVersion).toMatch(/^[a-z]\d{6}\.\d{6}-[0-9a-f]{8}$/)
+    // 不变量③: source unmoved since the build → 生效号 == 源码号 → the
+    // conditional `Code` row stays hidden (the two seats fold the same facts).
+    expect(state.judgment.version).toBeDefined()
+    expect(formatVersionLabel(state.judgment.version!)).toBe(pageLabel)
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.client.state).toBe('OK')
+  }, 60_000)
+
+  it('forks the host hash when a linked tree rebuilt after the bake — correct split, never a false equality (E案生效版本 不变量②)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    // The linked cohort member: a real git tree (the label capture reads its
+    // git seats) carrying the stamp-script capability marker, linked from the
+    // fixture profile — then its manifest v1 (face b) exists at bake time.
+    const linked = linkedTree()
+    mkdirSync(join(linked, 'scripts', 'restart-signal'), { recursive: true })
+    writeFileSync(join(linked, 'scripts', 'restart-signal', 'build-stamp.ts'), '')
+    gitBuildTree(linked)
+    mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+    writeFileSync(
+      join(dshHome, 'profiles', 'web', 'package.json'),
+      JSON.stringify({ name: 'fixture-profile', dependencies: { 'fixture-plugin': `link:${linked}` } }),
+    )
+    writeBaseline(linked, { host: 'b'.repeat(64), client: null })
+    gitBuildTree(repositoryRoot)
+    const pageParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(pageParts).toBeDefined()
+    const pageLabel = formatVersionLabel(pageParts!)
+    endBuild(repositoryRoot)
+    // The linked tree rebuilds (its manifest advances to face c) BEFORE the
+    // host restarts: R will freeze the NEW linked component.
+    writeBaseline(linked, { host: 'c'.repeat(64), client: null })
+    persistRealRuntime(dshHome, repositoryRoot)
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+        { repository: linked, kind: 'harness', host: 'c'.repeat(64), client: CLIENT_HASH },
+      ]),
+    })
+    const hostLabel = state.judgment.effectiveVersion
+    expect(hostLabel).toBeDefined()
+    // The git seats stay the SAME frozen block; only the hash forks — to the
+    // component set R actually holds (linked face c), never the baked one.
+    const ownManifest = readHarnessManifest(repositoryRoot)
+    const expectedHash = combineVersionHash([
+      { repository: repositoryRoot, hostFaceHash: ownManifest?.sStart.host ?? null, clientFaceHash: ownManifest?.sStart.client ?? null },
+      { repository: linked, hostFaceHash: 'c'.repeat(64), clientFaceHash: null },
+    ])
+    expect(expectedHash).toBeDefined()
+    expect(hostLabel).toBe(formatVersionLabel({ ...pageParts!, hash: expectedHash! }))
+    // 分叉 → 拆行；两号不同 = 不会假相等 (the⟺'s no-false-equality direction).
+    expect(hostLabel).not.toBe(pageLabel)
+    expect(pageParts!.hash).not.toBe(expectedHash)
+  }, 60_000)
+
+  it('hides the effective seat when R carries no build-frozen block (pre-E manifest)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: CLIENT_HASH })
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      // The stamp seats ride explicitly: the source label folds them through
+      // collectVersion, and the contrast needs that seat PRESENT while the
+      // build-frozen one hides (one absent seat never hides the other).
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH, branch: 'main', commitTime: 1_700_000_000 },
+      ]),
+    })
+    expect(state.judgment.effectiveVersion).toBeUndefined()
+    // 对照: the source seat rides its own leg — one absent seat never hides the other.
+    expect(state.judgment.version).toBeDefined()
+  })
+
+  it('drops a malformed frozen block from R without failing the collect (fail-soft, 不撒谎)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree({ versionLabel: { branch: '', time: 'nope', hash: 'zz', dirty: 'x' } })
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: CLIENT_HASH })
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH, branch: 'main', commitTime: 1_700_000_000 },
+      ]),
+    })
+    expect(state.judgment.effectiveVersion).toBeUndefined()
+    // The collect itself stands: a display seat never takes the judgment down.
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.version).toBeDefined()
+  })
 })
 
 describe('state write the host consumes', () => {
@@ -631,6 +780,39 @@ describe('state write the host consumes', () => {
     expect(degraded.host.state).toBe('NEED_BUILD')
     expect(degraded.host.linkedBuild).toBeUndefined()
     expect(degraded.host.linkedBuildFailures).toBeUndefined()
+    resetRestartSignalForTest()
+  })
+
+  it('round-trips the effective seat through the state file, dropping an unusable one (E案生效版本)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    const path = join(dshHome, RESTART_SIGNAL_STATE_FILE)
+    writeStateFile(path, {
+      collectedAt: new Date().toISOString(),
+      repositoryRoot,
+      judgment: {
+        host: { state: 'OK', detail: 'fixture' },
+        client: { state: 'OK', detail: 'fixture' },
+        detail: 'fixture',
+        effectiveVersion: 'm261212.111902-36f0aff2',
+      },
+    })
+    const served = await collectRestartSignal({ dshHome })
+    expect(served.effectiveVersion).toBe('m261212.111902-36f0aff2')
+    resetRestartSignalForTest()
+    // Fail-soft round trip: an empty seat parses to absent, the judgment stands.
+    writeStateFile(path, {
+      collectedAt: new Date().toISOString(),
+      repositoryRoot,
+      judgment: {
+        host: { state: 'OK', detail: 'fixture' },
+        client: { state: 'OK', detail: 'fixture' },
+        detail: 'fixture',
+        effectiveVersion: '',
+      },
+    })
+    const degraded = await collectRestartSignal({ dshHome })
+    expect(degraded.effectiveVersion).toBeUndefined()
+    expect(degraded.host.state).toBe('OK')
     resetRestartSignalForTest()
   })
 

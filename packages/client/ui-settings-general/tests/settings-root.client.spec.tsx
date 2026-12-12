@@ -52,6 +52,10 @@ const SEAT_CONTENT: Record<string, string> = {
 
 type AttentionSnapshot = Parameters<Parameters<SettingsRootComponentProps['useSessionStatus']>[0]>[0]
 type ConnectionSnapshot = Parameters<Parameters<SettingsRootComponentProps['useConnectionState']>[0]>[0]
+/** The signal view plus the E案 contract seat `effectiveVersion` (the Host's
+ * formatted effective label) — the intersection keeps this fixture compiling
+ * whether or not the wire field has landed on RestartSignalView yet. */
+type RestartSignalFixture = RestartSignalView & { readonly effectiveVersion?: string }
 const noAttention: AttentionSnapshot = new Map()
 const useSessionStatus: SettingsRootComponentProps['useSessionStatus'] = selector => selector(noAttention)
 
@@ -86,7 +90,7 @@ function mount({
   mainView?: boolean
   restartConfigured?: boolean
   restartRunningSessions?: number
-  restartSignal?: RestartSignalView | undefined
+  restartSignal?: RestartSignalFixture | undefined
   serverStartedAt?: string | undefined
   rows?: Row[]
   steps?: Step[]
@@ -635,6 +639,28 @@ it('delivers the restart-signal judgment to the collapsed dot-button (FORK rail-
   const lamps = [...dot.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
   expect(lamps).toEqual(['NEED_ACTIVATE', 'OK'])
   expect(dot.querySelector('[aria-hidden="true"]')).toBeTruthy()
+})
+
+// E案 生效版本 (prod-version-mgmt-1211 分期3): SettingsRoot forwards the Host's
+// effective leg into the version panel grid; the page leg is baked into the
+// bundle (`DSH_CLIENT_VERSION_LABEL`) and read inside the button, so this
+// mount sees the host half through the wire and the page half through the env.
+it('forwards the Host effective version into the version panel grid (E案 生效版本)', () => {
+  const hostEffective = 'm261212.125041-9f3e2a10'
+  const pageEffective = 'm261212.111902-36f0aff2'
+  vi.stubEnv('DSH_CLIENT_VERSION_LABEL', pageEffective)
+  mount({ dictionary: zh,
+    restartSignal: { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: hostEffective } })
+  openVersionPanel(zh)
+  const panel = screen.getByRole('dialog', { name: zh['version.panel.title'] })
+  // The fork prints as two lines in ONE value cell, localized (宿主 / 页面)…
+  expect(panel.querySelector('[data-version-row="effective"]')?.textContent)
+    .toBe(`宿主 ${hostEffective}\n页面 ${pageEffective}`)
+  // …no code number rides along (the signal carries no source version)…
+  expect(panel.querySelector('[data-version-row="code"]')).toBeNull()
+  // …and the grid leads the host row (panelHead → vgrid → host → client).
+  expect(panel.querySelector('[data-axis="host"]')?.previousElementSibling
+    ?.querySelector('[data-version-row="effective"]')).toBeTruthy()
 })
 
 // server-started-at-1117 → prod-version-mgmt-1211 P1: the start stamp moved

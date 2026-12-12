@@ -62,6 +62,11 @@
   height: 7px;
 }
 
+/* Five-state map (五态同构同色), one rule per state:
+   OK = success 绿 · NEED_BUILD / NEED_ACTIVATE = warn 黄 (待人动手) ·
+   BUILDING = business 蓝 (机器在干活) · BUILD_FAILED = error 红.
+   2026-12-12 实拍改判 (判据源 = 用户原话「等激活 应该是 黄灯，蓝灯 应该是
+   构建中」): NEED_ACTIVATE 曾误挂 business 蓝、BUILDING 曾误挂 idle 灰. */
 .lamp[data-lamp-state='OK'] {
   background: var(--dsw-alias-state-success-primary);
   box-shadow: none;
@@ -73,7 +78,7 @@
 }
 
 .lamp[data-lamp-state='BUILDING'] {
-  background: var(--dsw-alias-state-idle-primary);
+  background: var(--dsw-alias-state-business-primary);
   box-shadow: none;
 }
 
@@ -83,7 +88,7 @@
 }
 
 .lamp[data-lamp-state='NEED_ACTIVATE'] {
-  background: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-warn-primary);
   box-shadow: none;
 }
 
@@ -189,13 +194,29 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* The version line (代码最新 seat): monospace so the hash reads as data. */
-.versionLine {
-  color: var(--dsw-alias-label-secondary);
+/* The version area (E案 生效版本): a two-column grid — the label column and
+   the value column, both left-aligned so the two version numbers line up
+   column by column; monospace so the hashes read as data, secondary label
+   color like the line it replaced. The value keeps `white-space: pre` so a
+   host/page fork prints on its own two lines. */
+.vgrid {
+  display: grid;
+  grid-template-columns: 7ch 1fr;
+  column-gap: 10px;
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
   font-size: 12px;
   line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
   overflow-wrap: anywhere;
+}
+
+.vgrid .lbl {
+  text-align: left;
+}
+
+.vgrid .val {
+  text-align: left;
+  white-space: pre;
 }
 
 /* One axis row: lamp + name + state copy, the action pushed right. */

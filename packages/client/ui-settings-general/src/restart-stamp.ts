@@ -32,6 +32,7 @@ import { existsSync, readFileSync, readlinkSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshHome, findProgramRoot, DATA_ROOT_CONFIG_FILES } from '@deepseek-ai/dsh-home-paths'
+import { resolveVersion, type RestartVersionLabel } from './restart.ts'
 
 /** Directory holding the per-tree build stamp, in both repositories. */
 const STAMP_DIR = '.dsh-build'
@@ -83,6 +84,15 @@ export interface RestartManifestComponent {
   readonly commit?: string | null
   /** Dirty marker baked with that identity (`true` only when dirty). */
   readonly dirty?: boolean
+  /**
+   * Build-frozen version label the opening step captured (E案生效版本,
+   * prod-version-mgmt-1211 分期3): `{branch, time, hash, dirty}`. R freezes it
+   * with the rest of this component at process start, so the host-effective
+   * seat labels the build this process actually loaded — never a later one.
+   * Absent on pre-E manifests or a capture whose git legs were unreadable
+   * (the seat hides — fail-soft, 不撒谎).
+   */
+  readonly versionLabel?: RestartVersionLabel
 }
 
 /**
@@ -162,7 +172,16 @@ function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function readManifest(repository: string): RestartManifestComponent | undefined {
+/**
+ * Read one repository's manifest exactly as THIS host's R read does (both
+ * manifest kinds, same validation). Exported for the build-frozen label
+ * capture (E案生效版本): the opening step folds linked components through
+ * this same reader, so the frozen block's component faces can never drift
+ * from what `readRestartStamp` will freeze into R.
+ * @param repository - Repository tree whose `.dsh-build/restart-stamp.json` to read.
+ * @returns The validated component, or `undefined` when absent or malformed.
+ */
+export function readManifest(repository: string): RestartManifestComponent | undefined {
   try {
     const parsed = JSON.parse(readFileSync(join(repository, STAMP_DIR, MANIFEST_FILE), 'utf8')) as {
       version?: unknown
@@ -174,6 +193,7 @@ function readManifest(repository: string): RestartManifestComponent | undefined 
       clientFaceHash?: unknown
       commit?: unknown
       dirty?: unknown
+      versionLabel?: unknown
     }
     if (parsed.version !== 1) return undefined
     if (parsed.kind !== 'harness' && parsed.kind !== 'dsh-web') return undefined
@@ -183,6 +203,10 @@ function readManifest(repository: string): RestartManifestComponent | undefined 
     // Release identity: optional (pre-P1 manifests), strict when present.
     if (parsed.commit !== undefined && typeof parsed.commit !== 'string' && parsed.commit !== null) return undefined
     if (parsed.dirty !== undefined && typeof parsed.dirty !== 'boolean') return undefined
+    // Build-frozen label (E案生效版本): display seat, fail-soft — absent or
+    // malformed reads as absent through the shared wire validator, never a
+    // failed baseline read (不撒谎: the seat hides, the manifest stands).
+    const versionLabel = resolveVersion(parsed.versionLabel)
     return {
       repository,
       kind: parsed.kind,
@@ -193,6 +217,7 @@ function readManifest(repository: string): RestartManifestComponent | undefined 
       clientFaceHash: parsed.clientFaceHash,
       ...(parsed.commit === undefined ? {} : { commit: parsed.commit }),
       ...(parsed.dirty === undefined ? {} : { dirty: parsed.dirty }),
+      ...(versionLabel === undefined ? {} : { versionLabel }),
     }
   } catch {
     return undefined

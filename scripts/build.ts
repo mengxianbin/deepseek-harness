@@ -29,6 +29,7 @@ import { enterHeavyIoGate } from './heavy-io-gate.ts'
 import type { LibraryStep } from './compile-referenced-projects.ts'
 import { beginBuild, endBuild, STAMP_ACTIVE_ENV } from './restart-signal/build-stamp.ts'
 import { currentToolchain, readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
+import { formatVersionLabel } from '../packages/client/ui-settings-general/src/restart.ts'
 import { pnpmCommand } from './release/process.ts'
 import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { runAggregate } from './run-gates.ts'
@@ -312,8 +313,20 @@ async function executeBuild(
   // (build:web, the desktop bundle) into a passthrough of this owner.
   const marker = process.env[STAMP_ACTIVE_ENV]
   const ownsStamp = marker === undefined || marker === '' || marker === '0'
-  if (ownsStamp) beginBuild(root, ['host', 'client'])
-  const childEnvironment = { ...clientBuildProcessEnvironment(process.env, clientEnvironment), [STAMP_ACTIVE_ENV]: '1' }
+  const stampedLabel = ownsStamp ? beginBuild(root, ['host', 'client']) : undefined
+  // E案生效版本: the opening step's frozen label rides this build's own child
+  // environment — the exact key the bundlers inline as
+  // `process.env.DSH_CLIENT_VERSION_LABEL` (the page's `page …` seat). A
+  // nested owner passes the OUTER capture through instead of losing it to
+  // clientBuildProcessEnvironment's DSH_CLIENT_* strip.
+  const effectiveVersion = stampedLabel === undefined
+    ? process.env.DSH_CLIENT_VERSION_LABEL
+    : formatVersionLabel(stampedLabel)
+  const childEnvironment = {
+    ...clientBuildProcessEnvironment(process.env, clientEnvironment),
+    [STAMP_ACTIVE_ENV]: '1',
+    ...(effectiveVersion === undefined || effectiveVersion === '' ? {} : { DSH_CLIENT_VERSION_LABEL: effectiveVersion }),
+  }
   const environment = environmentOverlay(process.env, childEnvironment)
   rmSync(resolve(root, CLIENT_BUILD_RECORD_PATH), { force: true })
   const gates = buildGates(root, scope, environment, serial)
