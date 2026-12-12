@@ -812,7 +812,15 @@ export class WebServer extends Service {
       // connection joins that table only after its handshake. The service owns both
       // kinds with the other connections, so it tracks and destroys them explicitly.
       return async () => {
+        // close 插桩（host-death-forensics-1110 §四方案4 / host-death-supervisor-1111 ③）：
+        // 「谁关的监听」下次发作日志直接点名——effect dispose 与 server.close() 调用点
+        // 各一行 warn（stack + 时刻由 Error 对象带出；正常重启也走此路 = 预期噪声，
+        // grep 标签 `close-probe:` 可筛）。
+        this.ctx.logger.warn(new Error(
+          `close-probe: webserver effect dispose (port=${this.listenedPort})`))
         const serverClosed = new Promise<void>((resolve) => {
+          this.ctx.logger.warn(new Error(
+            `close-probe: server.close() call site (port=${this.listenedPort})`))
           this.server.close(() => { resolve() })
         })
         this.server.closeAllConnections()
