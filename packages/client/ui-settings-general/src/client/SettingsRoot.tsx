@@ -256,13 +256,18 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             {renderSlot('settings.trigger', { wide })}
           </button>
         </Tooltip> })}
-        {/* Frame-interval pill (event-loop-frame-pill-1123): wide column only,
-            beside the gear. It owns its fail-soft — no probe answer renders
-            nothing — so it needs no connection gate, and it rides the
-            System-health pull chain (no new polling). The version button and
-            the retired start stamp's seat live in the version control
-            (prod-version-mgmt-1211 P1). */}
-        {wide && <EventLoopFramePill t={t} />}
+        {/* Frame-interval pill (event-loop-frame-pill-1123): beside the gear in
+            the wide column, and — rail-frame-pill-1213 — the compact lamp face
+            in the collapsed rail, so the rail keeps the lamp instead of
+            dropping it on collapse. The DOM declares it BEFORE the version
+            control, which is the ruled order (帧延迟灯 above 版本灯): rendering
+            it unconditionally lands the rail in that order and pushes the
+            version control down on its own, with no reordering here. It owns
+            its fail-soft — no probe answer renders nothing — so it needs no
+            connection gate, and it rides the System-health pull chain (no new
+            polling). The version button and the retired start stamp's seat live
+            in the version control (prod-version-mgmt-1211 P1). */}
+        <EventLoopFramePill t={t} wide={wide} />
         <VersionButton
           t={t} wide={wide} configured={restartConfigured} runningSessions={restartRunningSessions}
           signal={restartSignal}

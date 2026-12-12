@@ -20,13 +20,19 @@
  * second red light (one fact, one lamp face).
  */
 import { useEffect, useState } from 'react'
+import clsx from 'clsx'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { HEALTH_POLL_MS, pullEventLoopHealth, type EventLoopStateView } from './event-loop-health.ts'
 import css from './EventLoopFramePill.module.css'
 
 /** Copy seat; the value below arrives from the shared probe pull. */
-export type EventLoopFramePillProps = PropsLocale<'settings'>
+export type EventLoopFramePillProps = PropsLocale<'settings'> & {
+  /** Expanded sidebar column — the collapsed rail renders the compact lamp face
+   * (rail-frame-pill-1213): the 36px rail cannot carry the value, so the
+   * readout rides the hover exactly as the wide pill's extra lines do. */
+  wide: boolean
+}
 
 /** Lamp key per probe light (the server owns these judgments, not this seat). */
 const LIGHT_KEYS = {
@@ -45,10 +51,10 @@ function formatDelay(ms: number): string {
  * Render the frame-interval pill: value + lamp while the probe answers, the
  * in-flight placeholder face while the first pull has not settled (no stale
  * guess, but never blank either), and nothing at all once the probe refuses.
- * @param props - composed Settings slot copy seat.
+ * @param props - composed Settings slot copy seat plus the sidebar width share.
  * @returns the pill element, or `null` when there is no face to show.
  */
-export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
+export function EventLoopFramePill({ t, wide }: EventLoopFramePillProps) {
   const [loop, setLoop] = useState<EventLoopStateView | null | undefined>(undefined)
 
   // Same pull lifecycle as EventLoopHealthCard: immediate pull, HEALTH_POLL_MS
@@ -79,9 +85,9 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
   // `eventLoop.pill.metric`, and the placeholder claims no value anyway.
   if (loop === undefined) {
     return (
-      <span className={css.pill} data-event-loop-pill-loading aria-busy="true">
+      <span className={clsx(css.pill, !wide && css.pillRail)} data-event-loop-pill-loading aria-busy="true">
         <span className={`${css.dot} ${css.dot_loading}`} aria-hidden="true" />
-        <span aria-hidden="true">…</span>
+        {wide && <span aria-hidden="true">…</span>}
       </span>
     )
   }
@@ -112,16 +118,16 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
         t('eventLoop.pill.tooltip'),
       ].join('\n')}
       delayMs={500}
-      side="top"
+      side={wide ? 'top' : 'right'}
     >
       <span
-        className={css.pill}
+        className={clsx(css.pill, !wide && css.pillRail)}
         data-event-loop-pill={value}
         data-light={loop.light}
         aria-label={t('eventLoop.pill.label', { value, light })}
       >
         <span className={`${css.dot} ${css[`dot_${loop.light}`] ?? ''}`} aria-hidden="true" />
-        <span aria-hidden="true">{value}</span>
+        {wide && <span aria-hidden="true">{value}</span>}
       </span>
     </Tooltip>
   )
