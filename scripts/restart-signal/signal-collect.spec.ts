@@ -721,6 +721,78 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(state.judgment.host.state).toBe('OK')
     expect(state.judgment.version).toBeDefined()
   })
+
+  it('reads the build seat off the FRESH manifest — a build finished after the host start forks it from the host seat (三号直显 分期4)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    gitBuildTree(repositoryRoot)
+    // The build R freezes: the label the page bake also carries.
+    const loadedParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(loadedParts).toBeDefined()
+    const loadedLabel = formatVersionLabel(loadedParts!)
+    endBuild(repositoryRoot)
+    persistRealRuntime(dshHome, repositoryRoot)
+    // A NEWER build lands on disk afterwards — its own frozen block — while the
+    // host process keeps running the build it started with (no restart).
+    const newestParts = {
+      ...loadedParts!,
+      time: new Date(Date.parse(loadedParts!.time) + 3_600_000).toISOString(),
+      hash: 'deadbeef',
+    }
+    const manifest = readHarnessManifest(repositoryRoot)
+    expect(manifest?.versionLabel).toEqual(loadedParts)
+    writeHarnessManifest(repositoryRoot, { ...manifest!, versionLabel: newestParts })
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+      ]),
+    })
+    // The host seat names the build R loaded — the newer build never moved it.
+    expect(state.judgment.effectiveVersion).toBe(loadedLabel)
+    // The build seat names the newest build on disk: the SAME formatter over a
+    // DIFFERENT source (fresh manifest block, verbatim — never R's faces), so
+    // the two numbers fork. That fork is the third row's whole reason to exist.
+    expect(state.judgment.buildVersion).toBe(formatVersionLabel(newestParts))
+    expect(state.judgment.buildVersion).not.toBe(state.judgment.effectiveVersion)
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.client.state).toBe('OK')
+  }, 60_000)
+
+  it('hides the build seat when the fresh manifest carries no usable block, keeping the host seat (fail-soft 互不牵连)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    gitBuildTree(repositoryRoot)
+    const loadedParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(loadedParts).toBeDefined()
+    const loadedLabel = formatVersionLabel(loadedParts!)
+    endBuild(repositoryRoot)
+    persistRealRuntime(dshHome, repositoryRoot)
+    const manifest = readHarnessManifest(repositoryRoot)
+    expect(manifest?.versionLabel).toEqual(loadedParts)
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+    ])
+    // ① pre-E manifest: the block is gone from disk (R still holds its copy).
+    const { versionLabel: dropped, ...preE } = manifest!
+    expect(dropped).toBeDefined()
+    writeHarnessManifest(repositoryRoot, preE)
+    const withoutBlock = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(withoutBlock.judgment.buildVersion).toBeUndefined()
+    expect(withoutBlock.judgment.effectiveVersion).toBe(loadedLabel)
+    // ② malformed block: written as RAW JSON on purpose — the manifest's own
+    // type would refuse it, and an on-disk block is untrusted input anyway.
+    // The read drops it the way the wire validator would (resolveVersion,
+    // 不撒谎) — the seat hides, the collect stands.
+    writeFileSync(
+      join(repositoryRoot, '.dsh-build', 'restart-stamp.json'),
+      JSON.stringify({ ...preE, versionLabel: { branch: '', time: 'nope', hash: 'zz', dirty: 'x' } }),
+    )
+    const malformed = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(malformed.judgment.buildVersion).toBeUndefined()
+    expect(malformed.judgment.effectiveVersion).toBe(loadedLabel)
+    expect(malformed.judgment.host.state).toBe('OK')
+  }, 60_000)
 })
 
 describe('state write the host consumes', () => {
@@ -794,10 +866,12 @@ describe('state write the host consumes', () => {
         client: { state: 'OK', detail: 'fixture' },
         detail: 'fixture',
         effectiveVersion: 'm261212.111902-36f0aff2',
+        buildVersion: 'm261212.143005-aabbccdd',
       },
     })
     const served = await collectRestartSignal({ dshHome })
     expect(served.effectiveVersion).toBe('m261212.111902-36f0aff2')
+    expect(served.buildVersion).toBe('m261212.143005-aabbccdd')
     resetRestartSignalForTest()
     // Fail-soft round trip: an empty seat parses to absent, the judgment stands.
     writeStateFile(path, {
@@ -808,10 +882,12 @@ describe('state write the host consumes', () => {
         client: { state: 'OK', detail: 'fixture' },
         detail: 'fixture',
         effectiveVersion: '',
+        buildVersion: '',
       },
     })
     const degraded = await collectRestartSignal({ dshHome })
     expect(degraded.effectiveVersion).toBeUndefined()
+    expect(degraded.buildVersion).toBeUndefined()
     expect(degraded.host.state).toBe('OK')
     resetRestartSignalForTest()
   })

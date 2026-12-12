@@ -553,6 +553,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const release = releaseOf(fresh)
   const version = collectVersion(fresh.components, stamps)
   const effectiveVersion = collectEffectiveVersion(runtime, repositoryRoot)
+  const buildVersion = collectBuildVersion(fresh, repositoryRoot)
   return {
     collectedAt: nowIso,
     repositoryRoot,
@@ -561,6 +562,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       ...(release === undefined ? {} : { release }),
       ...(version === undefined ? {} : { version }),
       ...(effectiveVersion === undefined ? {} : { effectiveVersion }),
+      ...(buildVersion === undefined ? {} : { buildVersion }),
     },
   }
 }
@@ -706,6 +708,33 @@ function collectEffectiveVersion(runtime: RestartStamp, repositoryRoot: string):
   })))
   if (hash === undefined) return undefined
   return formatVersionLabel({ branch: block.branch, time: block.time, hash, dirty: block.dirty })
+}
+
+/**
+ * The build version (三号直显, prod-version-mgmt-1211 分期4): the label of the
+ * NEWEST build this tree holds on disk — the `versionLabel` block the opening
+ * step froze into the CURRENT manifest (`fresh`, re-read every collect), not
+ * the one R froze at process start. The two seats are deliberately different
+ * sources: R names the build this host process LOADED, `fresh` names the build
+ * last COMPLETED, so a build finished after the last restart makes the two
+ * numbers fork and the panel prints a third row (that fork is the row's whole
+ * reason to exist).
+ *
+ * The block is already the build-time COMBINED label (the opening step folds
+ * every in-scope component through `combineVersionHash` before freezing it),
+ * so this formats it verbatim — no re-fold, one label per build by
+ * construction. Fail-soft per leg (不撒谎): a pre-E manifest without the
+ * block, a malformed block (`resolveVersion` drops it at the manifest read),
+ * or a missing own component (INIT) all answer `undefined` and the row hides.
+ * @param fresh - The fresh manifest read this collection just made.
+ * @param repositoryRoot - The tree this judgment names; its component carries the block.
+ * @returns The formatted label, or `undefined` when any leg is unreadable.
+ */
+function collectBuildVersion(fresh: RestartStamp, repositoryRoot: string): string | undefined {
+  const own = fresh.components.find(component => normalizeRepository(component.repository) === normalizeRepository(repositoryRoot))
+  const block = own?.versionLabel
+  if (block === undefined) return undefined
+  return formatVersionLabel(block)
 }
 
 /**

@@ -234,6 +234,13 @@ export interface RestartSignalJudgment {
    * collector (this route recomputes nothing). Absent when any leg is
    * unreadable — the seat hides rather than guesses (不撒谎, fail-soft). */
   readonly effectiveVersion?: string
+  /** Build version (三号直显, prod-version-mgmt-1211 分期4): the formatted
+   * label of the NEWEST build on disk — the collector formats the
+   * `versionLabel` block of this tree's component in the FRESH manifest read
+   * (never R's, so a build finished after the last restart still shows here).
+   * Absent when the block is missing or malformed — the row hides rather than
+   * guesses (不撒谎, fail-soft). */
+  readonly buildVersion?: string
   /** Human-readable facts behind the judgment (both axes + linked notices);
    * log and test surface, never copy text. */
   readonly detail: string
@@ -517,6 +524,8 @@ function parseStateJudgment(value: unknown): RestartSignalJudgment | undefined {
     // Effective-version seat rides the shared wire validator (non-empty string
     // passes through, anything else is absent — fail-soft, 不撒谎).
     ...(view.effectiveVersion === undefined ? {} : { effectiveVersion: view.effectiveVersion }),
+    // Build-version seat: the same shared validator, one row further down.
+    ...(view.buildVersion === undefined ? {} : { buildVersion: view.buildVersion }),
     detail,
     ...(facts === undefined ? {} : { facts }),
   }
@@ -573,6 +582,11 @@ function judgmentKey(judgment: RestartSignalJudgment): string {
     // E案生效版本: a moved effective number is new information to a listener
     // (the panel row changes), so it keys the change detection like `version`.
     judgment.effectiveVersion ?? null,
+    // 三号直显 (分期4): a moved build number changes the panel's `Build` row,
+    // so it keys the change detection in the effective leg's own position
+    // (right after it, the rest of the order untouched — a new number is a
+    // new push either way).
+    judgment.buildVersion ?? null,
     judgment.detail,
     judgment.facts === undefined
       ? null

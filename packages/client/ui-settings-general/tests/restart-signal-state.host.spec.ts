@@ -225,21 +225,46 @@ describe('state route over the collector state file', () => {
     expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
   })
 
-  it('rings the observers when only the effective version moves — the push key reads it (E案生效版本)', async () => {
+  it('passes the build version through the wire body, dropping an unusable seat (三号直显 分期4)', async () => {
     const dshHome = fixtureHome()
-    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    writeState(dshHome, {
+      host: { state: 'OK' }, client: { state: 'OK' },
+      buildVersion: 'm261212.143005-aabbccdd',
+    })
+    const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
+    expect(await (await post()).json())
+      .toEqual({ host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.143005-aabbccdd' })
+    // Fail-soft (不撒谎): an empty or non-string seat never reaches the wire —
+    // the panel hides the `Build` row instead of rendering a half-truth. The
+    // non-string half goes in through the untyped JSON seam, because the typed
+    // fixture refuses it (no `as unknown` assertion — the inventory gate).
+    resetRestartSignalForTest()
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: '' })
+    expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+    resetRestartSignalForTest()
+    const nonString: Parameters<typeof writeState>[1] = { host: { state: 'OK' }, client: { state: 'OK' } }
+    Reflect.set(nonString, 'buildVersion', 42)
+    writeState(dshHome, nonString)
+    expect(await (await post()).json()).toEqual({ host: { state: 'OK' }, client: { state: 'OK' } })
+  })
+
+  it('rings the observers when only the build version moves — the push key reads it (三号直显 分期4)', async () => {
+    const dshHome = fixtureHome()
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.111902-36f0aff2' })
     const seen: string[] = []
-    const off = onRestartSignalJudgment((judgment) => { seen.push(judgment.effectiveVersion ?? 'none') })
+    const off = onRestartSignalJudgment((judgment) => { seen.push(judgment.buildVersion ?? 'none') })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
     await post()
     // Identical rewrite: the stored answer re-fires nothing.
-    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.111902-36f0aff2' })
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.111902-36f0aff2' })
     await post()
     expect(seen).toEqual(['m261212.111902-36f0aff2'])
-    // A moved number is new information to a listener (the panel row changes),
-    // so the judgment key fires the push leg — different length keeps the
-    // stat key moving even inside one mtime quantum.
-    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, effectiveVersion: 'm261212.143005-aabbccdd*' })
+    // A moved build number is new information to a listener (the panel's Build
+    // row changes), so the judgment key fires the push leg — the seat sits in
+    // its own position right after the effective leg, the rest of the order
+    // untouched. The trailing `*` also moves the file's size, so the stat key
+    // cannot mask the rewrite inside one mtime quantum.
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' }, buildVersion: 'm261212.143005-aabbccdd*' })
     await post()
     off()
     expect(seen).toEqual(['m261212.111902-36f0aff2', 'm261212.143005-aabbccdd*'])
