@@ -577,111 +577,131 @@ it('passes current Settings key labels to the launcher and removes them when unb
   expect(launcher()).not.toHaveProperty('settingsShortcut')
 })
 
-it('shows no restart control until the Host announced a restart command', () => {
+// prod-version-mgmt-1211 P1: the trigger row's restart button + start stamp
+// were replaced by ONE version button with a portal panel — the face always
+// renders, `configured` only gates the panel's 重启 seat, and the judgment
+// rides two lamps (`data-lamp-state`, host first) instead of a lit name.
+it('shows the version button without a restart command; configured only gates the panel restart seat', () => {
   mount()
-  expect(screen.queryByRole('button', { name: 'Restart server' })).toBeNull()
+  const version = screen.getByRole('button', { name: en['version.button'] })
+  fireEvent.click(version)
+  expect(screen.getByRole('dialog', { name: en['version.panel.title'] })).toBeTruthy()
+  // No configured command → the panel offers refresh only, never restart.
+  expect(screen.queryByRole('button', { name: en['version.action.restart'] })).toBeNull()
+  expect(screen.getByRole('button', { name: en['version.action.refresh'] })).toBeTruthy()
 })
 
-it('keeps a clickable restart entry in the collapsed rail (FORK rail-restart-entry-1030)', () => {
+it('keeps a clickable version entry in the collapsed rail (FORK rail-restart-entry-1030)', () => {
   mount({ wide: false, restartConfigured: true })
-  const restart = screen.getByRole('button', { name: 'Restart server' })
-  // A collapsed-rail click opens the same confirm dialog as the wide column.
-  fireEvent.click(restart)
+  const version = screen.getByRole('button', { name: en['version.button'] })
+  // A collapsed-rail click opens the version panel…
+  fireEvent.click(version)
+  expect(screen.getByRole('dialog', { name: en['version.panel.title'] })).toBeTruthy()
+  // …whose restart seat opens the same confirm dialog as the wide column.
+  fireEvent.click(screen.getByRole('button', { name: en['version.action.restart'] }))
   expect(screen.getByRole('dialog', { name: en['restart.confirm.title'] })).toBeTruthy()
 })
 
-it('uses the localized restart label', () => {
+it('uses the localized version label', () => {
   mount({ dictionary: zh, restartConfigured: true })
-  expect(screen.getByRole('button', { name: '重启服务器' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: zh['version.button'] })).toBeTruthy()
 })
 
-it('places the restart control in the trigger row ahead of the connection indicator', () => {
+it('places the version control in the trigger row ahead of the connection indicator', () => {
   mount({ restartConfigured: true, connectionState: 'disconnected' })
-  const restart = screen.getByRole('button', { name: 'Restart server' })
+  const version = screen.getByRole('button', { name: en['version.button'] })
   const settings = screen.getByRole('button', { name: 'Settings' })
   const indicator = screen.getByRole('button', { name: 'Disconnected, reconnect now' })
-  expect(restart.parentElement?.contains(settings)).toBe(true)
-  expect(settings.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0)
-  expect(restart.compareDocumentPosition(indicator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0)
+  expect(version.parentElement?.contains(settings)).toBe(true)
+  expect(settings.compareDocumentPosition(version) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0)
+  expect(version.compareDocumentPosition(indicator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0)
 })
 
-it('delivers the restart-signal judgment to the lit restart control (no printed pill)', () => {
-  mount({ restartConfigured: true, restartSignal: { state: 'NEED_BUILD' } })
-  // FORK sidebar-footer-ui-1026: the judgment rides the button itself — its
-  // accessible name is the next-step copy, and nothing prints beside it.
-  const lamp = screen.getByRole('button', { name: en['restart.signal.needBuild'] })
-  expect(lamp.getAttribute('data-restart-signal')).toBe('NEED_BUILD')
+it('delivers the restart-signal judgment to the version button lamps (no printed pill)', () => {
+  mount({ restartConfigured: true, restartSignal: { host: { state: 'NEED_BUILD' }, client: { state: 'OK' } } })
+  // FORK sidebar-footer-ui-1026 + prod-version-mgmt-1211: the judgment rides
+  // the face lamps — one per axis, host first — the accessible name stays the
+  // version label, and nothing prints beside the button.
+  const version = screen.getByRole('button', { name: en['version.button'] })
+  const lamps = [...version.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
+  expect(lamps).toEqual(['NEED_BUILD', 'OK'])
   expect(screen.queryByRole('status')).toBeNull()
 })
 
 it('delivers the restart-signal judgment to the collapsed dot-button (FORK rail-restart-entry-1030)', () => {
-  mount({ wide: false, restartConfigured: true, restartSignal: { state: 'NEED_RESTART', reason: 'built' } })
-  const dot = screen.getByRole('button', { name: en['restart.signal.needRestart.built'] })
-  expect(dot.getAttribute('data-restart-signal')).toBe('NEED_RESTART')
+  mount({ wide: false, restartConfigured: true,
+    restartSignal: { host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } } })
+  const dot = screen.getByRole('button', { name: en['version.button'] })
+  const lamps = [...dot.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
+  expect(lamps).toEqual(['NEED_ACTIVATE', 'OK'])
   expect(dot.querySelector('[aria-hidden="true"]')).toBeTruthy()
 })
 
-// server-started-at-1117: the settings row's glanceable runtime-version tag.
-// Built from local components so the assertions hold in any test timezone.
+// server-started-at-1117 → prod-version-mgmt-1211 P1: the start stamp moved
+// off the trigger row into the version panel's host-row seat. The standalone
+// ServerStartedAt component (its `data-server-started-at` tag, the `v…`/
+// branch stamp, and its focus tooltip) was retired with the version button —
+// assertions below open the panel, or focus the version button for the hover
+// seat. Built from local components so the seat text holds in any test TZ.
 const STAMP_ISO = new Date(2026, 10, 12, 21, 49, 5).toISOString()
 
-it('shows the runtime version tag in the wide trigger row, tag for the eye and full sentence for AT', () => {
+/** Open the portalled version panel and return it. */
+function openVersionPanel(dictionary: typeof en | typeof zh): HTMLElement {
+  fireEvent.click(screen.getByRole('button', { name: dictionary['version.button'] }))
+  return screen.getByRole('dialog', { name: dictionary['version.panel.title'] })
+}
+
+/** The open panel's text (re-queried so a rerender can never stale the node). */
+function panelText(dictionary: typeof en | typeof zh): string {
+  return screen.getByRole('dialog', { name: dictionary['version.panel.title'] }).textContent ?? ''
+}
+
+it('shows the server start sentence in the version panel host row (moved off the trigger row)', () => {
   mount({ serverStartedAt: STAMP_ISO, dictionary: zh })
-  // No branch metadata in the test environment: the tag keeps the plain `v`
-  // fallback and the sentences carry no branch note (2026-11-24 甲裁).
-  expect(screen.getByText('v261112.2149')).toBeTruthy()
-  expect(screen.getByText('服务器启动于 2026-11-12 21:49:05')).toBeTruthy()
+  openVersionPanel(zh)
+  // The full sentence lands in the host row's seat; the retired `v…` tag and
+  // branch note have no seat on the version button anymore.
+  expect(panelText(zh)).toContain('服务器启动于 2026-11-12 21:49:05')
 })
 
-it('stamps the build branch initial into the tag and the full branch name into the sentences', () => {
+it('resolves the full sentence and live elapsed age when the version button takes focus', () => {
   vi.useFakeTimers()
-  vi.setSystemTime(new Date(2026, 10, 13, 23, 19, 5))
-  vi.stubEnv('DSH_CLIENT_BRANCH', 'master')
-  mount({ serverStartedAt: STAMP_ISO, dictionary: zh })
-  // Letter for the eye (master→m), full name for hover/AT — never the other way round.
-  expect(screen.getByText('m261112.2149')).toBeTruthy()
-  expect(screen.getByText('服务器启动于 2026-11-12 21:49:05 · 分支 master')).toBeTruthy()
-  fireEvent.focus(document.querySelector('[data-server-started-at]')!)
-  expect(screen.getByRole('tooltip').textContent)
-    .toBe('服务器启动于 2026-11-12 21:49:05 · 已运行 1 天 1 小时 · 分支 master')
-})
-
-it('resolves the full sentence and live elapsed age when the stamp takes focus', () => {
-  vi.useFakeTimers()
-  // 25h30m after the start instant: the tooltip label resolves at show time,
-  // so the age walks with the clock instead of freezing at the last render.
+  // 25h30m after the start instant: the hover label resolves at show time
+  // (ServerStartedAt precedent), so the age walks with the clock.
   vi.setSystemTime(new Date(2026, 10, 13, 23, 19, 5))
   mount({ serverStartedAt: STAMP_ISO, dictionary: zh })
-  fireEvent.focus(document.querySelector('[data-server-started-at]')!)
+  fireEvent.focus(screen.getByRole('button', { name: zh['version.button'] }))
   expect(screen.getByRole('tooltip').textContent)
-    .toBe('服务器启动于 2026-11-12 21:49:05 · 已运行 1 天 1 小时')
+    .toBe('版本不可读 · 服务器启动于 2026-11-12 21:49:05 · 已运行 1 天 1 小时')
 })
 
-it('shows the stamp only while the connection carries a fresh answer', () => {
+it('shows the start seat only while the connection carries a fresh answer', () => {
   const mounted = mount({ serverStartedAt: STAMP_ISO, dictionary: zh })
-  expect(document.querySelector('[data-server-started-at]')).not.toBeNull()
+  openVersionPanel(zh)
+  expect(panelText(zh)).toContain('服务器启动于 2026-11-12 21:49:05')
   // An outage hides it: the previous instant may already belong to a dead
   // process, and implying continuity across a restart is the exact lie the
-  // stamp exists to prevent.
+  // stamp exists to prevent. The panel stays open across the outage.
   mounted.setConnectionState('disconnected')
-  expect(document.querySelector('[data-server-started-at]')).toBeNull()
+  expect(panelText(zh)).not.toContain('服务器启动于')
   mounted.setConnectionState('connecting')
-  expect(document.querySelector('[data-server-started-at]')).toBeNull()
+  expect(panelText(zh)).not.toContain('服务器启动于')
   mounted.setConnectionState('connected')
-  expect(document.querySelector('[data-server-started-at]')).not.toBeNull()
+  expect(panelText(zh)).toContain('服务器启动于 2026-11-12 21:49:05')
 })
 
-it('renders nothing without a published instant, in the collapsed rail, or on a damaged instant', () => {
+it('renders no start seat without a published instant or on a damaged instant', () => {
   mount({ dictionary: zh })
-  expect(document.querySelector('[data-server-started-at]')).toBeNull()
-  cleanup()
-  mount({ wide: false, serverStartedAt: STAMP_ISO, dictionary: zh })
-  expect(document.querySelector('[data-server-started-at]')).toBeNull()
+  openVersionPanel(zh)
+  expect(panelText(zh)).not.toContain('服务器启动于')
   cleanup()
   // The wire validator refuses this already; the render guard is the second
-  // fence — a damaged store must never print a broken time string.
+  // fence — a damaged store must never print a broken time string. (The old
+  // "nothing in the collapsed rail" premise inverted with the move: the seat
+  // lives in the panel now, and the rail opens that panel too.)
   mount({ serverStartedAt: 'not-a-time', dictionary: zh })
-  expect(document.querySelector('[data-server-started-at]')).toBeNull()
+  openVersionPanel(zh)
+  expect(panelText(zh)).not.toContain('服务器启动于')
 })
 
 it('renders the notice row before the launcher row and opens the requested section', () => {

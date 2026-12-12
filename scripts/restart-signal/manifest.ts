@@ -58,6 +58,16 @@ export interface HarnessManifest {
   readonly hostFaceHash: string | null
   /** Client-face baseline; `null` until a client build has run in this tree. */
   readonly clientFaceHash: string | null
+  /**
+   * Public commit identity of the client artifacts this manifest describes
+   * (7-char prefix, the value the client build baked). Advances only when a
+   * build rebuilds the client face; a host-only build carries the previous
+   * value forward so old artifacts are never relabeled with a newer tree.
+   * `null` when no client build has recorded an identity yet.
+   */
+  readonly commit?: string | null
+  /** True when the tree was dirty at the last client build that recorded an identity. */
+  readonly dirty?: boolean
   /** Source stamps captured when the build started. */
   readonly sStart: FaceHashes
   /** Source stamps captured when the build ended. */
@@ -166,6 +176,18 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
   if (typeof parsed.midBuildDirty !== 'boolean') return undefined
   if (!isNullableString(parsed.hostFaceHash) || !isNullableString(parsed.clientFaceHash)) return undefined
   if (!isFaceHashes(parsed.sStart) || !isFaceHashes(parsed.sEnd)) return undefined
+  // Release identity: optional so pre-P1 manifests stay readable; when present
+  // it must be well-formed (a malformed value fails the whole read, loudly).
+  let commit: string | null | undefined
+  if (parsed.commit !== undefined) {
+    if (!isNullableString(parsed.commit)) return undefined
+    commit = parsed.commit
+  }
+  let dirty: boolean | undefined
+  if (parsed.dirty !== undefined) {
+    if (typeof parsed.dirty !== 'boolean') return undefined
+    dirty = parsed.dirty
+  }
   return {
     version: 1,
     kind: 'harness',
@@ -175,6 +197,8 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
     midBuildDirty: parsed.midBuildDirty,
     hostFaceHash: parsed.hostFaceHash,
     clientFaceHash: parsed.clientFaceHash,
+    ...(commit === undefined ? {} : { commit }),
+    ...(dirty === undefined ? {} : { dirty }),
     sStart: parsed.sStart,
     sEnd: parsed.sEnd,
   }

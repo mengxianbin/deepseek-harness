@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 /** Recheck flow: boot publish, visibility recheck, failure keeps the badge (including a fetch
- * past its deadline), listener lifetime, and the P3 attestation (running-count body +
- * NEED_RESTART refresh cadence). */
+ * past its deadline), listener lifetime, the P3 attestation (running-count body +
+ * activation refresh cadence), and the browser-half merge that completes the
+ * client axis against the page's baked build identity (mergeClientRelease). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startRestartSignalFlow } from '../src/client/restart-signal-flow.ts'
-import type { RestartSignalView } from '../src/restart.ts'
+import { mergeClientRelease, type RestartSignalView } from '../src/restart.ts'
 
 /** A fetch stand-in answering one canned body per call. */
 function fetchStub(body: unknown, ok = true, status = 200) {
@@ -34,17 +35,19 @@ function tick(): Promise<void> {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('restart-signal recheck flow', () => {
   it('publishes the boot judgment and rechecks on return to visibility', async () => {
-    const fetchImpl = fetchStub({ state: 'NEED_BUILD' })
+    const served: RestartSignalView = { host: { state: 'NEED_BUILD' }, client: { state: 'OK' } }
+    const fetchImpl = fetchStub(served)
     const publish = vi.fn<(view: RestartSignalView) => void>()
     const visibility = visibilityStub('hidden')
     const flow = startRestartSignalFlow(publish, { fetch: fetchImpl, visibility: visibility.target, warn: vi.fn() })
     await tick()
     expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect(publish).toHaveBeenCalledWith({ state: 'NEED_BUILD' })
+    expect(publish).toHaveBeenCalledWith(served)
 
     // A visibilitychange toward hidden must not recheck; toward visible must.
     visibility.hide()
@@ -82,17 +85,71 @@ describe('restart-signal recheck flow', () => {
   })
 
   it('rechecks on demand for the reconnect leg and tolerates a missing fetch surface', async () => {
-    const fetchImpl = fetchStub({ state: 'OK' })
+    const served: RestartSignalView = { host: { state: 'OK' }, client: { state: 'OK' } }
+    const fetchImpl = fetchStub(served)
     const publish = vi.fn<(view: RestartSignalView) => void>()
     const flow = startRestartSignalFlow(publish, { fetch: fetchImpl, warn: vi.fn() })
     await tick()
     flow.recheck()
     await tick()
     expect(fetchImpl).toHaveBeenCalledTimes(2)
-    expect(publish).toHaveBeenLastCalledWith({ state: 'OK' })
+    expect(publish).toHaveBeenLastCalledWith(served)
     flow.dispose()
     const silent = startRestartSignalFlow(publish, { warn: vi.fn() })
     silent.dispose()
+  })
+})
+
+describe('mergeClientRelease — the client axis activation half (prod-version-mgmt-1211 P1, 待核①)', () => {
+  /** A stamp-clean server answer; the release seat is the only variable. */
+  function view(release?: { readonly commit: string; readonly dirty: boolean }): RestartSignalView {
+    return { host: { state: 'OK' }, client: { state: 'OK' }, ...(release === undefined ? {} : { release }) }
+  }
+
+  it('reports NEED_ACTIVATE[built] when the page bundle differs from the served build', () => {
+    const release = { commit: 'cafe1234', dirty: false }
+    expect(mergeClientRelease(view(release), { commit: 'deadbeef', dirty: false })).toEqual({
+      host: { state: 'OK' }, client: { state: 'NEED_ACTIVATE', reasons: ['built'] }, release,
+    })
+    // A dirty-tree disagreement counts as a different build too (hash comparison only).
+    expect(mergeClientRelease(view({ commit: 'deadbeef', dirty: false }), { commit: 'deadbeef', dirty: true }).client)
+      .toEqual({ state: 'NEED_ACTIVATE', reasons: ['built'] })
+  })
+
+  it('leaves the server judgment alone when the halves match or a half is missing', () => {
+    const matching = view({ commit: 'deadbeef', dirty: false })
+    // Matching identity: the page already runs the served build.
+    expect(mergeClientRelease(matching, { commit: 'deadbeef', dirty: false })).toBe(matching)
+    // No release seat (a manifest predating the field)…
+    const noRelease = view()
+    expect(mergeClientRelease(noRelease, { commit: 'deadbeef', dirty: false })).toBe(noRelease)
+    // …no baked commit (a partial/dev build): never a guessed lamp (不撒谎).
+    expect(mergeClientRelease(matching, { commit: undefined, dirty: false })).toBe(matching)
+    expect(mergeClientRelease(matching, { commit: '', dirty: false })).toBe(matching)
+  })
+
+  it('stands a server-side client build state verbatim — never overridden', () => {
+    const gap: RestartSignalView = {
+      host: { state: 'OK' }, client: { state: 'NEED_BUILD', reasons: ['source'] },
+      release: { commit: 'cafe1234', dirty: false },
+    }
+    expect(mergeClientRelease(gap, { commit: 'deadbeef', dirty: true })).toBe(gap)
+  })
+
+  it('the recheck flow applies the page-baked identity to the served release', async () => {
+    vi.stubEnv('DSH_CLIENT_COMMIT_HASH', 'deadbeef')
+    vi.stubEnv('DSH_CLIENT_GIT_DIRTY', 'false')
+    const publish = vi.fn<(view: RestartSignalView) => void>()
+    const flow = startRestartSignalFlow(publish, {
+      fetch: fetchStub({ host: { state: 'OK' }, client: { state: 'OK' }, release: { commit: 'cafe1234', dirty: false } }),
+      warn: vi.fn(),
+    })
+    await tick()
+    expect(publish).toHaveBeenCalledWith({
+      host: { state: 'OK' }, client: { state: 'NEED_ACTIVATE', reasons: ['built'] },
+      release: { commit: 'cafe1234', dirty: false },
+    })
+    flow.dispose()
   })
 })
 
@@ -110,7 +167,7 @@ describe('restart-signal recheck attestation (P3)', () => {
   const flush = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(0) }
 
   it('rides the page running-count on every recheck', async () => {
-    const fetchImpl = fetchStub({ state: 'OK' })
+    const fetchImpl = fetchStub({ host: { state: 'OK' }, client: { state: 'OK' } })
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), runningCount: () => 4 })
     await flush()
     expect(fetchImpl).toHaveBeenCalledWith('/api/restart-signal/state', {
@@ -122,15 +179,15 @@ describe('restart-signal recheck attestation (P3)', () => {
   })
 
   it('omits the body when no counter is supplied (pre-P3 request shape)', async () => {
-    const fetchImpl = fetchStub({ state: 'OK' })
+    const fetchImpl = fetchStub({ host: { state: 'OK' }, client: { state: 'OK' } })
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn() })
     await flush()
     expect(fetchImpl).toHaveBeenCalledWith('/api/restart-signal/state', { method: 'POST' })
     flow.dispose()
   })
 
-  it('keeps the attestation fresh while NEED_RESTART shows and stops once the state moves on', async () => {
-    let body: unknown = { state: 'NEED_RESTART', reason: 'built' }
+  it('keeps the attestation fresh while NEED_ACTIVATE shows and stops once the state moves on', async () => {
+    let body: unknown = { host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } }
     const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => body }))
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), refreshMs: 30_000 })
     await flush()
@@ -140,7 +197,7 @@ describe('restart-signal recheck attestation (P3)', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     // The state moves on: that tick stops the cadence.
-    body = { state: 'OK' }
+    body = { host: { state: 'OK' }, client: { state: 'OK' } }
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(120_000)
@@ -149,7 +206,7 @@ describe('restart-signal recheck attestation (P3)', () => {
   })
 
   it('keeps the BUILDING timer tooltip fresh on the same cadence, then stops (build-timer-tooltip-1101)', async () => {
-    let body: unknown = { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }
+    let body: unknown = { host: { state: 'BUILDING', startedAt: '2026-11-01T13:36:21.476Z' }, client: { state: 'OK' } }
     const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => body }))
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), refreshMs: 30_000 })
     await flush()
@@ -157,7 +214,7 @@ describe('restart-signal recheck attestation (P3)', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     // The build finishes: that tick stops the cadence like any other state.
-    body = { state: 'OK' }
+    body = { host: { state: 'OK' }, client: { state: 'OK' } }
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     await vi.advanceTimersByTimeAsync(120_000)
@@ -166,7 +223,7 @@ describe('restart-signal recheck attestation (P3)', () => {
   })
 
   it('polls NEED_BUILD on the same cadence so a starting build shows up within one tick (restart-badge-blindspot-1103)', async () => {
-    let body: unknown = { state: 'NEED_BUILD' }
+    let body: unknown = { host: { state: 'NEED_BUILD' }, client: { state: 'OK' } }
     const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => body }))
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), refreshMs: 30_000 })
     await flush()
@@ -176,12 +233,12 @@ describe('restart-signal recheck attestation (P3)', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     // The build starts between polls: the next tick delivers BUILDING.
-    body = { state: 'BUILDING', startedAt: '2026-11-03T04:00:00.000Z' }
+    body = { host: { state: 'BUILDING', startedAt: '2026-11-03T04:00:00.000Z' }, client: { state: 'OK' } }
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     // BUILDING keeps the cadence (it is in the condition too), so the run
     // drains only when the state moves somewhere quiet.
-    body = { state: 'OK' }
+    body = { host: { state: 'OK' }, client: { state: 'OK' } }
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchImpl).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(120_000)
@@ -190,7 +247,7 @@ describe('restart-signal recheck attestation (P3)', () => {
   })
 
   it('dispose cancels the refresh cadence', async () => {
-    const fetchImpl = fetchStub({ state: 'NEED_RESTART', reason: 'built' })
+    const fetchImpl = fetchStub({ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } })
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), refreshMs: 30_000 })
     await flush()
     flow.dispose()
@@ -199,7 +256,7 @@ describe('restart-signal recheck attestation (P3)', () => {
   })
 
   it('a zero refresh window disables the cadence entirely', async () => {
-    const fetchImpl = fetchStub({ state: 'NEED_RESTART', reason: 'built' })
+    const fetchImpl = fetchStub({ host: { state: 'NEED_ACTIVATE', reasons: ['built'] }, client: { state: 'OK' } })
     const flow = startRestartSignalFlow(vi.fn(), { fetch: fetchImpl, warn: vi.fn(), refreshMs: 0 })
     await flush()
     await vi.advanceTimersByTimeAsync(120_000)

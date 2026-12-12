@@ -23,7 +23,13 @@ import {
   resetRestartSignalForTest,
   type RestartSignalJudgment,
 } from '../src/restart-signal.ts'
-import { RESTART_SIGNAL_STATE_PATH } from '../src/restart.ts'
+import { RESTART_SIGNAL_STATE_PATH, type RestartSignalAxisView } from '../src/restart.ts'
+
+/** One axis seat of a state-file fixture: the wire view plus the per-axis
+ * `detail` the /2 collector writes verbatim (the reader validates it and
+ * re-attaches it — `parseStateAxisJudgment` — so an axis without one is a
+ * malformed file). The writer below fills the default the way the judge does. */
+type AxisFixture = RestartSignalAxisView & { readonly detail?: string }
 
 const temporary: string[] = []
 
@@ -34,10 +40,15 @@ function fixtureHome(): string {
   return dshHome
 }
 
-/** Write one collector-shaped state file; `ageMs` backdates the mtime to make it stale. */
+/** Write one collector-shaped state file; `ageMs` backdates the mtime to make it
+ * stale. Each axis carries the per-axis `detail` the collector writes and the
+ * reader re-attaches (collector-shaped, not wire-shaped). */
 function writeState(
   dshHome: string,
-  judgment: Partial<RestartSignalJudgment> & Pick<RestartSignalJudgment, 'state'>,
+  judgment: Omit<Partial<RestartSignalJudgment>, 'host' | 'client'> & {
+    readonly host: AxisFixture
+    readonly client: AxisFixture
+  },
   options: { readonly ageMs?: number } = {},
 ): string {
   const path = join(dshHome, RESTART_SIGNAL_STATE_FILE)
@@ -45,7 +56,12 @@ function writeState(
     schema: RESTART_SIGNAL_STATE_SCHEMA,
     collectedAt: new Date().toISOString(),
     repositoryRoot: 'C:\\repo',
-    judgment: { detail: 'fixture', ...judgment },
+    judgment: {
+      detail: 'fixture',
+      ...judgment,
+      host: { detail: 'fixture', ...judgment.host },
+      client: { detail: 'fixture', ...judgment.client },
+    },
   }))
   if (options.ageMs !== undefined) {
     const backdated = new Date(Date.now() - options.ageMs)
@@ -74,37 +90,48 @@ describe('state route over the collector state file', () => {
   it('answers200 straight from a fresh state file — the fresh half of the two states (新鲜即读)', async () => {
     const dshHome = fixtureHome()
     const startedAt = '2026-11-07T04:00:03.000Z'
-    writeState(dshHome, { state: 'BUILDING', startedAt })
+    writeState(dshHome, { host: { state: 'BUILDING', startedAt }, client: { state: 'BUILDING' } })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
     const response = await post()
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ state: 'BUILDING', startedAt })
+    expect(await response.json()).toEqual({ host: { state: 'BUILDING', startedAt }, client: { state: 'BUILDING' } })
   })
 
   it('passes the linked build pair through the wire body, and omits an unconfirmed seat (linked-lamp-twostate-1111)', async () => {
     const dshHome = fixtureHome()
-    writeState(dshHome, { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 })
+    writeState(dshHome, {
+      host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 },
+      client: { state: 'OK' },
+    })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
     expect(await (await post()).json())
-      .toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 })
+      .toEqual({
+        host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 9 },
+        client: { state: 'OK' },
+      })
     // An unconfirmed judgment serves without the seats — the browser copy
     // falls back to the plain linked line rather than guessing.
     resetRestartSignalForTest()
-    writeState(dshHome, { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' })
-    expect(await (await post()).json()).toEqual({ state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web' })
+    writeState(dshHome, {
+      host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web' },
+      client: { state: 'OK' },
+    })
+    expect(await (await post()).json())
+      .toEqual({ host: { state: 'NEED_BUILD', reasons: ['source'], linkedRepo: 'D:/tech/dsh-web' }, client: { state: 'OK' } })
   })
 
   it('answers200 with the LAST fresh judgment once the file is stale — the stale half (过期回上次值)', async () => {
     const dshHome = fixtureHome()
-    writeState(dshHome, { state: 'NEED_RESTART', reason: 'config' })
+    writeState(dshHome, { host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
-    expect((await (await post()).json())).toEqual({ state: 'NEED_RESTART', reason: 'config' })
+    expect((await (await post()).json()))
+      .toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } })
     // A backdated rewrite: the route keeps serving the fresh judgment it read,
     // never the stale body.
-    writeState(dshHome, { state: 'OK' }, { ageMs: STATE_FRESH_MS + 60_000 })
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' } }, { ageMs: STATE_FRESH_MS + 60_000 })
     const staleAnswer = await post()
     expect(staleAnswer.status).toBe(200)
-    expect(await staleAnswer.json()).toEqual({ state: 'NEED_RESTART', reason: 'config' })
+    expect(await staleAnswer.json()).toEqual({ host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } })
   })
 
   it('answers 504 with one stderr line when the state file is absent', async () => {
@@ -119,7 +146,7 @@ describe('state route over the collector state file', () => {
 
   it('answers 504 when the only state was collected before the freshness bound', async () => {
     const dshHome = fixtureHome()
-    writeState(dshHome, { state: 'OK' }, { ageMs: STATE_FRESH_MS + 60_000 })
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' } }, { ageMs: STATE_FRESH_MS + 60_000 })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
     const response = await post()
     expect(response.status).toBe(504)
@@ -140,16 +167,16 @@ describe('state route over the collector state file', () => {
   it('answers a second pull from the stored read in well under 500ms — startedAt rides the same absolute instant', async () => {
     const dshHome = fixtureHome()
     const startedAt = '2026-11-07T04:00:03.000Z'
-    writeState(dshHome, { state: 'BUILDING', startedAt })
+    writeState(dshHome, { host: { state: 'BUILDING', startedAt }, client: { state: 'BUILDING' } })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))
     const first = await post()
     expect(first.status).toBe(200)
-    expect(await first.json()).toEqual({ state: 'BUILDING', startedAt })
+    expect(await first.json()).toEqual({ host: { state: 'BUILDING', startedAt }, client: { state: 'BUILDING' } })
     const started = Date.now()
     const second = await post()
     const elapsed = Date.now() - started
     expect(second.status).toBe(200)
-    expect(await second.json()).toEqual({ state: 'BUILDING', startedAt })
+    expect(await second.json()).toEqual({ host: { state: 'BUILDING', startedAt }, client: { state: 'BUILDING' } })
     // The live acceptance twin of the 1107 sub-500ms read: a stored state
     // answer never waits on anything (unit form; the dsh-web.log form waits
     // on the human restart of the production host).
@@ -158,15 +185,15 @@ describe('state route over the collector state file', () => {
 
   it('never lets a foreign home answer for this one — a path switch drops the store', async () => {
     const first = fixtureHome()
-    writeState(first, { state: 'OK' })
-    expect((await collectRestartSignal({ dshHome: first })).state).toBe('OK')
+    writeState(first, { host: { state: 'OK' }, client: { state: 'OK' } })
+    expect((await collectRestartSignal({ dshHome: first })).host.state).toBe('OK')
     const second = fixtureHome()
     await expect(collectRestartSignal({ dshHome: second })).rejects.toThrow('state file absent')
   })
 
   it('publishes once per moved state read — a stored answer fires no observer', async () => {
     const dshHome = fixtureHome()
-    writeState(dshHome, { state: 'OK' })
+    writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' } })
     const seen: RestartSignalJudgment[] = []
     const off = onRestartSignalJudgment((judgment) => { seen.push(judgment) })
     const { post } = routeFixture(() => collectRestartSignal({ dshHome }))

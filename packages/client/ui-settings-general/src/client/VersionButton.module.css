@@ -1,0 +1,254 @@
+/* Version button face (prod-version-mgmt-1211 P1): same 28x28 box and
+   rounding as the retired restart control, carrying the dual lamps instead
+   of a glyph. One color map per STATE, shared by both axes and by the
+   panel's row lamps (五态同构同色). */
+.face {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+}
+
+.face:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Wide column: the full 28x28 box above. */
+.faceWide {
+  width: 28px;
+  height: 28px;
+}
+
+/* Collapsed rail: the compact round face — the two lamps stay readable at
+   dot size, so a restart/version stays reachable without expanding. */
+.faceRail {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--dsw-radius-xl);
+}
+
+.lamps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.faceRail .lamps {
+  gap: 3px;
+}
+
+/* One lamp dot; the state paints it through [data-lamp-state]. An absent
+   seat (no judgment yet) reads as a hollow ring — fail-soft gray, never a
+   false green (可用性评估④: 灰 face 不假绿). */
+.lamp {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-label-secondary);
+}
+
+.faceRail .lamp {
+  width: 7px;
+  height: 7px;
+}
+
+.lamp[data-lamp-state='OK'] {
+  background: var(--dsw-alias-state-success-primary);
+  box-shadow: none;
+}
+
+.lamp[data-lamp-state='NEED_BUILD'] {
+  background: var(--dsw-alias-state-warn-primary);
+  box-shadow: none;
+}
+
+.lamp[data-lamp-state='BUILDING'] {
+  background: var(--dsw-alias-state-idle-primary);
+  box-shadow: none;
+}
+
+.lamp[data-lamp-state='BUILD_FAILED'] {
+  background: var(--dsw-alias-state-error-primary);
+  box-shadow: none;
+}
+
+.lamp[data-lamp-state='NEED_ACTIVATE'] {
+  background: var(--dsw-alias-state-business-primary);
+  box-shadow: none;
+}
+
+/* Dispatch outcome line, squeezed between the button and the connection pill. */
+.notice {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The panel: a portal card anchored to the face (PickerPopover pattern —
+   fixed + CSS anchor positioning with margin-preserving flips). */
+.panel {
+  position: fixed;
+  position-area: none;
+  position-try-fallbacks: --dsh-version-button-above, --dsh-version-button-end, --dsh-version-button-viewport;
+  top: max(12px, calc(anchor(bottom) + 4px));
+  bottom: 12px;
+  left: max(12px, anchor(left));
+  right: 12px;
+  margin: 0;
+  width: max-content;
+  min-width: 260px;
+  height: fit-content;
+  align-self: start;
+  justify-self: start;
+  box-sizing: border-box;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* The trigger sits at the sidebar foot: flip above first, then to the
+   end edge, then fall back to a viewport inset — window margins preserved. */
+@position-try --dsh-version-button-above {
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  bottom: max(12px, calc(anchor(top) + 4px));
+  align-self: end;
+}
+
+@position-try --dsh-version-button-end {
+  left: 12px;
+  right: max(12px, anchor(right));
+  justify-self: end;
+}
+
+@position-try --dsh-version-button-viewport {
+  position-area: none;
+  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
+  margin: 0;
+  align-self: safe end;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panelTitle {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panelClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.panelClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The version line (代码最新 seat): monospace so the hash reads as data. */
+.versionLine {
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* One axis row: lamp + name + state copy, the action pushed right. */
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rowName {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+
+.rowState {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.rowAction {
+  flex: none;
+}
+
+.rowSeat {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* 待激活明细: the activation causes as chips (新构建 / 配置文件). */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xl);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11px;
+  line-height: 18px;
+}

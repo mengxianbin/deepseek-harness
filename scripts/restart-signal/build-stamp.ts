@@ -51,6 +51,7 @@ import {
 } from './manifest.ts'
 import { detectPackageFaces, resolveFacePathSets } from './face-paths.ts'
 import { faceContentStamp, repoStateStamp } from './repo-stamp.ts'
+import { repositoryCommitHash, repositoryGitDirty } from '../client-build-environment.ts'
 
 /** Environment marker every child of an owning stamped chain inherits. */
 export const STAMP_ACTIVE_ENV = 'DSH_BUILD_STAMP_ACTIVE'
@@ -116,6 +117,22 @@ export function beginBuild(root: string, faces: readonly BuildFace[]): void {
 }
 
 /**
+ * Public identity the client build baked into the artifacts this closing step
+ * rebuilt: the same commit/dirty resolution the build environment used
+ * (an inherited `DSH_CLIENT_COMMIT_HASH` override is honored), best-effort so
+ * an unreachable Git reads as "no identity" instead of failing the manifest.
+ * @param root - Repository tree whose client face was rebuilt.
+ * @returns The commit prefix and dirty marker, or `null`/`false` when unreadable.
+ */
+function clientReleaseIdentity(root: string): { commit: string | null; dirty: boolean } {
+  try {
+    return { commit: repositoryCommitHash(root), dirty: repositoryGitDirty(root) === true }
+  } catch {
+    return { commit: null, dirty: false }
+  }
+}
+
+/**
  * Closing build step: capture S_end, advance only the faces this invocation
  * rebuilt (others carry the previous baseline), and replace the manifest.
  * @param root - Repository tree whose build finished.
@@ -132,6 +149,15 @@ export function endBuild(root: string): void {
   const midBuildDirty = builtFaces.some(face => sEnd[face] !== start.sStart[face])
   const hostFaceHash = builtFaces.includes('host') ? start.sStart.host : previous?.hostFaceHash ?? null
   const clientFaceHash = builtFaces.includes('client') ? start.sStart.client : previous?.clientFaceHash ?? null
+  // Release identity of the client artifacts: only a client-inclusive build
+  // advances it (the served artifacts and their baked DSH_CLIENT_* values are
+  // untouched otherwise), so a host-only build carries the previous identity
+  // forward instead of relabeling old artifacts with this build's tree.
+  const clientBuilt = builtFaces.includes('client')
+  const release = clientBuilt ? clientReleaseIdentity(root) : {
+    commit: previous?.commit ?? null,
+    dirty: previous?.dirty ?? false,
+  }
   const now = new Date().toISOString()
   writeHarnessManifest(root, {
     version: 1,
@@ -142,6 +168,8 @@ export function endBuild(root: string): void {
     midBuildDirty,
     hostFaceHash,
     clientFaceHash,
+    commit: release.commit,
+    dirty: release.dirty,
     sStart: start.sStart,
     sEnd,
   })

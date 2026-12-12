@@ -75,6 +75,14 @@ export interface RestartManifestComponent {
   readonly hostFaceHash: string | null
   /** Client-face baseline component; `null` until a client build ran there. */
   readonly clientFaceHash: string | null
+  /**
+   * Public commit identity the last client-inclusive build baked (7-char
+   * prefix); `null`/absent until one records it. A host-only build carries the
+   * previous value forward, so this always describes the served artifacts.
+   */
+  readonly commit?: string | null
+  /** Dirty marker baked with that identity (`true` only when dirty). */
+  readonly dirty?: boolean
 }
 
 /**
@@ -164,12 +172,17 @@ function readManifest(repository: string): RestartManifestComponent | undefined 
       midBuildDirty?: unknown
       hostFaceHash?: unknown
       clientFaceHash?: unknown
+      commit?: unknown
+      dirty?: unknown
     }
     if (parsed.version !== 1) return undefined
     if (parsed.kind !== 'harness' && parsed.kind !== 'dsh-web') return undefined
     if (typeof parsed.time !== 'string' || !Array.isArray(parsed.builtFaces) || typeof parsed.midBuildDirty !== 'boolean') return undefined
     if (typeof parsed.hostFaceHash !== 'string' && parsed.hostFaceHash !== null) return undefined
     if (typeof parsed.clientFaceHash !== 'string' && parsed.clientFaceHash !== null) return undefined
+    // Release identity: optional (pre-P1 manifests), strict when present.
+    if (parsed.commit !== undefined && typeof parsed.commit !== 'string' && parsed.commit !== null) return undefined
+    if (parsed.dirty !== undefined && typeof parsed.dirty !== 'boolean') return undefined
     return {
       repository,
       kind: parsed.kind,
@@ -178,6 +191,8 @@ function readManifest(repository: string): RestartManifestComponent | undefined 
       midBuildDirty: parsed.midBuildDirty,
       hostFaceHash: parsed.hostFaceHash,
       clientFaceHash: parsed.clientFaceHash,
+      ...(parsed.commit === undefined ? {} : { commit: parsed.commit }),
+      ...(parsed.dirty === undefined ? {} : { dirty: parsed.dirty }),
     }
   } catch {
     return undefined

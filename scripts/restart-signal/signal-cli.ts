@@ -41,7 +41,7 @@ import { resolveDshHome } from '../../packages/util/home-paths/src/index.ts'
 import { explainTree, readBaseline } from './explain.ts'
 import { resolveFacePathSets } from './face-paths.ts'
 import { manifestPath } from './manifest.ts'
-import { faceContentStamp, isRuntimeDataPath, wholeRepoContentStamp } from './repo-stamp.ts'
+import { faceContentStamp, isRuntimeDataPath, repoDirty, wholeRepoContentStamp } from './repo-stamp.ts'
 
 /** One repository tree the CLI stamps, with the manifest kind that selects the stamp semantics. */
 export interface StampSpec {
@@ -49,12 +49,23 @@ export interface StampSpec {
   readonly kind: 'harness' | 'dsh-web'
 }
 
-/** One stamped repository's current source state, ready for the host-side combination. */
+/** One stamped repository's current source state, ready for the host-side combination.
+ * The version seats (branch / committer time / dirty) feed the display-only
+ * version label (prod-version-mgmt-1211 P1) — optional so an older CLI reads
+ * as an absent label instead of a parse failure (display fails soft, judgment
+ * never does). */
 export interface CurrentStamp {
   readonly repository: string
   readonly kind: 'harness' | 'dsh-web'
   readonly host: string
   readonly client: string
+  /** HEAD branch (`git symbolic-ref --short HEAD`); `null` on a detached HEAD. */
+  readonly branch?: string | null
+  /** HEAD committer time in epoch seconds (`git log -1 --format=%ct`); `null` when unreadable. */
+  readonly commitTime?: number | null
+  /** Whether the tree carries non-runtime changes (`git status --porcelain`
+   * through the runtime-data filter) — the version label's `*` marker. */
+  readonly dirty?: boolean
 }
 
 /** One cohort tree's own manifest state, read for the per-tree drift judgment. */
@@ -183,9 +194,35 @@ export function cachedFacePathSets(root: string): { host: Set<string>; client: S
  * @returns The current host/client face stamps of that tree.
  * @throws If git cannot read the tree.
  */
+/** The three version seats for one tree; a git failure yields `null`/`false`
+ * (the label then hides — display data never guesses, 不撒谎). */
+function versionSeats(root: string): { branch: string | null; commitTime: number | null; dirty: boolean } {
+  let branch: string | null = null
+  try {
+    branch = git(root, ['symbolic-ref', '--short', 'HEAD']).toString('utf8').trim() || null
+  } catch {
+    branch = null
+  }
+  let commitTime: number | null = null
+  try {
+    const seconds = Number(git(root, ['log', '-1', '--format=%ct']).toString('utf8').trim())
+    commitTime = Number.isFinite(seconds) && seconds > 0 ? seconds : null
+  } catch {
+    commitTime = null
+  }
+  let dirty = false
+  try {
+    dirty = repoDirty(root)
+  } catch {
+    dirty = false
+  }
+  return { branch, commitTime, dirty }
+}
+
 export function stampRepository(spec: StampSpec): CurrentStamp {
+  const seats = versionSeats(spec.repository)
   if (spec.kind === 'dsh-web') {
-    return { repository: spec.repository, kind: spec.kind, host: wholeRepoContentStamp(spec.repository), client: 'n/a' }
+    return { repository: spec.repository, kind: spec.kind, host: wholeRepoContentStamp(spec.repository), client: 'n/a', ...seats }
   }
   const sets = cachedFacePathSets(spec.repository)
   return {
@@ -193,6 +230,7 @@ export function stampRepository(spec: StampSpec): CurrentStamp {
     kind: spec.kind,
     host: faceContentStamp(spec.repository, sets.host),
     client: faceContentStamp(spec.repository, sets.client),
+    ...seats,
   }
 }
 

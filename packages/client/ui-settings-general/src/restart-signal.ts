@@ -1,35 +1,44 @@
 /**
- * Restart-signal state machine: the design's seven-state judgment over the
- * S/B/R stamp comparison, plus the off-host gather that feeds it
- * (offhost-1110).
+ * Restart-signal state machine: the five-state-per-axis judgment over the
+ * S/B/R stamp comparison (prod-version-mgmt-1211 P1, 7→5 breaking), plus the
+ * off-host gather that feeds it (offhost-1110).
  *
  * The judgment is a pure function of machine facts — the process-start
  * runtime stamp (R), a fresh manifest read (B), the current configured-source
- * stamp, build-in-flight/failure markers, and the current source face stamps
- * (S) — and carries no wall-clock input: timestamps inside the manifests are
- * display data, never judgment inputs (design §二).
+ * stamp, build-in-flight/failure markers with their faces, and the current
+ * source face stamps (S) — and carries no wall-clock input: timestamps inside
+ * the manifests are display data, never judgment inputs (design §二).
  *
- * Precedence (implementation choice over the design's condition table, so a
- * transient build state cannot emit a noisy source judgment, and a
- * half-built tree never sends the user to a white restart — R4):
- * `BUILDING` → `INIT` → `BUILD_FAILED` → `NEED_BUILD` → `NEED_RESTART` →
- * `CLIENT_UPDATED` → `OK` (`BUILDING` before `INIT`, 2026-11-29
- * restart-lamp-building-init-1129: a live build in flight outranks a missing
- * baseline, matching the watchdog's own BUILDING-first order, so the lamp no
- * longer masks a running build as `INIT`). When the current source stamps
- * are unavailable (git or the stamp CLI failed), the source comparison
- * degrades conservatively to `NEED_BUILD` with the failure surfaced in
- * `detail` and one stderr line — never a silent `OK`.
+ * Two axes share one vocabulary (`OK` / `NEED_BUILD` / `BUILDING` /
+ * `BUILD_FAILED` / `NEED_ACTIVATE`):
  *
- * Linked-split (口径拆分, 2026-11-01): `INIT` can only come from this tree's
+ * - **host** — precedence inside the axis (a transient build state cannot emit
+ *   a noisy source judgment, and a half-built tree never sends the user to a
+ *   white restart — R4): `BUILDING` (start capture covers the host face) →
+ *   `NEED_BUILD['init']` (own baseline missing — the old `INIT` folded in) →
+ *   `BUILD_FAILED` → `NEED_BUILD['unavailable']` (stamps unreadable, never a
+ *   silent `OK`) → `NEED_BUILD['source']` → `NEED_ACTIVATE` with reasons
+ *   `config`/`built` collected together (双因都列, config first) → `OK`.
+ * - **client** — `BUILDING` (capture covers the client face) →
+ *   `NEED_BUILD['init']` (baseline missing or no component ever built a
+ *   client face) → `BUILD_FAILED` (global: the failure record is one build) →
+ *   `NEED_BUILD['unavailable']` → `NEED_BUILD['source']` (combined client
+ *   face across EVERY in-scope repository — 跨仓补齐, the old check read only
+ *   the harness component) → `OK`. Activation against the served build is
+ *   judged in the BROWSER (the wire carries the build `release`; the page
+ *   compares it with its own baked identity), because only the page knows
+ *   which bundle it loaded.
+ *
+ * Linked-split (口径拆分, 2026-11-01): `init` can only come from this tree's
  * own manifest being missing (`readRestartStamp` keeps linked absences in
- * `notices`); a `NEED_BUILD` lamp still fires when ANY in-scope face moved —
- * linked drift really is unbuilt source, so the lamp stays honest — but the
- * judgment carries `ownFaceMoved` so the build dispatcher's trigger scope
- * (构建触发口径) can be this tree's face alone; and the R/B restart comparison
- * keeps every component including linked ones, because the plugin `lib` this
- * process loaded comes from those trees ("linked just rebuilt, process not
- * reloaded" must keep raising NEED_RESTART `built`).
+ * `notices`); a `NEED_BUILD['source']` lamp still fires when ANY in-scope
+ * face moved — linked drift really is unbuilt source, so the lamp stays
+ * honest — but the host judgment carries `ownFaceMoved` so the build
+ * dispatcher's trigger scope (构建触发口径) can be this tree's face alone;
+ * and the R/B restart comparison keeps every component including linked ones,
+ * because the plugin `lib` this process loaded comes from those trees
+ * ("linked just rebuilt, process not reloaded" must keep raising
+ * `NEED_ACTIVATE['built']`).
  *
  * **Gathering runs outside the host** (负载外移, offhost-1110):
  * the external collector (`scripts/restart-signal/signal-collect.ts`,
@@ -67,7 +76,15 @@ import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { restartStamp, type RestartStamp } from './restart-stamp.ts'
-import { RESTART_SIGNAL_STATES, resolveLinkedBuildSeat, type LinkedBuildState, type RestartSignalReason, type RestartSignalState } from './restart.ts'
+import {
+  resolveRestartSignal,
+  type LinkedBuildState,
+  type RestartBuildRelease,
+  type RestartSignalAxisView,
+  type RestartSignalReason,
+  type RestartSignalState,
+  type RestartVersionLabel,
+} from './restart.ts'
 
 /** Gitignored directory holding the per-tree build markers (mirrors the scripts-side constant). */
 const STAMP_DIR = '.dsh-build'
@@ -84,12 +101,16 @@ export const RESTART_SIGNAL_STATE_FILE = 'restart-signal-state.json'
 /** Runtime-capture file this host writes into the DSH home at registration; the
  * collector reads it to compare "what this process loaded" (R) against a fresh
  * baseline — R lives in this process's memory and exists nowhere else, so this
- * file is how the off-host judgment keeps its NEED_RESTART branch honest. */
+ * file is how the off-host judgment keeps its NEED_ACTIVATE['built'] branch honest. */
 export const RESTART_SIGNAL_RUNTIME_FILE = 'restart-signal-runtime.json'
 
 /** Schema id pinning the collector-written file's shape; a mismatch reads as a
- * hard failure (loud) instead of a silently wrong judgment. */
-export const RESTART_SIGNAL_STATE_SCHEMA = 'restart-signal-state/1'
+ * hard failure (loud) instead of a silently wrong judgment. `/2` = the
+ * five-state-per-axis judgment (prod-version-mgmt-1211 P1): a pre-v2 reader
+ * refuses the file (its route 500s and every browser keeps its last badge —
+ * the documented wire-mismatch degradation), and a v2 reader refuses a
+ * pre-v2 file the same way. */
+export const RESTART_SIGNAL_STATE_SCHEMA = 'restart-signal-state/2'
 
 /** Schema id of the host runtime capture (mirrors the collector-side constant). */
 export const RESTART_SIGNAL_RUNTIME_SCHEMA = 'restart-signal-runtime/1'
@@ -122,17 +143,23 @@ export interface RestartSignalInputs {
   readonly fresh: RestartStamp
   /** Current configured-source stamp (S_cfg), enumerated like the runtime snapshot was. */
   readonly configStamp: string
-  /** True while a build-start capture sits in the harness tree: a build is running. */
-  readonly building: boolean
+  /** Faces the in-flight build covers (from the start capture); `undefined`
+   * when no build is running. A face absent from the list is not being
+   * rebuilt, so that axis keeps judging its source instead of showing
+   * BUILDING (BUILDING 按面拆, prod-version-mgmt-1211 P1). */
+  readonly buildingFaces: readonly ('host' | 'client')[] | undefined
   /** Build-start capture time (ISO 8601) while a build is running; display data
    * behind the BUILDING lamp's timer tooltip (build-timer-tooltip-1101), never
    * a judgment input — the lamp itself still keys on the capture's existence. */
   readonly buildingStartedAt?: string | undefined
   /** True while a build-failure record sits in the harness tree: the last build failed. */
   readonly failed: boolean
-  /** Combined current host-face source stamp (S.host); `undefined` when stamps were unavailable. */
+  /** Combined current host-face source stamp across every in-scope repository;
+   * `undefined` when stamps were unavailable. */
   readonly currentHostFace: string | undefined
-  /** Current client-face source stamp of the harness tree; `undefined` when stamps were unavailable. */
+  /** Combined current client-face source stamp across every in-scope
+   * repository (跨仓补齐 — the old input read only the harness component);
+   * `undefined` when stamps were unavailable. */
   readonly currentClientFace: string | undefined
   /** Whether THIS tree's own host face moved past its own manifest baseline — the
    * build-trigger scope (构建触发口径 = 主仓面). `undefined` when the own component or
@@ -162,14 +189,15 @@ export interface RestartSignalFacts {
   readonly ownFaceMoved?: boolean | undefined
 }
 
-/** One judgment: the state machine's full output. */
-export interface RestartSignalJudgment {
+/** One axis's judgment: the state machine's output for that face. */
+export interface RestartSignalAxisJudgment {
   readonly state: RestartSignalState
-  /** Present only on `NEED_RESTART`: which restart branch fired. */
-  readonly reason?: RestartSignalReason
-  /** Present only on a linked-only `NEED_BUILD` (ownFaceMoved=false): the drifted
-   * linked repository path the lamp copy names — first of the drifted set, the
-   * full set riding `detail` (build-scope-rework-1105 A). Display data. */
+  /** Present only on `NEED_BUILD` / `NEED_ACTIVATE`: why the axis sits there
+   * (dual causes ride BOTH entries, config first — 双因都列). */
+  readonly reasons?: readonly RestartSignalReason[]
+  /** Present only on a linked-only host `NEED_BUILD` (ownFaceMoved=false): the
+   * drifted linked repository path the lamp copy names — first of the drifted
+   * set, the full set riding `detail` (build-scope-rework-1105 A). Display data. */
   readonly linkedRepo?: string
   /** Present only on `BUILDING` when the start capture carried a readable
    * time: the build-start instant (ISO 8601) the browser renders as the
@@ -179,13 +207,29 @@ export interface RestartSignalJudgment {
    * data-confirmed machine build state (linked-lamp-twostate-1111); display
    * data attached by the collector AFTER the pure judgment (the same
    * post-judge spread `facts` rides) — `judgeRestartSignal` never produces
-   * it, so the seven-state semantics are untouched. */
+   * it, so the state semantics are untouched. */
   readonly linkedBuild?: LinkedBuildState
   /** Present only beside `linkedBuild: 'failed'`: the per-tree failure count.
    * Pair-sanitized by {@link resolveLinkedBuildSeat} (a `failed` without a
    * readable count rides neither half). */
   readonly linkedBuildFailures?: number
-  /** Human-readable facts behind the judgment; log and test surface, never copy text. */
+  /** Human-readable facts behind this axis's judgment; log and test surface, never copy text. */
+  readonly detail: string
+}
+
+/** One judgment: the state machine's full output — two axes plus display seats. */
+export interface RestartSignalJudgment {
+  readonly host: RestartSignalAxisJudgment
+  readonly client: RestartSignalAxisJudgment
+  /** The build identity the collector read off the harness manifest; the
+   * browser merges it against its baked identity to complete the client
+   * axis's NEED_ACTIVATE (attached post-judge, display/merge data). */
+  readonly release?: RestartBuildRelease
+  /** Version label parts gathered across the in-scope repositories (attached
+   * post-judge; display only — 时间只给人读). Absent when any leg unreadable. */
+  readonly version?: RestartVersionLabel
+  /** Human-readable facts behind the judgment (both axes + linked notices);
+   * log and test surface, never copy text. */
   readonly detail: string
   /** Machine facts this judgment consumed; attached by every production collect. */
   readonly facts?: RestartSignalFacts
@@ -216,30 +260,53 @@ export function combineHostFace(rows: readonly (readonly [string, string])[]): s
 }
 
 /**
- * Judge the seven-state restart signal from its machine facts. Pure: no I/O,
- * no clock, deterministic for identical inputs. Linked-manifest notices from
- * the fresh read ride every judgment's `detail` — recorded, never
+ * Judge the five-state-per-axis restart signal from its machine facts. Pure:
+ * no I/O, no clock, deterministic for identical inputs. Linked-manifest
+ * notices from the fresh read ride the combined `detail` — recorded, never
  * lamp-locking (linked-split 2026-11-01).
- * @param inputs - R, fresh B, S_cfg, build markers, and current source stamps.
- * @returns The state, the restart branch when relevant, and the facts behind it.
+ * @param inputs - R, fresh B, S_cfg, build markers with faces, and current source stamps.
+ * @returns Both axes' states with their reasons, and the facts behind them.
  */
 export function judgeRestartSignal(inputs: RestartSignalInputs): RestartSignalJudgment {
-  const judgment = judgeCore(inputs)
+  const host = judgeHostAxis(inputs)
+  const client = judgeClientAxis(inputs)
   const notices = inputs.fresh.notices
-  return notices.length === 0 ? judgment : { ...judgment, detail: `${judgment.detail} | ${notices.join('; ')}` }
+  const detail = notices.length === 0
+    ? `host: ${host.detail} | client: ${client.detail}`
+    : `host: ${host.detail} | client: ${client.detail} | ${notices.join('; ')}`
+  return { host, client, detail }
 }
 
-function judgeCore(inputs: RestartSignalInputs): RestartSignalJudgment {
-  if (inputs.building) {
-    const startedAt = inputs.buildingStartedAt
-    return {
-      state: 'BUILDING',
-      ...(startedAt === undefined ? {} : { startedAt }),
-      detail: `build-start capture present at ${STAMP_DIR}/${START_CAPTURE_FILE}`,
-    }
+/** A face this judgment covers; the two axes share the build markers. */
+type JudgmentFace = 'host' | 'client'
+
+/** The BUILDING seat for one face: the capture covers it and the start time
+ * (when readable) rides as the timer tooltip's stamp. */
+function buildingAxis(inputs: RestartSignalInputs, face: JudgmentFace): RestartSignalAxisJudgment {
+  const startedAt = inputs.buildingStartedAt
+  return {
+    state: 'BUILDING',
+    ...(startedAt === undefined ? {} : { startedAt }),
+    detail: `build-start capture present at ${STAMP_DIR}/${START_CAPTURE_FILE} (faces: ${(inputs.buildingFaces ?? []).join('+')}; judging ${face})`,
   }
+}
+
+/** Whether the in-flight build covers this face. */
+function coversFace(inputs: RestartSignalInputs, face: JudgmentFace): boolean {
+  return inputs.buildingFaces !== undefined && inputs.buildingFaces.includes(face)
+}
+
+/** The host axis: the five-state chain with the old `INIT` folded into
+ * `NEED_BUILD['init']` and the old `NEED_RESTART` folded into `NEED_ACTIVATE`
+ * with a reasons list (config first, dual causes both listed). */
+function judgeHostAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
+  if (coversFace(inputs, 'host')) return buildingAxis(inputs, 'host')
   if (inputs.fresh.state === 'INIT') {
-    return { state: 'INIT', detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}` }
+    return {
+      state: 'NEED_BUILD',
+      reasons: ['init'],
+      detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}`,
+    }
   }
   if (inputs.failed) {
     return { state: 'BUILD_FAILED', detail: `build-failure record present at ${STAMP_DIR}/${FAILURE_FILE}` }
@@ -247,6 +314,7 @@ function judgeCore(inputs: RestartSignalInputs): RestartSignalJudgment {
   if (inputs.currentHostFace === undefined) {
     return {
       state: 'NEED_BUILD',
+      reasons: ['unavailable'],
       detail: 'current source stamps unavailable (git or stamp CLI failed); conservatively reporting the build gap',
     }
   }
@@ -264,30 +332,76 @@ function judgeCore(inputs: RestartSignalInputs): RestartSignalJudgment {
       const named = drifted.length === 0 ? '' : `; drifted: ${drifted.join(', ')}`
       return {
         state: 'NEED_BUILD',
+        reasons: ['source'],
         ...(drifted.length === 0 ? {} : { linkedRepo: drifted[0] }),
         detail: 'linked repository source moved past its build baseline while this tree agrees with its own; no build of this tree can clear it (build trigger scope: this tree only)'.concat(named),
       }
     }
-    return { state: 'NEED_BUILD', detail: 'host-face source moved past the last build baseline' }
+    return { state: 'NEED_BUILD', reasons: ['source'], detail: 'host-face source moved past the last build baseline' }
   }
+  // NEED_ACTIVATE: collect every cause instead of returning on the first, so a
+  // configuration change and a newer build light the same lamp together
+  // (双因都列; config keeps its documented priority over built —
+  // restart-signal-lamp-1029:25).
+  const reasons: RestartSignalReason[] = []
+  const causes: string[] = []
   if (inputs.configStamp !== inputs.runtime.sCfg) {
-    return { state: 'NEED_RESTART', reason: 'config', detail: 'configured sources changed since the process captured its runtime stamp' }
+    reasons.push('config')
+    causes.push('configured sources changed since the process captured its runtime stamp')
   }
   if (inputs.runtime.state === 'INIT' || inputs.runtime.hostFaceHash !== inputs.fresh.hostFaceHash) {
+    reasons.push('built')
+    causes.push(inputs.runtime.state === 'INIT'
+      ? 'the process started before any baseline existed; a build has since established one'
+      : 'the build baseline moved past what this process loaded')
+  }
+  if (reasons.length > 0) return { state: 'NEED_ACTIVATE', reasons, detail: causes.join('; ') }
+  return { state: 'OK', detail: 'source, build baseline, runtime stamp, and configuration all agree' }
+}
+
+/** Combine every in-scope component's client-face baseline into one hash
+ * (跨仓补齐 — the old judgment read only the harness component). Returns
+ * `undefined` when NO component carries a client-face baseline: the client
+ * face was never built anywhere, which the axis reports as `init`. */
+function combinedClientBaseline(fresh: RestartStamp): string | undefined {
+  if (fresh.components.every(component => component.clientFaceHash === null)) return undefined
+  return combineHostFace(fresh.components.map(component => [component.repository, component.clientFaceHash ?? 'ABSENT'] as const))
+}
+
+/** The client axis: build-gap states over the COMBINED client face of every
+ * in-scope repository. Activation against the served build is the browser's
+ * merge (the wire carries the release), so a stamp-clean server answers `OK`. */
+function judgeClientAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
+  if (coversFace(inputs, 'client')) return buildingAxis(inputs, 'client')
+  if (inputs.fresh.state === 'INIT') {
     return {
-      state: 'NEED_RESTART',
-      reason: 'built',
-      detail: inputs.runtime.state === 'INIT'
-        ? 'the process started before any baseline existed; a build has since established one'
-        : 'the build baseline moved past what this process loaded',
+      state: 'NEED_BUILD',
+      reasons: ['init'],
+      detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}`,
     }
   }
-  const harness = inputs.fresh.components.find(component => component.kind === 'harness')
-  const clientBaseline = harness?.clientFaceHash ?? null
-  if (clientBaseline !== null && inputs.currentClientFace !== undefined && inputs.currentClientFace !== clientBaseline) {
-    return { state: 'CLIENT_UPDATED', detail: 'client-face source moved; host face agrees with the baseline (F5/HMR territory)' }
+  if (inputs.failed) {
+    return { state: 'BUILD_FAILED', detail: `build-failure record present at ${STAMP_DIR}/${FAILURE_FILE}` }
   }
-  return { state: 'OK', detail: 'source, build baseline, runtime stamp, and configuration all agree' }
+  const baseline = combinedClientBaseline(inputs.fresh)
+  if (baseline === undefined) {
+    return {
+      state: 'NEED_BUILD',
+      reasons: ['init'],
+      detail: 'no in-scope manifest carries a client-face baseline; the client face has never been built',
+    }
+  }
+  if (inputs.currentClientFace === undefined) {
+    return {
+      state: 'NEED_BUILD',
+      reasons: ['unavailable'],
+      detail: 'current client-face stamps unavailable (git or stamp CLI failed); conservatively reporting the build gap',
+    }
+  }
+  if (inputs.currentClientFace !== baseline) {
+    return { state: 'NEED_BUILD', reasons: ['source'], detail: 'client-face source moved past the last build baseline' }
+  }
+  return { state: 'OK', detail: 'client face agrees with the combined build baseline; activation against the served build is judged in the browser' }
 }
 
 /**
@@ -371,34 +485,42 @@ function parseStateEntry(text: string, path: string): RestartSignalStateEntry {
 }
 
 /** Shape-check the collector's judgment against the same vocabulary the wire
- * validator uses, plus the judgment-only `detail`/`facts` seats. */
+ * validator uses (shared {@link resolveRestartSignal} — one vocabulary, two
+ * readers), plus the judgment-only `detail`/`facts` seats. */
 function parseStateJudgment(value: unknown): RestartSignalJudgment | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const state: unknown = Reflect.get(value, 'state')
-  if (typeof state !== 'string' || !RESTART_SIGNAL_STATES.includes(state as RestartSignalState)) return undefined
+  const view = resolveRestartSignal(value)
+  // Narrow for Reflect.get: the wire validator already proved the body an
+  // object with both axes, but TypeScript cannot carry that across the call.
+  if (view === undefined || typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const detail: unknown = Reflect.get(value, 'detail')
   if (typeof detail !== 'string') return undefined
-  const reason: unknown = Reflect.get(value, 'reason')
-  if (reason !== undefined && reason !== 'config' && reason !== 'built') return undefined
-  const startedAt: unknown = Reflect.get(value, 'startedAt')
-  if (startedAt !== undefined && (typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt)))) return undefined
-  const linkedRepo: unknown = Reflect.get(value, 'linkedRepo')
-  if (linkedRepo !== undefined && (typeof linkedRepo !== 'string' || linkedRepo === '')) return undefined
-  // The linked-build pair is display-only: a malformed half fails OPEN to an
-  // absent seat (the plain linked copy keeps the lamp honest) instead of
-  // failing the whole judgment — one bad copy seat must never 500 the route.
-  const linkedBuild = resolveLinkedBuildSeat(Reflect.get(value, 'linkedBuild'), Reflect.get(value, 'linkedBuildFailures'))
+  // Per-axis judgment detail: required on the /2 state file (the pure judge
+  // always writes it) but stripped from the wire view — read it off the raw
+  // body and re-attach, so the judgment type keeps its log/test surface.
+  const host = parseStateAxisJudgment(Reflect.get(value, 'host'), view.host)
+  if (host === undefined) return undefined
+  const client = parseStateAxisJudgment(Reflect.get(value, 'client'), view.client)
+  if (client === undefined) return undefined
   const facts = parseStateFacts(Reflect.get(value, 'facts'))
   if (facts === 'invalid') return undefined
   return {
-    state: state as RestartSignalState,
+    host,
+    client,
+    ...(view.release === undefined ? {} : { release: view.release }),
+    ...(view.version === undefined ? {} : { version: view.version }),
     detail,
-    ...(reason === undefined ? {} : { reason }),
-    ...(startedAt === undefined ? {} : { startedAt }),
-    ...(linkedRepo === undefined ? {} : { linkedRepo }),
-    ...(linkedBuild === undefined ? {} : linkedBuild),
     ...(facts === undefined ? {} : { facts }),
   }
+}
+
+/** Re-attach the judgment-only `detail` seat to one already wire-validated
+ * axis; a missing or non-string detail fails the whole judgment (loud) — the
+ * /2 collector always writes it, so its absence means a malformed file. */
+function parseStateAxisJudgment(raw: unknown, axis: RestartSignalAxisView): RestartSignalAxisJudgment | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const detail: unknown = Reflect.get(raw, 'detail')
+  if (typeof detail !== 'string') return undefined
+  return { ...axis, detail }
 }
 
 /** Shape-check the optional facts seat; `undefined` = absent, `'invalid'` = malformed. */
@@ -422,16 +544,23 @@ function parseStateFacts(value: unknown): RestartSignalFacts | undefined | 'inva
  * a listener's mind, in a fixed order, so a rewritten-but-identical file never
  * re-fires the roster or the push leg. */
 function judgmentKey(judgment: RestartSignalJudgment): string {
-  return JSON.stringify([
-    judgment.state,
-    judgment.reason ?? null,
-    judgment.startedAt ?? null,
-    judgment.linkedRepo ?? null,
+  const axis = (seat: RestartSignalAxisJudgment): unknown[] => [
+    seat.state,
+    seat.reasons ?? null,
+    seat.startedAt ?? null,
+    seat.linkedRepo ?? null,
     // linked-lamp-twostate-1111: the pair moves a listener's mind (plain
     // linked line → building/failed), so it keys the change detection and the
     // push bell rings on the transition.
-    judgment.linkedBuild ?? null,
-    judgment.linkedBuildFailures ?? null,
+    seat.linkedBuild ?? null,
+    seat.linkedBuildFailures ?? null,
+    seat.detail,
+  ]
+  return JSON.stringify([
+    axis(judgment.host),
+    axis(judgment.client),
+    judgment.release ?? null,
+    judgment.version ?? null,
     judgment.detail,
     judgment.facts === undefined
       ? null
@@ -602,7 +731,7 @@ export function lastRestartSignalJudgment(): RestartSignalJudgment | undefined {
  * read it: one atomic write at route registration, never per request. R is a
  * process-start fact — the host face this process loaded plus the S_cfg of its
  * capture moment — and without this file the collector could only ever compare
- * a fresh baseline against itself, erasing the NEED_RESTART branch entirely.
+ * a fresh baseline against itself, erasing the NEED_ACTIVATE['built'] branch entirely.
  *
  * Failures are loud on stderr and never take the registration down (the route
  * serves whatever the collector manages to write; a collector that finds no
