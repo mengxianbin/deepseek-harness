@@ -29,7 +29,17 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
   })
   if (turnProcess === undefined) throw new Error('turn-process node requires Turn process owner state')
   const open = !turnProcess.foldable || turnProcess.open
-  if (turn?.status !== 'closed') return null
+  const badge = t('message.turnProcess.number', { turn: node.data.turn })
+  if (turn === undefined) return null
+  if (turn.status !== 'closed') {
+    // A running Turn has no settled duration control yet; the number alone
+    // still gives the header its reference anchor (turn-badge-render-1212).
+    return (
+      <div className={css.root} data-turn-badge={node.data.turn}>
+        <span className={css.badge}>{badge}</span>
+      </div>
+    )
+  }
   const canCollapse = turnProcess.foldable && turnProcess.hasContent && !turnProcessAlwaysOpen(node)
   const reason = turn.end?.data.reason.kind
   const stopped = reason === 'aborted' || reason === 'interrupted'
@@ -77,6 +87,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
           turnProcess.setOpen(!open)
         }}
       >
+        <span className={css.badge} data-turn-badge={node.data.turn}>{badge}</span>
         <span className={css.label}>
           {label}
           {duration?.map((part, index) => (
