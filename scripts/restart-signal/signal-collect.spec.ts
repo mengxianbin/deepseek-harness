@@ -31,7 +31,9 @@ import { readHarnessManifest, writeHarnessManifest } from './manifest.ts'
 import {
   COLLECT_TASK_MINUTES,
   COLLECT_TASK_NAME,
+  acquireCollectLock,
   computeJudgment,
+  isMainlineEventBranch,
   readLinkedBuild,
   readRuntimeCapture,
   writeRunJournal,
@@ -950,5 +952,55 @@ describe('state write the host consumes', () => {
   it('pins the registration contract the live readout verifies against', () => {
     expect(COLLECT_TASK_NAME).toBe('DSH-Restart-Signal-Collect')
     expect(COLLECT_TASK_MINUTES).toBe(1)
+  })
+})
+
+describe('event trigger gate + collect lock (signal-event-trigger-1213)', () => {
+  it('counts only mainline branches as code-update events', () => {
+    for (const branch of ['master', 'main', 'dev']) expect(isMainlineEventBranch(branch), branch).toBe(true)
+    for (const branch of ['wt/prod-version-mgmt-1211', 'feature/x', 'HEAD']) expect(isMainlineEventBranch(branch), branch).toBe(false)
+  })
+
+  it('serializes concurrent collectors: a live holder times out, release re-opens', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-collect-lock-'))
+    try {
+      const first = await acquireCollectLock(dir, { waitMs: 500 })
+      expect(first).not.toBeNull()
+      // Second runner against a live holder: bounded wait, then give up loud.
+      const second = await acquireCollectLock(dir, { waitMs: 120, pollMs: 20 })
+      expect(second).toBeNull()
+      first?.release()
+      const third = await acquireCollectLock(dir, { waitMs: 500 })
+      expect(third).not.toBeNull()
+      // Release is idempotent: a second call after the file is gone must not throw.
+      third?.release()
+      third?.release()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('steals a dead-owner lock and a past-stale lock, never a fresh unreadable one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-collect-lock-'))
+    const path = join(dir, 'restart-signal-collect.lock')
+    try {
+      // Dead owner: pid past the Windows max cannot exist → non-EPERM throw = dead.
+      writeFileSync(path, JSON.stringify({ pid: 4_194_304, startedAt: new Date().toISOString() }))
+      const afterDead = await acquireCollectLock(dir, { waitMs: 200, pollMs: 20 })
+      expect(afterDead).not.toBeNull()
+      afterDead?.release()
+      // Live pid wedged past staleMs → steal.
+      writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: new Date(Date.now() - 6 * 60_000).toISOString() }))
+      const afterWedged = await acquireCollectLock(dir, { waitMs: 200, pollMs: 20 })
+      expect(afterWedged).not.toBeNull()
+      afterWedged?.release()
+      // Fresh unreadable content (a half-written lock) → never stolen in-window.
+      writeFileSync(path, '')
+      const onPartial = await acquireCollectLock(dir, { waitMs: 120, pollMs: 20 })
+      expect(onPartial).toBeNull()
+      rmSync(path, { force: true })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
