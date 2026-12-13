@@ -11,11 +11,14 @@
  * chain (pullEventLoopHealth), so the fetch seam here is the page-global one
  * the chain resolves at call time. The hover label additionally carries the
  * routine p50 line (freshness-pill-1201) while the body keeps its single
- * value and its single lamp (禁双灯断言钉在这里).
+ * value and its single lamp (禁双灯断言钉在这里), and the cadence block pins
+ * the two pull rhythms (event-loop-roll-1213): `HEALTH_POLL_MS` (5 s) while
+ * idle, `HOVER_POLL_MS` (1 s) while the pointer rests on the pill.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { EventLoopFramePill } from '../src/client/EventLoopFramePill.tsx'
+import { HEALTH_POLL_MS, HOVER_POLL_MS } from '../src/client/event-loop-health.ts'
 import { en } from '../src/client/locales.ts'
 import type { EventLoopFramePillProps } from '../src/client/EventLoopFramePill.tsx'
 
@@ -23,6 +26,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 /** Dictionary stub: the seat's keys resolve, params interpolate (copy shape is asserted elsewhere). */
@@ -64,7 +68,7 @@ describe('EventLoopFramePill fail-soft', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('fixture: connection refused'))))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     // The refused pull settles into the null state; give the microtasks a beat.
     await waitFor(() => {
       expect(fetch).toHaveBeenCalled()
@@ -84,7 +88,7 @@ describe('EventLoopFramePill fail-soft', () => {
         : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
     )))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     const pill = await waitFor(() => {
       const node = container.querySelector('[data-event-loop-pill]')
       expect(node).not.toBeNull()
@@ -118,7 +122,7 @@ describe('EventLoopFramePill fail-soft', () => {
         : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
     )))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     const pill = await waitFor(() => {
       const node = container.querySelector('[data-event-loop-pill]')
       expect(node).not.toBeNull()
@@ -141,7 +145,7 @@ describe('EventLoopFramePill fail-soft', () => {
     // placeholder immediately — no value claim (data-event-loop-pill absent),
     // but the seat is never blank.
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     const loading = container.querySelector('[data-event-loop-pill-loading]')
     expect(loading).not.toBeNull()
     expect(loading?.getAttribute('aria-busy')).toBe('true')
@@ -157,7 +161,7 @@ describe('EventLoopFramePill fail-soft', () => {
       else resolve(jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }))
     })))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     expect(container.querySelector('[data-event-loop-pill-loading]')).not.toBeNull()
     expect(container.querySelector('[data-event-loop-pill]')).toBeNull()
 
@@ -186,7 +190,7 @@ describe('EventLoopFramePill hover p50 (freshness-pill-1201)', () => {
         : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
     )))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     const pill = await waitFor(() => {
       const node = container.querySelector('[data-event-loop-pill]')
       expect(node).not.toBeNull()
@@ -230,7 +234,7 @@ describe('EventLoopFramePill hover CPU (cpu-hover-live-1209)', () => {
         : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
     )))
 
-    const { container } = render(<EventLoopFramePill t={t} />)
+    const { container } = render(<EventLoopFramePill t={t} wide />)
     const pill = await waitFor(() => {
       const node = container.querySelector('[data-event-loop-pill]')
       expect(node).not.toBeNull()
@@ -250,5 +254,131 @@ describe('EventLoopFramePill hover CPU (cpu-hover-live-1209)', () => {
     expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
     expect(pill.textContent).not.toContain('p50')
     expect(pill.textContent).not.toContain('12%')
+  })
+})
+
+describe('EventLoopFramePill collapsed rail (rail-frame-pill-1213)', () => {
+  it('keeps the lamp on the compact face and moves the readout into the hover', async () => {
+    // 判据①②③：窄栏恰一灯 + body 零读数文字 + 数值改由 hover 承载。
+    // 收窄后帧延迟灯不能消失（原 `wide &&` 门正是它缺席的原因）；36px 栏放
+    // 不下 `12ms`，所以灯留下、数字挪走——数字没有丢，只换了位置。
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    vi.stubGlobal('fetch', vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse(VALID_LOOP)
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    )))
+
+    const { container } = render(<EventLoopFramePill t={t} wide={false} />)
+    const pill = await waitFor(() => {
+      const node = container.querySelector('[data-event-loop-pill]')
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    // ① 恰一灯（禁双灯断言沿用）。
+    expect(pill.querySelectorAll('[class*="dot"]')).toHaveLength(1)
+    // ② body 零读数文字——窄栏唯一放得下的就是灯。
+    expect(pill.textContent).toBe('')
+    // 数值没丢：仍挂 data 属性与 aria-label，hover 里照旧。
+    expect(pill.getAttribute('data-event-loop-pill')).toBe('12ms')
+    expect(pill.getAttribute('aria-label')).toContain('12ms')
+    // ③ hover 是窄栏读到数字的唯一通道。
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.focus(pill)
+    const bubble = container.querySelector('[role="tooltip"]')
+    expect(bubble).not.toBeNull()
+    expect(bubble?.textContent ?? '').toContain('12ms')
+  })
+
+  it('paints the in-flight placeholder as a bare lamp in the rail', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const { container } = render(<EventLoopFramePill t={t} wide={false} />)
+    const loading = container.querySelector('[data-event-loop-pill-loading]')
+    expect(loading).not.toBeNull()
+    expect(loading?.getAttribute('aria-busy')).toBe('true')
+    // 占位在窄栏也只有灯：宽栏的 `…` 不挤进 36px。
+    expect(loading?.querySelectorAll('[class*="dot"]')).toHaveLength(1)
+    expect(loading?.textContent).toBe('')
+    expect(container.querySelector('[data-event-loop-pill]')).toBeNull()
+  })
+
+  it('still renders nothing at all when the probe refuses (fail-soft 不因窄栏改变)', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('fixture: connection refused'))))
+
+    const { container } = render(<EventLoopFramePill t={t} wide={false} />)
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalled()
+    })
+    await waitFor(() => {
+      expect(container.querySelector('[data-event-loop-pill]')).toBeNull()
+      expect(container.querySelector('[data-event-loop-pill-loading]')).toBeNull()
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+})
+
+describe('EventLoopFramePill pull cadence (event-loop-roll-1213)', () => {
+  /** jsdom has no ResizeObserver; the tooltip measures its bubble through it. */
+  function stubResizeObserver(): void {
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+  }
+
+  /** Both probe halves answer with valid payloads, so every pull round is two fetches. */
+  function stubCadenceFetch(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((input: string) => Promise.resolve(
+      input.includes('/api/event-loop/state')
+        ? jsonResponse(VALID_LOOP)
+        : jsonResponse({ at: 1, maxSlots: 4, held: 0, queued: 0, queueOldestMs: 0, waitP95: 0 }),
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('pulls at 5s while idle and at 1s while hovered (hover re-pulls at once)', async () => {
+    vi.useFakeTimers()
+    stubResizeObserver()
+    const fetchMock = stubCadenceFetch()
+
+    const { container } = render(<EventLoopFramePill t={t} wide />)
+    // 挂载即拉一次：one round = the two probe halves.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Idle rhythm = HEALTH_POLL_MS (5 s): 4 999 ms of nothing, then a round.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    // Entering the pill re-arms the effect: one immediate pull, then 1 s ticks.
+    const pill = container.querySelector('[data-event-loop-pill]') as HTMLElement
+    await act(async () => { fireEvent.pointerEnter(pill) })
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    await act(async () => { await vi.advanceTimersByTimeAsync(999) })
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(8)
+
+    // Leaving the pill drops back to the idle 5 s rhythm (again with one pull).
+    await act(async () => { fireEvent.pointerLeave(pill) })
+    expect(fetchMock).toHaveBeenCalledTimes(10)
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    expect(fetchMock).toHaveBeenCalledTimes(10)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchMock).toHaveBeenCalledTimes(12)
+  })
+
+  it('pins the two cadence constants (5 s idle / 1 s hover)', () => {
+    expect(HEALTH_POLL_MS).toBe(5_000)
+    expect(HOVER_POLL_MS).toBe(1_000)
   })
 })

@@ -123,14 +123,27 @@ export function runScopedMemoryPressureBench(root: string, machine: MemoryPressu
 
 /**
  * Build benchmark artifacts unconfined, then rerun this script inside a transient memory-limited scope.
+ * A host without cgroup v2 cannot model a machine, so the run is skipped loudly instead of failing:
+ * the gate exists to bound resident memory, and an assertion no platform here can execute would only
+ * record a permanent red. The skip is reported as a record so the absence stays auditable.
  * @param root - Repository root.
  * @param machine - Modeled machine.
- * @returns The scoped benchmark exit status.
- * @throws If the host is not Linux or a build fails.
+ * @returns The scoped benchmark exit status, `0` when the platform cannot model the machine.
+ * @throws If a build fails.
  */
 export function runMemoryPressureBench(root: string, machine: MemoryPressureMachine): number {
   if (process.platform !== 'linux') {
-    throw new Error('run-memory-pressure-bench: memory limits need Linux cgroup v2 and a systemd user manager')
+    const reason = 'memory limits need Linux cgroup v2 and a systemd user manager'
+    console.error(`run-memory-pressure-bench: SKIP ${machine} — ${reason}; this host is `
+      + `${process.platform}, so nothing was measured and no memory claim is made.`)
+    console.log(JSON.stringify({
+      benchmark: `memory-pressure/${machine}`,
+      status: 'skipped',
+      platform: process.platform,
+      reason,
+      files: MEMORY_PRESSURE_FILES,
+    }))
+    return 0
   }
   buildCiBenchArtifacts(root)
   return run(root, memoryScopeCommand(machine, [

@@ -30,6 +30,7 @@
     "scripts/translation-prompt.expected.spec.ts",
     "scripts/translation-prompt.ts",
     "scripts/type-equiv-prefilter.spec.ts",
+    "scripts/restart-signal/version-label.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "scripts/typecheck-split.ts",
     "scripts/typert-workspace.fixture.ts",
@@ -135,7 +136,11 @@
     "scripts/heavy-io-gate.ts",
     "scripts/gen-module-graph.ts",
     "scripts/package-dependency-policy.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/restart-signal/signal-cli.ts",
+    "scripts/restart-signal/version-label.ts",
+    "scripts/restart-signal/signal-collect.ts",
+    "scripts/restart-signal/explain.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

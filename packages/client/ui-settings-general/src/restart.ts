@@ -117,7 +117,7 @@ export interface RestartBuildRelease {
 /**
  * The version label's parts — display only (时间只给人读, prod-version-mgmt-1211
  * 判据: judgment compares hashes, never time). The renderer formats
- * `<branchInitial><YYMMDD.HHMMSS>-<hash8>` and appends `*` when `dirty`.
+ * `<branch><YYMMDD.HHMMSS>-<hash8>` and appends `*` when `dirty`.
  */
 export interface RestartVersionLabel {
   /** Branch of the representative repository (the newest committer time). */
@@ -132,10 +132,15 @@ export interface RestartVersionLabel {
 
 /**
  * The version label the face hover and the panel header print:
- * `<branchInitial><YYMMDD.HHMMSS>-<hash8>` with a trailing `*` on a dirty
+ * `<branch><YYMMDD.HHMMSS>-<hash8>` with a trailing `*` on a dirty
  * tree — display only (时间只给人读; the judgment itself compares hashes).
- * Lives beside its parts type so the scripts side (E案生效号、构建期烤入)
- * formats through the ONE formatter — no second implementation to drift.
+ * The FULL branch name rides the label since the 2026-12-13 改判 (原话
+ * 「把 分支首字母 前缀 改成 完整分支名，然后用 - 分隔 … 比如
+ * master-261213.120507-abcdef」): the numbers fold into the panel, so
+ * length stopped mattering and the reader can spot an odd branch without a
+ * per-number hover. Lives beside its parts type so the scripts side (E案生效
+ * 号、构建期烤入) formats through the ONE formatter — no second
+ * implementation to drift.
  * @param version - the version-label parts (source / effective / baked).
  * @returns the formatted label.
  */
@@ -144,7 +149,7 @@ export function formatVersionLabel(version: RestartVersionLabel): string {
   const pad2 = (value: number): string => String(value).padStart(2, '0')
   const stamp = `${String(date.getFullYear()).slice(2)}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}`
     + `.${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`
-  return `${version.branch.charAt(0)}${stamp}-${version.hash}${version.dirty ? '*' : ''}`
+  return `${version.branch}-${stamp}-${version.hash}${version.dirty ? '*' : ''}`
 }
 
 /** One restart-signal answer as the browser store carries it: two axes plus display seats. */
@@ -158,12 +163,24 @@ export interface RestartSignalView {
   readonly version?: RestartVersionLabel
   /** Host effective version — the label of the build this host process
    * ACTUALLY LOADED (E案生效版本, prod-version-mgmt-1211 分期3), already
-   * formatted by {@link formatVersionLabel} (e.g. `m261212.111902-36f0aff2`,
+   * formatted by {@link formatVersionLabel} (e.g. `master-261212.111902-36f0aff2`,
    * trailing `*` on a dirty tree). The page's own baked twin rides the
-   * `DSH_CLIENT_VERSION_LABEL` define; the panel compares the two and splits
-   * into `host …` / `page …` rows when they fork. Absent whenever any leg is
-   * unreadable — the seat hides rather than guesses (不撒谎, fail-soft). */
+   * `DSH_CLIENT_VERSION_LABEL` define and the newest on-disk build rides the
+   * `buildVersion` seat; since 分期4 the panel prints all three numbers as
+   * their own rows instead of merging the two effective legs. Absent whenever
+   * any leg is unreadable — the row hides rather than guesses (不撒谎,
+   * fail-soft). */
   readonly effectiveVersion?: string
+  /** Build version (三号直显, prod-version-mgmt-1211 分期4): the label of the
+   * NEWEST build this tree holds on disk — the `versionLabel` block frozen
+   * into the manifest the collector read FRESH this run, already formatted by
+   * {@link formatVersionLabel}. It is the third machine source beside the
+   * host-effective seat (what this process loaded) and the page leg (what
+   * this bundle baked): a build finished after the last restart forks it from
+   * the host number and the panel prints the `Build` row. Absent on a pre-E
+   * manifest or a malformed block — the row hides rather than guesses
+   * (不撒谎, fail-soft). */
+  readonly buildVersion?: string
 }
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
@@ -273,12 +290,17 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
   // anything else (absent / empty / malformed) falls to absent — fail-soft, the
   // panel hides the seat instead of rendering a half-truth (不撒谎).
   const effectiveVersion: unknown = Reflect.get(value, 'effectiveVersion')
+  // Build version seat (三号直显, 分期4): the exact same fail-soft leg, one
+  // row further down the panel — an absent or unusable build number hides the
+  // `Build` row, never a guessed one.
+  const buildVersion: unknown = Reflect.get(value, 'buildVersion')
   return {
     host,
     client,
     ...(release === undefined ? {} : { release }),
     ...(version === undefined ? {} : { version }),
     ...(typeof effectiveVersion === 'string' && effectiveVersion !== '' ? { effectiveVersion } : {}),
+    ...(typeof buildVersion === 'string' && buildVersion !== '' ? { buildVersion } : {}),
   }
 }
 

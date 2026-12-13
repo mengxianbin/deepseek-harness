@@ -32,7 +32,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -94,6 +94,126 @@ export const COLLECT_TASK_NAME = 'DSH-Restart-Signal-Collect'
 
 /** Task cadence in minutes: schtasks' smallest period, the 60s edge of the design band. */
 export const COLLECT_TASK_MINUTES = 1
+
+/** The collect lock: serializes the minute schtask against event-triggered runs
+ * (signal-event-trigger-1213, design §三 路④) — without it an older read can
+ * land after a newer one and regress the served state (the race this closes). */
+const COLLECT_LOCK_FILE = 'restart-signal-collect.lock'
+
+/** How long a runner waits on a live holder before failing loud. */
+const COLLECT_LOCK_WAIT_MS = 15_000
+
+/** A holder older than this (or with a dead pid) is stealable. */
+const COLLECT_LOCK_STALE_MS = 5 * 60_000
+
+/** Lock poll cadence while waiting. */
+const COLLECT_LOCK_POLL_MS = 250
+
+/** Branches whose commit/merge IS a main-branch code-version event (路④ gate). */
+export const MAINLINE_EVENT_BRANCHES: readonly string[] = ['master', 'main', 'dev']
+
+/** True when `branch` counts as a main-branch code-update event; worktree and
+ * feature branches skip (polling 路① still covers whatever they later merge). */
+export function isMainlineEventBranch(branch: string): boolean {
+  return MAINLINE_EVENT_BRANCHES.includes(branch)
+}
+
+/** Windows-safe liveness: EPERM = alive-but-foreign, anything else = dead. */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** The branch the invoking checkout sits on (hook cwd), or null when unreadable. */
+export function currentBranchCwd(): string | null {
+  try {
+    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return null
+  }
+}
+
+/** A held collect lock; `release()` is idempotent and only unlinks what this
+ * process still owns (a stealer's file survives it). */
+export interface CollectLockHandle {
+  release(): void
+}
+
+/**
+ * Single-writer lock over one collect run (async — the wait is a timer, not a
+ * spin). Create-exclusive first; on EEXIST steal only when the owner is dead or
+ * wedged past `staleMs` (unreadable content falls back to file mtime so a
+ * half-written fresh lock is never stolen), otherwise poll until `waitMs` and
+ * give up — `null` makes the caller fail loud while the next minute tick still
+ * covers the state.
+ * @param dataHome - Lock lives beside the state file (`~/.dsh`).
+ * @param options - Test seams: timings and a fake clock.
+ * @returns The held handle, or null when the wait timed out.
+ */
+export async function acquireCollectLock(
+  dataHome: string,
+  options: { readonly waitMs?: number; readonly staleMs?: number; readonly pollMs?: number; readonly now?: () => number } = {},
+): Promise<CollectLockHandle | null> {
+  const waitMs = options.waitMs ?? COLLECT_LOCK_WAIT_MS
+  const staleMs = options.staleMs ?? COLLECT_LOCK_STALE_MS
+  const pollMs = options.pollMs ?? COLLECT_LOCK_POLL_MS
+  const now = options.now ?? Date.now
+  const path = join(dataHome, COLLECT_LOCK_FILE)
+  mkdirSync(dataHome, { recursive: true })
+  const deadline = now() + waitMs
+  for (;;) {
+    try {
+      writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: new Date(now()).toISOString() }), { flag: 'wx' })
+      return {
+        release: () => {
+          try {
+            const owner = JSON.parse(readFileSync(path, 'utf8')) as { pid?: number }
+            if (owner.pid === process.pid) unlinkSync(path)
+          } catch {
+            // Already gone (stolen after our stale window) — nothing to release.
+          }
+        },
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    let owner: { pid?: number; startedAt?: string } | null = null
+    try {
+      owner = JSON.parse(readFileSync(path, 'utf8')) as { pid?: number; startedAt?: string }
+    } catch {
+      owner = null
+    }
+    let dead: boolean
+    let wedged: boolean
+    if (owner === null) {
+      // Unreadable (empty/partial): only a stale mtime is stealable.
+      try {
+        wedged = now() - statSync(path).mtimeMs > staleMs
+      } catch {
+        wedged = true
+      }
+      dead = false
+    } else {
+      const startedAt = owner.startedAt === undefined ? Number.NaN : Date.parse(owner.startedAt)
+      dead = owner.pid === undefined || !pidAlive(owner.pid)
+      wedged = Number.isNaN(startedAt) || now() - startedAt > staleMs
+    }
+    if (dead || wedged) {
+      try {
+        unlinkSync(path)
+      } catch {
+        // Raced another stealer — loop and re-contend.
+      }
+      continue
+    }
+    if (now() >= deadline) return null
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+}
 
 /** Registration pins the LONG-LIFE main-tree script + absolute interpreter (duty-inventory
  * precedent): running `--register` from a worktree still registers the main checkout,
@@ -553,6 +673,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const release = releaseOf(fresh)
   const version = collectVersion(fresh.components, stamps)
   const effectiveVersion = collectEffectiveVersion(runtime, repositoryRoot)
+  const buildVersion = collectBuildVersion(fresh, repositoryRoot)
   return {
     collectedAt: nowIso,
     repositoryRoot,
@@ -561,6 +682,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       ...(release === undefined ? {} : { release }),
       ...(version === undefined ? {} : { version }),
       ...(effectiveVersion === undefined ? {} : { effectiveVersion }),
+      ...(buildVersion === undefined ? {} : { buildVersion }),
     },
   }
 }
@@ -709,6 +831,33 @@ function collectEffectiveVersion(runtime: RestartStamp, repositoryRoot: string):
 }
 
 /**
+ * The build version (三号直显, prod-version-mgmt-1211 分期4): the label of the
+ * NEWEST build this tree holds on disk — the `versionLabel` block the opening
+ * step froze into the CURRENT manifest (`fresh`, re-read every collect), not
+ * the one R froze at process start. The two seats are deliberately different
+ * sources: R names the build this host process LOADED, `fresh` names the build
+ * last COMPLETED, so a build finished after the last restart makes the two
+ * numbers fork and the panel prints a third row (that fork is the row's whole
+ * reason to exist).
+ *
+ * The block is already the build-time COMBINED label (the opening step folds
+ * every in-scope component through `combineVersionHash` before freezing it),
+ * so this formats it verbatim — no re-fold, one label per build by
+ * construction. Fail-soft per leg (不撒谎): a pre-E manifest without the
+ * block, a malformed block (`resolveVersion` drops it at the manifest read),
+ * or a missing own component (INIT) all answer `undefined` and the row hides.
+ * @param fresh - The fresh manifest read this collection just made.
+ * @param repositoryRoot - The tree this judgment names; its component carries the block.
+ * @returns The formatted label, or `undefined` when any leg is unreadable.
+ */
+function collectBuildVersion(fresh: RestartStamp, repositoryRoot: string): string | undefined {
+  const own = fresh.components.find(component => normalizeRepository(component.repository) === normalizeRepository(repositoryRoot))
+  const block = own?.versionLabel
+  if (block === undefined) return undefined
+  return formatVersionLabel(block)
+}
+
+/**
  * Atomically write the collected state where the host reads it: temp file +
  * rename, so a host stat can never catch a half-written body.
  * @param path - Absolute state-file path.
@@ -822,23 +971,48 @@ async function collectOnce(checkOnly: boolean): Promise<number> {
   // birth gave us so every resolveDshHome() downstream lands on `~/.dsh` —
   // the root the booted host reads its state file from.
   process.env.DSH_HOME = dataHome
-  const state = await computeJudgment({ dshHome: dataHome })
   if (checkOnly) {
+    // Memory-only face: no state write, so no single-writer lock needed.
+    const state = await computeJudgment({ dshHome: dataHome })
     process.stdout.write(`${JSON.stringify(state, undefined, 2)}\n`)
     return 0
   }
-  writeStateFile(join(dataHome, RESTART_SIGNAL_STATE_FILE), state)
-  // `state=` stays the HOST axis (the probe's original comparison); the client
-  // axis rides as its own seat so a client-only build's BUILDING is visible to
-  // the historical pairing (per-face BUILDING, prod-version-mgmt-1211 P1).
-  writeRunJournal(dataHome, `ok state=${state.judgment.host.state} client=${state.judgment.client.state} tree=${state.repositoryRoot} collectedAt=${state.collectedAt}`)
-  process.stdout.write(`${JSON.stringify({ host: state.judgment.host.state, client: state.judgment.client.state, collectedAt: state.collectedAt, path: join(dataHome, RESTART_SIGNAL_STATE_FILE) })}\n`)
-  return 0
+  // One writer at a time (event hook vs minute schtask): without this an older
+  // read can land after a newer one and regress the served state.
+  const lock = await acquireCollectLock(dataHome)
+  if (lock === null) {
+    writeRunJournal(dataHome, 'lock-timeout: another collect run held the lock past the wait window (event/minute overlap)')
+    process.stderr.write('collect: lock timeout — another run holds the collect lock\n')
+    return 1
+  }
+  try {
+    const state = await computeJudgment({ dshHome: dataHome })
+    writeStateFile(join(dataHome, RESTART_SIGNAL_STATE_FILE), state)
+    // `state=` stays the HOST axis (the probe's original comparison); the client
+    // axis rides as its own seat so a client-only build's BUILDING is visible to
+    // the historical pairing (per-face BUILDING, prod-version-mgmt-1211 P1).
+    writeRunJournal(dataHome, `ok state=${state.judgment.host.state} client=${state.judgment.client.state} tree=${state.repositoryRoot} collectedAt=${state.collectedAt}`)
+    process.stdout.write(`${JSON.stringify({ host: state.judgment.host.state, client: state.judgment.client.state, collectedAt: state.collectedAt, path: join(dataHome, RESTART_SIGNAL_STATE_FILE) })}\n`)
+    return 0
+  } finally {
+    lock.release()
+  }
 }
 
 function main(args: readonly string[]): number | Promise<number> {
   if (args.includes('--register')) return registerCollectTask()
   const checkOnly = args.includes('--check')
+  if (args.includes('--trigger=event')) {
+    // 路④ gate (signal-event-trigger-1213): only a mainline checkout's commit/
+    // merge is a code-version event; the sh layer already filtered, this is the
+    // authoritative check for direct invocations. Skip = stdout, no journal
+    // (worktree commits would otherwise flood the run journal).
+    const branch = currentBranchCwd()
+    if (branch === null || !isMainlineEventBranch(branch)) {
+      process.stdout.write(`event-trigger skip branch=${branch ?? 'unreadable'}\n`)
+      return 0
+    }
+  }
   return collectOnce(checkOnly)
 }
 

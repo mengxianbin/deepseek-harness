@@ -248,8 +248,16 @@ export interface TurnEndReasonMap {
    * this closer for a stored log whose last turn never ended, and session-query
    * synthesizes it on cold reads. The loop never emits this marker live, and
    * the events recorded before the crash remain intact.
+   *
+   * `closedAt` is stamped only by the durable writer (resume): the wall clock
+   * at which this closer was appended, clamped to at least the event `time`.
+   * Records written before the field existed — and in-memory cold-read
+   * synthesis, which never persists — carry no `closedAt`. The event `time`
+   * itself keeps reusing the last real event (deterministic, ≈ where progress
+   * stopped), so `closedAt` present ⟺ a durable repair appended this closer at
+   * that wall time (repair-close-time-1213).
    */
-  interrupted: { kind: 'interrupted' }
+  interrupted: { kind: 'interrupted'; closedAt?: number }
   /**
    * Fork-seed construction closed a turn that was still open at the fork
    * boundary in the source session. Only fork seeds carry this marker — the

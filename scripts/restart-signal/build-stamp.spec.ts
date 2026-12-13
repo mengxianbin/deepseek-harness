@@ -232,9 +232,9 @@ describe('build-frozen version label (E案生效版本)', () => {
     })
     expect(result.stderr).toContain('manifest written')
     expect(result.status).toBe(0)
-    // Already formatted by the ONE formatter: <branchInitial><YYMMDD.HHMMSS>-<hash8>[*] —
+    // Already formatted by the ONE formatter: <branch><YYMMDD.HHMMSS>-<hash8>[*] —
     // the exact string the bundlers inline as the page's `page …` seat.
-    expect(result.stdout).toMatch(/^[a-z]\d{6}\.\d{6}-[0-9a-f]{8}\*?$/)
+    expect(result.stdout).toMatch(/^\S+-\d{6}\.\d{6}-[0-9a-f]{8}\*?$/)
     expect(readHarnessManifest(root)?.versionLabel).toBeDefined()
   }, 30_000)
 })

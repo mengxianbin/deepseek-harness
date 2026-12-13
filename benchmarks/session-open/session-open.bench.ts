@@ -15,6 +15,7 @@ import {
 import {
   ciTimeBudget,
   PERFORMANCE_BUDGET_HEADROOM,
+  platformBudget,
 } from '../support/calibration.ts'
 import { recordTimings, type BenchmarkCase } from '../support/scaling-report.ts'
 import type {
@@ -63,9 +64,9 @@ const MIGRATION_OPEN_BUDGET_MS = ciTimeBudget(EXPECTED_MS.migrationOpen)
 /** Standard two-CPU CI reopen samples span 47.4–49.2 ms; 50 ms is the rounded expectation. */
 const EXPECTED_REOPEN_CI_MS = 50
 const REOPEN_OPEN_BUDGET_MS = Math.ceil(EXPECTED_REOPEN_CI_MS * PERFORMANCE_BUDGET_HEADROOM)
-const READ_BUDGET_MS = ciTimeBudget(EXPECTED_MS.read)
-const SESSION_RESTORE_BUDGET_MS = ciTimeBudget(EXPECTED_MS.sessionRestore)
-const PROJECTION_BUDGET_MS = ciTimeBudget(EXPECTED_MS.projection)
+const READ_BUDGET_MS = platformBudget(ciTimeBudget(EXPECTED_MS.read))
+const SESSION_RESTORE_BUDGET_MS = platformBudget(ciTimeBudget(EXPECTED_MS.sessionRestore))
+const PROJECTION_BUDGET_MS = platformBudget(ciTimeBudget(EXPECTED_MS.projection))
 const FIRST_OPEN_FIRST_HISTORY_BUDGET_MS = ciTimeBudget(EXPECTED_MS.firstOpenFirstHistory)
 const REOPEN_FIRST_HISTORY_BUDGET_MS = ciTimeBudget(EXPECTED_MS.reopenFirstHistory)
 /** Reviewed hosted limit: floor(450 × 1.25); calibration records the original reference. */
@@ -292,16 +293,16 @@ const ACCESS_BENCHMARKS: readonly AccessBenchmarkSpec[] = [
   {
     accessKind: 'first-open',
     label: 'first open from released V0',
-    openBudgetMs: MIGRATION_OPEN_BUDGET_MS,
-    firstHistoryBudgetMs: FIRST_OPEN_FIRST_HISTORY_BUDGET_MS,
-    agentResumeBudgetMs: FIRST_OPEN_AGENT_RESUME_BUDGET_MS,
+    openBudgetMs: platformBudget(MIGRATION_OPEN_BUDGET_MS),
+    firstHistoryBudgetMs: platformBudget(FIRST_OPEN_FIRST_HISTORY_BUDGET_MS),
+    agentResumeBudgetMs: platformBudget(FIRST_OPEN_AGENT_RESUME_BUDGET_MS),
   },
   {
     accessKind: 'post-upgrade-reopen',
     label: 'fresh-process reopen after upgrade',
-    openBudgetMs: REOPEN_OPEN_BUDGET_MS,
-    firstHistoryBudgetMs: REOPEN_FIRST_HISTORY_BUDGET_MS,
-    agentResumeBudgetMs: REOPEN_AGENT_RESUME_BUDGET_MS,
+    openBudgetMs: platformBudget(REOPEN_OPEN_BUDGET_MS),
+    firstHistoryBudgetMs: platformBudget(REOPEN_FIRST_HISTORY_BUDGET_MS),
+    agentResumeBudgetMs: platformBudget(REOPEN_AGENT_RESUME_BUDGET_MS),
   },
 ]
 

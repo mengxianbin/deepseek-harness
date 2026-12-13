@@ -927,7 +927,10 @@ export class AgentLoop extends Service implements AgentFactory {
           fused.throwIfAborted()
           const persisted = coldRead.events
           hadRealInput = hasRealUserInput(persisted)
-          const closers = interruptedTurnClosers(persisted)
+          // closedAt = this resume's append wall clock: the closer's `time`
+          // stays the last real event, the reason records when the durable
+          // write actually happened (repair-close-time-1213).
+          const closers = interruptedTurnClosers(persisted, Date.now())
           if (closers.length > 0) await handle.append(closers)
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(id, {
             seed: [...persisted, ...closers],

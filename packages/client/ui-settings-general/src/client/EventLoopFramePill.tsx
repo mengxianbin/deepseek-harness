@@ -8,8 +8,11 @@
  * single value and the 250ms/2000ms
  * judgments stay server-side in event-loop-monitor, this seat only renders
  * them (⛔ no threshold copy of its own). Rides the System-health card's
- * pull chain verbatim (`pullEventLoopHealth` + `HEALTH_POLL_MS`, same
- * visibility re-pull): no new cadence, no new endpoint, no second poller.
+ * pull chain verbatim (`pullEventLoopHealth`, same visibility re-pull): no
+ * new endpoint, no second poller — only the cadence is pill-specific
+ * (`event-loop-roll-1213`): `HEALTH_POLL_MS` (5 s) while idle and
+ * `HOVER_POLL_MS` (1 s) while the pointer rests on the pill, so the glance
+ * chip tracks the sampler's rolling readout the moment anyone looks at it.
  * First pull in flight (`undefined`) paints the in-flight placeholder face
  * immediately (event-loop-pill-placeholder-1123) so a sidebar re-expand is
  * never blank for the ~1.3s the overview sweep blocks the probe; the real
@@ -20,13 +23,19 @@
  * second red light (one fact, one lamp face).
  */
 import { useEffect, useState } from 'react'
+import clsx from 'clsx'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { HEALTH_POLL_MS, pullEventLoopHealth, type EventLoopStateView } from './event-loop-health.ts'
+import { HEALTH_POLL_MS, HOVER_POLL_MS, pullEventLoopHealth, type EventLoopStateView } from './event-loop-health.ts'
 import css from './EventLoopFramePill.module.css'
 
 /** Copy seat; the value below arrives from the shared probe pull. */
-export type EventLoopFramePillProps = PropsLocale<'settings'>
+export type EventLoopFramePillProps = PropsLocale<'settings'> & {
+  /** Expanded sidebar column — the collapsed rail renders the compact lamp face
+   * (rail-frame-pill-1213): the 36px rail cannot carry the value, so the
+   * readout rides the hover exactly as the wide pill's extra lines do. */
+  wide: boolean
+}
 
 /** Lamp key per probe light (the server owns these judgments, not this seat). */
 const LIGHT_KEYS = {
@@ -45,14 +54,19 @@ function formatDelay(ms: number): string {
  * Render the frame-interval pill: value + lamp while the probe answers, the
  * in-flight placeholder face while the first pull has not settled (no stale
  * guess, but never blank either), and nothing at all once the probe refuses.
- * @param props - composed Settings slot copy seat.
+ * @param props - composed Settings slot copy seat plus the sidebar width share.
  * @returns the pill element, or `null` when there is no face to show.
  */
-export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
+export function EventLoopFramePill({ t, wide }: EventLoopFramePillProps) {
   const [loop, setLoop] = useState<EventLoopStateView | null | undefined>(undefined)
+  // Pointer resting on the pill arms the fast cadence (event-loop-roll-1213);
+  // the body face itself never changes with it — only how fresh the number is.
+  const [hovered, setHovered] = useState(false)
 
-  // Same pull lifecycle as EventLoopHealthCard: immediate pull, HEALTH_POLL_MS
-  // cadence, re-pull on tab return — shared chain, zero new polling surface.
+  // Same pull lifecycle as EventLoopHealthCard (immediate pull, re-pull on tab
+  // return) with one cadence switch (event-loop-roll-1213): HOVER_POLL_MS
+  // (1 s) while hovered, HEALTH_POLL_MS (5 s) otherwise. The effect re-arms on
+  // every hover change, so entering/leaving re-pulls once right away.
   useEffect(() => {
     let alive = true
     const pull = (): void => {
@@ -61,7 +75,7 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
       })
     }
     pull()
-    const timer = setInterval(pull, HEALTH_POLL_MS)
+    const timer = setInterval(pull, hovered ? HOVER_POLL_MS : HEALTH_POLL_MS)
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') pull()
     }
@@ -71,7 +85,7 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [hovered])
 
   // In-flight first pull: the placeholder face paints immediately and the
   // real reading replaces it the moment the pull settles (段1 立即有脸).
@@ -79,9 +93,9 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
   // `eventLoop.pill.metric`, and the placeholder claims no value anyway.
   if (loop === undefined) {
     return (
-      <span className={css.pill} data-event-loop-pill-loading aria-busy="true">
+      <span className={clsx(css.pill, !wide && css.pillRail)} data-event-loop-pill-loading aria-busy="true">
         <span className={`${css.dot} ${css.dot_loading}`} aria-hidden="true" />
-        <span aria-hidden="true">…</span>
+        {wide && <span aria-hidden="true">…</span>}
       </span>
     )
   }
@@ -112,16 +126,18 @@ export function EventLoopFramePill({ t }: EventLoopFramePillProps) {
         t('eventLoop.pill.tooltip'),
       ].join('\n')}
       delayMs={500}
-      side="top"
+      side={wide ? 'top' : 'right'}
     >
       <span
-        className={css.pill}
+        className={clsx(css.pill, !wide && css.pillRail)}
         data-event-loop-pill={value}
         data-light={loop.light}
         aria-label={t('eventLoop.pill.label', { value, light })}
+        onPointerEnter={() => { setHovered(true) }}
+        onPointerLeave={() => { setHovered(false) }}
       >
         <span className={`${css.dot} ${css[`dot_${loop.light}`] ?? ''}`} aria-hidden="true" />
-        <span aria-hidden="true">{value}</span>
+        {wide && <span aria-hidden="true">{value}</span>}
       </span>
     </Tooltip>
   )

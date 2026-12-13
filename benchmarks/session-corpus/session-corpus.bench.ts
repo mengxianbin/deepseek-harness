@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runBuiltBenchmarkWorker } from '../support/built-worker.ts'
-import { PERFORMANCE_BUDGET_HEADROOM } from '../support/calibration.ts'
+import { PERFORMANCE_BUDGET_HEADROOM, platformBudget } from '../support/calibration.ts'
 import { recordPeakMemory, recordTimings, type BenchmarkCase, type Timing } from '../support/scaling-report.ts'
 import { anchorShape, ANCHOR_COUNT, sessionShape } from './corpus-shape.ts'
 import { subagentRank } from './synthetic-corpus.ts'
@@ -26,7 +26,7 @@ import type {
  */
 const CORPUS = { search: 1_000, fork: 1_000, list: 3_000 } as const
 /** Upper bound on this file's hosted CI wall time, from seeding through the last case. */
-const FILE_LIMIT_MS = 300_000
+const FILE_LIMIT_MS = platformBudget(300_000)
 /** Per-child deadline: an endpoint slower than its budget still reports a measurement instead of a kill. */
 const WORKER_TIMEOUT_MS = FILE_LIMIT_MS
 /** Fixed old-space capacity makes fork RSS comparable across hosted V8 heap defaults. */
@@ -113,6 +113,15 @@ function topLevelRank(rank: number): number {
 
 function budget(expected: number): number {
   return Math.ceil(expected * PERFORMANCE_BUDGET_HEADROOM)
+}
+
+/**
+ * Time-only variant of `budget`: the calibration self-test below pins `budget()` itself, so the
+ * local platform factor is applied where a measured wall time is compared, never to the shared
+ * helper. Byte budgets (`peakRssMb`) keep `budget()` untouched.
+ */
+function timeBudget(expected: number): number {
+  return platformBudget(budget(expected))
 }
 
 /** Test deadline for sequential workers; it outlasts their deadlines, so every child is reaped before cleanup. */
@@ -243,9 +252,9 @@ describe('Session corpus operations', () => {
 
   it(`lists ${String(CORPUS.list)} Sessions after a cold Host boot`, async () => {
     const budgets = {
-      bootMs: budget(EXPECTED_CI_MS.listBoot),
-      firstMs: budget(EXPECTED_CI_MS.listFirst),
-      repeatMs: budget(EXPECTED_CI_MS.listRepeat),
+      bootMs: timeBudget(EXPECTED_CI_MS.listBoot),
+      firstMs: timeBudget(EXPECTED_CI_MS.listFirst),
+      repeatMs: timeBudget(EXPECTED_CI_MS.listRepeat),
       peakRssMb: budget(EXPECTED_CI_PEAK_RSS_MB.list),
     }
     const reports: ListReport[] = []
@@ -272,8 +281,8 @@ describe('Session corpus operations', () => {
 
   it(`searches ${String(CORPUS.search)} Sessions with a cold and then a built content index`, async () => {
     const budgets = {
-      firstMs: budget(EXPECTED_CI_MS.searchFirst),
-      repeatMs: budget(EXPECTED_CI_MS.searchRepeat),
+      firstMs: timeBudget(EXPECTED_CI_MS.searchFirst),
+      repeatMs: timeBudget(EXPECTED_CI_MS.searchRepeat),
       peakRssMb: budget(EXPECTED_CI_PEAK_RSS_MB.search),
     }
     // One sample: the cold index build dominates this file's time.
@@ -291,9 +300,9 @@ describe('Session corpus operations', () => {
 
   it(`forks Sessions across the length distribution of ${String(CORPUS.fork)} Sessions`, async () => {
     const budgets = {
-      stratumMedianMs: budget(EXPECTED_CI_MS.forkStratumMedian),
-      p99Ms: budget(EXPECTED_CI_MS.forkP99),
-      longestMs: budget(EXPECTED_CI_MS.forkLongest),
+      stratumMedianMs: timeBudget(EXPECTED_CI_MS.forkStratumMedian),
+      p99Ms: timeBudget(EXPECTED_CI_MS.forkP99),
+      longestMs: timeBudget(EXPECTED_CI_MS.forkLongest),
       peakRssMb: budget(EXPECTED_CI_PEAK_RSS_MB.fork),
     }
     const reports: ForkReport[] = []

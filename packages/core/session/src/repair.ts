@@ -9,7 +9,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { MessageId, ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { SessionSeq } from './types.ts'
-import type { SessionEvent, SessionSeq as SessionSeqType } from './types.ts'
+import type { SessionEvent, SessionSeq as SessionSeqType, TurnEndReason } from './types.ts'
 
 /** Recovery code for an assistant tool request that never reached a recorded call start. */
 export const TOOL_NOT_STARTED = 'TOOL_NOT_STARTED'
@@ -44,13 +44,26 @@ const CLOSER_TEXT = {
  * Return deterministic synthetic events that close an open tail turn. Unmatched
  * calls receive error results first, followed by an open `step/end` and a
  * cause-specific `turn/end`; sequences continue the log and timestamps reuse the
- * last real event. A balanced or empty log returns no events.
+ * last real event (deterministic, ≈ where progress stopped — never a "future"
+ * time). A balanced or empty log returns no events.
+ *
+ * A durable writer (agent-loop resume) may additionally pass `closedAt`: the
+ * wall clock at which it is about to append, clamped to at least the last real
+ * event's time and stamped onto an `interrupted` reason as `closedAt`. Readers
+ * that synthesize closers in memory (cold reads) omit it, so `closedAt`
+ * present ⟺ the closer was durably written at that wall time — the provenance
+ * the reused `time` alone cannot carry (repair-close-time-1213).
  *
  * @param events - the loaded durable log to scan (a valid committed prefix, possibly with a crash tail).
  * @param cause - the owning close operation: selects result wording and the turn-ending reason.
+ * @param closedAt - durable writer's wall clock (ms); omitted by in-memory synthesis. Only an `interrupted` cause carries it.
  * @returns the synthetic closer events to append after `events`, in order; empty when the log is already balanced.
  */
-export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurnCloseCause): SessionEvent[] {
+export function openTurnClosers(
+  events: readonly SessionEvent[],
+  cause: OpenTurnCloseCause,
+  closedAt?: number,
+): SessionEvent[] {
   let openTurn: number | null = null
   let openStep: number | null = null
   const recovery = new ToolCallRecovery(cause)
@@ -84,7 +97,8 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
 
   // The last real event supplies the seq base and the timestamp for the
   // synthetic closers (reusing the last timestamp keeps them deterministic and
-  // never invents a "future" time).
+  // never invents a "future" time). A durable writer's `closedAt` rides the
+  // interrupted reason separately, clamped monotonic against that same base.
   const closers: SessionEvent[] = recovery.results()
   let seq = last.seq + closers.length + 1
   const time = last.time
@@ -93,7 +107,11 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
   if (openStep !== null) {
     closers.push({ type: 'step/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, step: openStep } })
   }
-  closers.push({ type: 'turn/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, reason: { kind: cause.kind } } })
+  const reason: TurnEndReason =
+    cause.kind === 'interrupted' && closedAt !== undefined
+      ? { kind: 'interrupted', closedAt: Math.max(closedAt, time) }
+      : { kind: cause.kind }
+  closers.push({ type: 'turn/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, reason } })
   return closers
 }
 
@@ -204,8 +222,13 @@ export class ToolCallRecovery {
  * `./fork.ts`.
  *
  * @param events - the persisted log to scan, possibly ending inside an open turn.
+ * @param closedAt - durable writer's wall clock (ms): the resume side passes
+ *   `Date.now()` so the `interrupted` reason records when the closer was
+ *   actually appended; in-memory cold-read synthesis omits it (nothing is
+ *   persisted, so there is no write time to record). Clamped to at least the
+ *   last real event's time (repair-close-time-1213).
  * @returns the synthetic `interrupted` closer events to append after `events`; empty when the log is already balanced.
  */
-export function interruptedTurnClosers(events: readonly SessionEvent[]): SessionEvent[] {
-  return openTurnClosers(events, { kind: 'interrupted' })
+export function interruptedTurnClosers(events: readonly SessionEvent[], closedAt?: number): SessionEvent[] {
+  return openTurnClosers(events, { kind: 'interrupted' }, closedAt)
 }

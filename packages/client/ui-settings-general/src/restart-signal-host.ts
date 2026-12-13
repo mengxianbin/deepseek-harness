@@ -69,8 +69,9 @@ export interface RestartSignalInternals {
  * same absolute instant, so the client's own 30s refresh keeps the elapsed
  * age walking. `linkedRepo`/`linkedBuild` ride only on a linked-only host
  * NEED_BUILD. `release` (the served build identity), `version` (label
- * parts), and `effectiveVersion` (the formatted host-effective label,
- * E案生效版本) ride whenever the collector gathered them — display/merge data,
+ * parts), `effectiveVersion` (the formatted host-effective label,
+ * E案生效版本), and `buildVersion` (the newest on-disk build's label,
+ * 三号直显 分期4) ride whenever the collector gathered them — display/merge data,
  * an absent seat reaches the browser as absent. Pass-through only: this route
  * never recomputes anything. */
 function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> {
@@ -88,6 +89,7 @@ function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> 
     ...(judgment.release === undefined ? {} : { release: judgment.release }),
     ...(judgment.version === undefined ? {} : { version: judgment.version }),
     ...(judgment.effectiveVersion === undefined ? {} : { effectiveVersion: judgment.effectiveVersion }),
+    ...(judgment.buildVersion === undefined ? {} : { buildVersion: judgment.buildVersion }),
   }
 }
 

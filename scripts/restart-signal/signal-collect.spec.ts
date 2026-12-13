@@ -31,7 +31,9 @@ import { readHarnessManifest, writeHarnessManifest } from './manifest.ts'
 import {
   COLLECT_TASK_MINUTES,
   COLLECT_TASK_NAME,
+  acquireCollectLock,
   computeJudgment,
+  isMainlineEventBranch,
   readLinkedBuild,
   readRuntimeCapture,
   writeRunJournal,
@@ -633,7 +635,7 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     // 不变量① (static): host re-folds R's own component faces through the
     // same combineVersionHash over the same frozen git seats → identical string.
     expect(state.judgment.effectiveVersion).toBe(pageLabel)
-    expect(state.judgment.effectiveVersion).toMatch(/^[a-z]\d{6}\.\d{6}-[0-9a-f]{8}$/)
+    expect(state.judgment.effectiveVersion).toMatch(/^\S+-\d{6}\.\d{6}-[0-9a-f]{8}$/)
     // 不变量③: source unmoved since the build → 生效号 == 源码号 → the
     // conditional `Code` row stays hidden (the two seats fold the same facts).
     expect(state.judgment.version).toBeDefined()
@@ -721,6 +723,78 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(state.judgment.host.state).toBe('OK')
     expect(state.judgment.version).toBeDefined()
   })
+
+  it('reads the build seat off the FRESH manifest — a build finished after the host start forks it from the host seat (三号直显 分期4)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    gitBuildTree(repositoryRoot)
+    // The build R freezes: the label the page bake also carries.
+    const loadedParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(loadedParts).toBeDefined()
+    const loadedLabel = formatVersionLabel(loadedParts!)
+    endBuild(repositoryRoot)
+    persistRealRuntime(dshHome, repositoryRoot)
+    // A NEWER build lands on disk afterwards — its own frozen block — while the
+    // host process keeps running the build it started with (no restart).
+    const newestParts = {
+      ...loadedParts!,
+      time: new Date(Date.parse(loadedParts!.time) + 3_600_000).toISOString(),
+      hash: 'deadbeef',
+    }
+    const manifest = readHarnessManifest(repositoryRoot)
+    expect(manifest?.versionLabel).toEqual(loadedParts)
+    writeHarnessManifest(repositoryRoot, { ...manifest!, versionLabel: newestParts })
+    const state = await computeJudgment({
+      repositoryRoot, dshHome, registryQuery: () => '',
+      runStampCli: vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+        stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+      ]),
+    })
+    // The host seat names the build R loaded — the newer build never moved it.
+    expect(state.judgment.effectiveVersion).toBe(loadedLabel)
+    // The build seat names the newest build on disk: the SAME formatter over a
+    // DIFFERENT source (fresh manifest block, verbatim — never R's faces), so
+    // the two numbers fork. That fork is the third row's whole reason to exist.
+    expect(state.judgment.buildVersion).toBe(formatVersionLabel(newestParts))
+    expect(state.judgment.buildVersion).not.toBe(state.judgment.effectiveVersion)
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.client.state).toBe('OK')
+  }, 60_000)
+
+  it('hides the build seat when the fresh manifest carries no usable block, keeping the host seat (fail-soft 互不牵连)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    process.env.DSH_BUILD_STAMP_DSH_HOME = dshHome
+    gitBuildTree(repositoryRoot)
+    const loadedParts = beginBuild(repositoryRoot, ['host', 'client'])
+    expect(loadedParts).toBeDefined()
+    const loadedLabel = formatVersionLabel(loadedParts!)
+    endBuild(repositoryRoot)
+    persistRealRuntime(dshHome, repositoryRoot)
+    const manifest = readHarnessManifest(repositoryRoot)
+    expect(manifest?.versionLabel).toEqual(loadedParts)
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      stampRepository({ repository: repositoryRoot, kind: 'harness' }),
+    ])
+    // ① pre-E manifest: the block is gone from disk (R still holds its copy).
+    const { versionLabel: dropped, ...preE } = manifest!
+    expect(dropped).toBeDefined()
+    writeHarnessManifest(repositoryRoot, preE)
+    const withoutBlock = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(withoutBlock.judgment.buildVersion).toBeUndefined()
+    expect(withoutBlock.judgment.effectiveVersion).toBe(loadedLabel)
+    // ② malformed block: written as RAW JSON on purpose — the manifest's own
+    // type would refuse it, and an on-disk block is untrusted input anyway.
+    // The read drops it the way the wire validator would (resolveVersion,
+    // 不撒谎) — the seat hides, the collect stands.
+    writeFileSync(
+      join(repositoryRoot, '.dsh-build', 'restart-stamp.json'),
+      JSON.stringify({ ...preE, versionLabel: { branch: '', time: 'nope', hash: 'zz', dirty: 'x' } }),
+    )
+    const malformed = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(malformed.judgment.buildVersion).toBeUndefined()
+    expect(malformed.judgment.effectiveVersion).toBe(loadedLabel)
+    expect(malformed.judgment.host.state).toBe('OK')
+  }, 60_000)
 })
 
 describe('state write the host consumes', () => {
@@ -794,10 +868,12 @@ describe('state write the host consumes', () => {
         client: { state: 'OK', detail: 'fixture' },
         detail: 'fixture',
         effectiveVersion: 'm261212.111902-36f0aff2',
+        buildVersion: 'm261212.143005-aabbccdd',
       },
     })
     const served = await collectRestartSignal({ dshHome })
     expect(served.effectiveVersion).toBe('m261212.111902-36f0aff2')
+    expect(served.buildVersion).toBe('m261212.143005-aabbccdd')
     resetRestartSignalForTest()
     // Fail-soft round trip: an empty seat parses to absent, the judgment stands.
     writeStateFile(path, {
@@ -808,10 +884,12 @@ describe('state write the host consumes', () => {
         client: { state: 'OK', detail: 'fixture' },
         detail: 'fixture',
         effectiveVersion: '',
+        buildVersion: '',
       },
     })
     const degraded = await collectRestartSignal({ dshHome })
     expect(degraded.effectiveVersion).toBeUndefined()
+    expect(degraded.buildVersion).toBeUndefined()
     expect(degraded.host.state).toBe('OK')
     resetRestartSignalForTest()
   })
@@ -874,5 +952,55 @@ describe('state write the host consumes', () => {
   it('pins the registration contract the live readout verifies against', () => {
     expect(COLLECT_TASK_NAME).toBe('DSH-Restart-Signal-Collect')
     expect(COLLECT_TASK_MINUTES).toBe(1)
+  })
+})
+
+describe('event trigger gate + collect lock (signal-event-trigger-1213)', () => {
+  it('counts only mainline branches as code-update events', () => {
+    for (const branch of ['master', 'main', 'dev']) expect(isMainlineEventBranch(branch), branch).toBe(true)
+    for (const branch of ['wt/prod-version-mgmt-1211', 'feature/x', 'HEAD']) expect(isMainlineEventBranch(branch), branch).toBe(false)
+  })
+
+  it('serializes concurrent collectors: a live holder times out, release re-opens', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-collect-lock-'))
+    try {
+      const first = await acquireCollectLock(dir, { waitMs: 500 })
+      expect(first).not.toBeNull()
+      // Second runner against a live holder: bounded wait, then give up loud.
+      const second = await acquireCollectLock(dir, { waitMs: 120, pollMs: 20 })
+      expect(second).toBeNull()
+      first?.release()
+      const third = await acquireCollectLock(dir, { waitMs: 500 })
+      expect(third).not.toBeNull()
+      // Release is idempotent: a second call after the file is gone must not throw.
+      third?.release()
+      third?.release()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('steals a dead-owner lock and a past-stale lock, never a fresh unreadable one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-collect-lock-'))
+    const path = join(dir, 'restart-signal-collect.lock')
+    try {
+      // Dead owner: pid past the Windows max cannot exist → non-EPERM throw = dead.
+      writeFileSync(path, JSON.stringify({ pid: 4_194_304, startedAt: new Date().toISOString() }))
+      const afterDead = await acquireCollectLock(dir, { waitMs: 200, pollMs: 20 })
+      expect(afterDead).not.toBeNull()
+      afterDead?.release()
+      // Live pid wedged past staleMs → steal.
+      writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: new Date(Date.now() - 6 * 60_000).toISOString() }))
+      const afterWedged = await acquireCollectLock(dir, { waitMs: 200, pollMs: 20 })
+      expect(afterWedged).not.toBeNull()
+      afterWedged?.release()
+      // Fresh unreadable content (a half-written lock) → never stolen in-window.
+      writeFileSync(path, '')
+      const onPartial = await acquireCollectLock(dir, { waitMs: 120, pollMs: 20 })
+      expect(onPartial).toBeNull()
+      rmSync(path, { force: true })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
