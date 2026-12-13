@@ -815,16 +815,16 @@ describe('Version button', () => {
     vi.stubEnv('DSH_CLIENT_VERSION_LABEL', STALE)
     render(<VersionButton {...base} effectiveVersion={AHEAD} signal={{ ...codeSignal, buildVersion: LATEST }} />)
     fireEvent.focus(screen.getByRole('button', { name: en['version.button'] }))
-    // The three numbers lead, inline, in row order (host … · page … · build …)…
+    // The three numbers lead, inline, in row order (Host … · Page … · build …)…
     expect(screen.getByRole('tooltip').textContent)
-      .toBe(`host ${AHEAD} · page ${STALE} · ${en['version.build.label']} ${LATEST} · ${en['version.code.label']} ${AGREED}`)
+      .toBe(`Host ${AHEAD} · Page ${STALE} · ${en['version.build.label']} ${LATEST} · ${en['version.code.label']} ${AGREED}`)
     cleanup()
     // With the code number already printed by the Build row the hover ends
     // without it — no second copy of the same number.
     render(<VersionButton {...base} effectiveVersion={AHEAD} signal={{ ...codeSignal, buildVersion: AGREED }} />)
     fireEvent.focus(screen.getByRole('button', { name: en['version.button'] }))
     expect(screen.getByRole('tooltip').textContent)
-      .toBe(`host ${AHEAD} · page ${STALE} · ${en['version.build.label']} ${AGREED}`)
+      .toBe(`Host ${AHEAD} · Page ${STALE} · ${en['version.build.label']} ${AGREED}`)
     cleanup()
     // Nothing publishes: the absent copy leads, the only number left tails it.
     vi.stubEnv('DSH_CLIENT_VERSION_LABEL', undefined)
