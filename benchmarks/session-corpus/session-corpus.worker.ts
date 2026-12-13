@@ -282,10 +282,13 @@ async function measureList(root: string, expected: number): Promise<ListReport> 
     const booted = performance.now()
     const cpuBooted = cpuMs()
     const signal = new AbortController().signal
-    const first = await controller.list({}, signal)
+    // `list`'s omitted default is the thin listing and drops subagent rows (session-list-full-slim-1110
+    // P2, 2026-11-11); this corpus counts all 3000 ranks, so the full corpus has to be requested.
+    const request = { includeSubagents: true } as const
+    const first = await controller.list(request, signal)
     const firstDone = performance.now()
     const cpuFirstDone = cpuMs()
-    const repeated = await controller.list({}, signal)
+    const repeated = await controller.list(request, signal)
     const done = performance.now()
     const cpuDone = cpuMs()
     if (first.items.length !== expected || repeated.items.length !== expected) {
