@@ -3,7 +3,7 @@
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { runBuiltBenchmarkWorker } from '../support/built-worker.ts'
-import { ciTimeBudget, PERFORMANCE_BUDGET_HEADROOM } from '../support/calibration.ts'
+import { ciTimeBudget, PERFORMANCE_BUDGET_HEADROOM, platformBudget } from '../support/calibration.ts'
 import { recordTimings, type BenchmarkCase } from '../support/scaling-report.ts'
 import type {
   UserTextAllocationReport, UserTextTimeReport, UserTextWorkloadAllocation, UserTextWorkloadTiming,
@@ -19,7 +19,7 @@ const ATTEMPTS = 5
  */
 const UNMATCHED_RATIO_HEADROOM = 1.75
 /** A stuck worker is reaped before the outer benchmark deadline. */
-const WORKER_TIMEOUT_MS = 180_000
+const WORKER_TIMEOUT_MS = platformBudget(180_000)
 /** Larger than every workload's allocation, so the allocation interval runs without a scavenge. */
 const ALLOCATION_SEMI_SPACE_MB = 256
 const WORKER = join(import.meta.dirname, '..', '.dsh-build', 'user-text', 'user-text.worker.js')
@@ -142,7 +142,7 @@ describe('sent user text with the credential matcher', () => {
 
   it.each(Object.entries(UNMATCHED_EXPECTED))('evaluates %s without credentials within its budget and ratio', (id, expected) => {
     const measured = timing(id)
-    const budgetMs = ciTimeBudget(expected.ms)
+    const budgetMs = platformBudget(ciTimeBudget(expected.ms))
     record(benchmarkCase(id, `Fresh ${id} documents without credentials through every shipped matcher.`), measured, budgetMs)
     expect(measured.group).toBe('unmatched')
     expect(measured.secrets).toBe(0)
@@ -152,7 +152,7 @@ describe('sent user text with the credential matcher', () => {
 
   it.each(Object.entries(MATCHED_EXPECTED_MS))('masks every credential of %s within its budget', (id, expectedMs) => {
     const measured = timing(id)
-    const budgetMs = ciTimeBudget(expectedMs)
+    const budgetMs = platformBudget(ciTimeBudget(expectedMs))
     record(benchmarkCase(id, `Fresh ${id} documents, each credential masked, through every shipped matcher.`), measured, budgetMs)
     expect(measured.group).toBe('matched')
     expect(measured.secrets).toBe(id === 'env-keys-2000' ? 2_000 : 5_000)
@@ -169,7 +169,7 @@ describe('sent user text with the credential matcher', () => {
   it.each(ADVERSARIAL)('scans adversarial %s input linearly without backtracking', (name) => {
     const half = timing(`adversarial-${name}-64k`)
     const full = timing(`adversarial-${name}-128k`)
-    const budgetMs = ciTimeBudget(ADVERSARIAL_EXPECTED_MS)
+    const budgetMs = platformBudget(ciTimeBudget(ADVERSARIAL_EXPECTED_MS))
     record(benchmarkCase(`adversarial-${name}`, `One 128 KiB document repeating a ${name} unit.`), full, budgetMs)
     expect(full.withSecretMs).toBeLessThanOrEqual(budgetMs)
     expectLinear(half, full)

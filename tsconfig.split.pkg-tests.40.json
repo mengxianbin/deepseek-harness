@@ -51,6 +51,7 @@
     "apps/desktop/tests/development-project.spec.ts",
     "apps/desktop/tests/device-info.spec.ts",
     "packages/computer-use/computer-use/tests/registry.spec.ts",
+    "packages/client/hmr/tests/async-poll.host.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "apps/desktop-publisher/src/cos-operation.ts",
     "apps/desktop-publisher/src/desktop-publication-failure.ts",

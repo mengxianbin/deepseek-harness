@@ -27,7 +27,7 @@ import type {
 import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { interruptedTurnClosers, SessionLogOffset, SessionPreparation } from '@deepseek-ai/dsh-session'
-import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -190,6 +190,33 @@ interface AgentInitializationOptions {
  */
 function hasPending(state: InboxState): boolean {
   return state['next-turn'].length > 0 || state['next-step'].length > 0
+}
+
+/**
+ * Whether a persisted log ever carried a real user message — the empty-session
+ * test of `empty-session-wake-1213`. A session whose only durable input is
+ * hook context (`source.kind: 'hooks-claude-code'`) or a directory notice
+ * (`working-directory`) has never been talked to: a restart must not open a
+ * turn on its behalf (`session-c91b3732` consumed its own injected date
+ * boilerplate this way, +10.045s ≈ the resume-wake ramp). True input — hand-sent,
+ * dispatch, or schedule — always lands as `kind: 'user'` and appears in one
+ * of two places: a committed `user/message` event, or the `inserted` array
+ * of an `agent/inbox/spliced` event (a first message parked in the durable
+ * inbox before any turn claims it). One O(n) pass over the cold read.
+ * @param events - persisted session events from the resume cold read.
+ * @returns whether any event carries a `source.kind === 'user'` message.
+ */
+function hasRealUserInput(events: readonly SessionEvent[]): boolean {
+  for (const event of events) {
+    if (event.type === 'user/message') {
+      if (event.data.source.kind === 'user') return true
+    } else if (event.type === 'agent/inbox/spliced') {
+      for (const message of event.data.inserted) {
+        if (message.source.kind === 'user') return true
+      }
+    }
+  }
+  return false
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -879,6 +906,9 @@ export class AgentLoop extends Service implements AgentFactory {
       let handle: SessionHandle | undefined
       let stored: StoredSession | undefined
       let preparation: SessionPreparation | undefined
+      // Empty-session verdict over the cold read (leg B of empty-session-wake-1213):
+      // computed where `persisted` is in scope, consumed by the wake gate below.
+      let hadRealInput = false
       try {
         try {
           // Taking write ownership FIRST excludes a concurrent resume of the
@@ -896,6 +926,7 @@ export class AgentLoop extends Service implements AgentFactory {
           const coldRead = await handle.read(0, undefined, { signal: fused })
           fused.throwIfAborted()
           const persisted = coldRead.events
+          hadRealInput = hasRealUserInput(persisted)
           // closedAt = this resume's append wall clock: the closer's `time`
           // stays the last real event, the reason records when the durable
           // write actually happened (repair-close-time-1213).
@@ -918,7 +949,16 @@ export class AgentLoop extends Service implements AgentFactory {
         // survives the restart but no wake does — the latch lives in the old
         // driver's phase — so without this the repaired turn's successor
         // waits for the next message to arrive and send one.
-        const resumeWake = hasPending(this.inboxProjectionHandle.readerFor(preparation.session)())
+        // An EMPTY session owes no turn even with a non-empty queue: its only
+        // pending input is hook context (`empty-session-wake-1213` leg B), and
+        // opening a turn on restart would run the model over an injected
+        // date boilerplate with zero human input (session-c91b3732). Gate on both —
+        // pending AND real history; a first dispatched message parked in the
+        // durable inbox counts as real (its `kind:'user'` splice is in the log),
+        // so the mother task's wake behaviour for genuinely-queued input is
+        // unchanged. Empty → no timer, byte-for-byte the pre-mother behaviour.
+        const resumeWake = hadRealInput
+          && hasPending(this.inboxProjectionHandle.readerFor(preparation.session)())
         ownerCtx.fiber.assertActive()
         if (!this.ownership.isActive()) throw new Error('agent loop is not active')
         const owned = stored

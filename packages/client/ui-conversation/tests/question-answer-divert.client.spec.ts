@@ -7,7 +7,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, vi } from 'vitest'
 import { makeTranslate, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { DraftAttachmentId, SubmitOutcome } from '../src/client/contract/input.ts'
+import type { DraftAttachmentId, SubmitAttachment, SubmitOutcome } from '../src/client/contract/input.ts'
 import { ComposerBlockRegistry } from '../src/client/input/blocks.ts'
 import { InputHub } from '../src/client/input/hub.ts'
 import { ConversationController } from '../src/client/service.ts'
@@ -47,7 +47,11 @@ async function bench(answer: AnswerSink) {
   const reference = runtime.sessions.retain('s1' as SessionId)
   await reference.ready
   const answerFn = vi.fn(answer)
-  runtime.ctx.provide('questionAnswerSink', { answer: answerFn })
+  // ask-divert-restart-1213: the receipt-driven settle face. The default
+  // prompt receipt carries no `parked`, so only the parked tests reach it.
+  const settleParked = vi.fn((_sessionId: SessionId, _text: string, _attachments?: readonly SubmitAttachment[]) =>
+    Promise.resolve(true))
+  runtime.ctx.provide('questionAnswerSink', { answer: answerFn, settleParked })
   const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
   const fiber = runtime.ctx.plugin(ConversationController, {
     input: hub,
@@ -57,7 +61,7 @@ async function bench(answer: AnswerSink) {
   await fiber.await()
   const root = runtime.ctx.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
-  return { runtime, root, shell, prompt, answerFn }
+  return { runtime, root, shell, prompt, answerFn, settleParked }
 }
 
 /** A file draft whose background upload has already stored its receipt. */
@@ -142,6 +146,9 @@ describe('plain-send divert with attachments', () => {
         [{ type: 'file', receiptId: 'send-receipt' }, { type: 'text', text: '普通消息' }],
         'queue', expect.any(AbortSignal), expect.any(String),
       )
+      // A receipt without `parked` never reaches the settle face: the
+      // receipt-driven path costs nothing on the ordinary send.
+      expect(b.settleParked).not.toHaveBeenCalled()
     } finally {
       await b.runtime.dispose()
     }
@@ -160,6 +167,55 @@ describe('plain-send divert with attachments', () => {
       expect(b.prompt).not.toHaveBeenCalled()
       await vi.waitFor(() => {
         expect(b.shell.state.getSnapshot().draft).toBe('答案没送出去')
+      })
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('settles the ask behind an unbuilt card from the parked receipt (ask-divert-restart-1213)', async () => {
+    const b = await bench(() => Promise.resolve(null))
+    try {
+      // The restart window: no card owns the Session, so the divert declines
+      // and the ordinary send goes through — but the Host's admission receipt
+      // proves the unsettled ask exists (`parked:'user-question'`).
+      b.prompt.mockResolvedValueOnce({
+        ok: true, value: { accepted: true, parked: 'user-question' },
+      } as unknown as Awaited<ReturnType<typeof b.prompt>>)
+      b.shell.setDraft('两问按推荐，立单派工。')
+      b.shell.submit()
+      await b.runtime.flush()
+
+      await vi.waitFor(() => {
+        expect(b.settleParked).toHaveBeenCalledWith('s1', '两问按推荐，立单派工。', [])
+      })
+      // The admitted send kept its ordinary success; the settle runs off the
+      // submit path and never blocks the composer.
+      expect(b.prompt).toHaveBeenCalledOnce()
+      await vi.waitFor(() => { expect(b.shell.state.getSnapshot().draft).toBe('') })
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('hands the parked settle the message content parts minus the text', async () => {
+    const b = await bench(() => Promise.resolve(null))
+    try {
+      const id = await fileDraft(b)
+      b.prompt.mockResolvedValueOnce({
+        ok: true, value: { accepted: true, parked: 'user-question' },
+      } as unknown as Awaited<ReturnType<typeof b.prompt>>)
+      b.shell.setDraft('截图随这条一起')
+      b.shell.addAttachments([id])
+      b.shell.submit()
+      await b.runtime.flush()
+
+      // The text settles the ask; the attachments keep riding the parked
+      // message face exactly as the ordinary send serializes them.
+      await vi.waitFor(() => {
+        expect(b.settleParked).toHaveBeenCalledWith(
+          's1', '截图随这条一起', [{ type: 'file', receiptId: 'send-receipt' }],
+        )
       })
     } finally {
       await b.runtime.dispose()

@@ -15,9 +15,23 @@ import {
   parseWebSnapshotShard,
 } from './web-snapshot-projects.ts'
 
+/**
+ * Pool size used when nothing asked for one.
+ *
+ * `run-gates` sets `DSH_WEB_SNAPSHOT_WORKERS` before it routes anything here,
+ * so CI always arrives with an explicit count; a direct `pnpm run test:web:ci`
+ * did not, and died at the validation below with `got undefined` — a missing
+ * knob rather than a wrong one (test-key-builtin-red-1210 h12). A *present*
+ * value is still validated as strictly as before: only the absent case falls
+ * back, and the count stays small because a local run shares the workstation.
+ */
+const DEFAULT_WEB_SNAPSHOT_WORKERS = 4
+
 const workerRaw = process.env.DSH_WEB_SNAPSHOT_WORKERS
-const workers = Number.parseInt(workerRaw ?? '', 10)
-if (!Number.isSafeInteger(workers) || workers < 1 || String(workers) !== workerRaw) {
+const workers = workerRaw === undefined || workerRaw === ''
+  ? DEFAULT_WEB_SNAPSHOT_WORKERS
+  : Number.parseInt(workerRaw, 10)
+if (!Number.isSafeInteger(workers) || workers < 1 || (workerRaw !== undefined && workerRaw !== '' && String(workers) !== workerRaw)) {
   throw new Error(`DSH_WEB_SNAPSHOT_WORKERS must be a positive integer, got ${JSON.stringify(workerRaw)}.`)
 }
 const shard = parseWebSnapshotShard(process.env.DSH_WEB_SNAPSHOT_SHARD)

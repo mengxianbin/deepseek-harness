@@ -20,6 +20,7 @@ import {
   isProcessAlive,
   readHeavyIoLock,
   releaseHeavyIoLock,
+  splitEnvAssignments,
 } from './heavy-io-gate.ts'
 import { registerQueueEntry } from './heavy-io-queue.ts'
 
@@ -274,7 +275,7 @@ describe('heavy-io gate wiring', () => {
       ['test:coverage:partitioned', 'tsx scripts/run-coverage-partitions.ts'],
       ['test:bench', 'npm run build:bench && npm run build:web && npm run test:bench:built'],
       ['test:bench:built', 'tsx scripts/run-bench-suite.ts'],
-      ['test:bench:memory', 'tsx scripts/run-memory-pressure-bench.ts'],
+      ['test:bench:memory', 'tsx scripts/run-memory-pressure-bench.ts 4g'],
       ['test:docs', 'tsx scripts/run-gates.ts doc-quick'],
       // FORK dsh-local (heavy-gate-expand1-1103): build-family bare keys closed
       // behind the gate (错峰裁决 C · 缺口 G1 扩闸第一批). Each `inner` below is
@@ -1046,6 +1047,65 @@ describe('heavy-io sessionId observation field (session-row-redesign-1202 §七)
       if (previous === undefined) delete process.env.DSH_SESSION_ID
       else process.env.DSH_SESSION_ID = previous
       await rm(directory, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('heavy-io gate POSIX env prefix (test-key-builtin-red-1210)', () => {
+  it('lifts a leading assignment and returns the bare command', () => {
+    expect(splitEnvAssignments('DSH_SNAPSHOT=refresh vitest run --config vitest.snapshot.config.ts')).toEqual({
+      command: 'vitest run --config vitest.snapshot.config.ts',
+      env: { DSH_SNAPSHOT: 'refresh' },
+    })
+  })
+
+  it('lifts an assignment from every && segment', () => {
+    expect(splitEnvAssignments('npm run build && DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts')).toEqual({
+      command: 'npm run build && vitest run --config vitest.web.config.ts',
+      env: { DSH_SNAPSHOT: 'refresh' },
+    })
+  })
+
+  it('lifts several assignments from one segment', () => {
+    expect(splitEnvAssignments('DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=1/4 pnpm run test:coverage:partitioned')).toEqual({
+      command: 'pnpm run test:coverage:partitioned',
+      env: { DSH_COVERAGE_PARTITIONS: '4', DSH_COVERAGE_SHARD: '1/4' },
+    })
+  })
+
+  it('returns a command without assignments byte-identical', () => {
+    const command = 'tsx scripts/run-bench-suite.ts'
+    expect(splitEnvAssignments(command)).toEqual({ command, env: {} })
+  })
+
+  it('keeps a trailing assignment-only segment untouched so the shell still reports it', () => {
+    expect(splitEnvAssignments('echo ok && DSH_SNAPSHOT=refresh')).toEqual({
+      command: 'echo ok && DSH_SNAPSHOT=refresh',
+      env: {},
+    })
+  })
+
+  it('does not read a dotted name or a shell builtin as an assignment', () => {
+    expect(splitEnvAssignments('node -e "process.env.A=1"')).toEqual({
+      command: 'node -e "process.env.A=1"',
+      env: {},
+    })
+  })
+
+  it('hands the lifted variable to the spawned process across &&', () => {
+    // Own lock directory: the sanctioned `heavy-io-gate.ts "vitest run …"`
+    // wrapper still holds the machine-wide lock while this suite runs, so a
+    // nested gate on the default seat would queue behind its own parent.
+    const directory = lockDir('env-prefix')
+    try {
+      const result = runGate(['echo ok && DSH_SPEC_ENV_PREFIX=lifted node -p process.env.DSH_SPEC_ENV_PREFIX'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+      })
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('lifted')
+      expect(result.stdout).not.toContain('not recognized')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
     }
   })
 })
