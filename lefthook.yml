@@ -58,3 +58,17 @@ commit-msg:
   jobs:
     - name: mainline direct-commit gate
       run: python scripts/check-mainline-direct-commit.py
+
+# signal-event-trigger-1213 (design §三 路④): a mainline commit/merge triggers
+# the restart-signal judgment immediately instead of waiting for the minute
+# schtask. The script gates branches first (worktree commits exit before node
+# boots) and serializes with the scheduled run through the collect lock.
+post-commit:
+  jobs:
+    - name: restart-signal event collect (mainline only)
+      run: sh scripts/restart-signal/event-hook.sh
+
+post-merge:
+  jobs:
+    - name: restart-signal event collect (mainline only)
+      run: sh scripts/restart-signal/event-hook.sh
