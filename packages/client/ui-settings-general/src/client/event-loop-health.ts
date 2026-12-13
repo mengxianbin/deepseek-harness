@@ -15,8 +15,20 @@ export const EVENT_LOOP_STATE_PATH = '/api/event-loop/state'
 /** The unit-scheduler queue probe route the design's contrast card reads. */
 export const UNIT_SCHEDULER_STATE_PATH = '/api/unit-scheduler/state'
 
-/** Card refresh cadence while the settings page is open; visibility re-pulls on return. */
-export const HEALTH_POLL_MS = 10_000
+/**
+ * Card refresh cadence while the settings page is open; visibility re-pulls on return.
+ * The probe now answers the sampler's rolling trailing-60 s readout
+ * (`event-loop-roll-1213`, rewritten every second and overlaid by the host
+ * thin shell), so a 5 s pull already yields a reading at most ~5 s stale —
+ * the old 10 s cadence no longer buys anything the roll does not.
+ */
+export const HEALTH_POLL_MS = 5_000
+
+/**
+ * Frame-pill hover cadence (`event-loop-roll-1213`): while the pointer rests
+ * on the pill, poll at 1 s so the glance chip tracks the live rolling reading.
+ */
+export const HOVER_POLL_MS = 1_000
 
 /** One sampled window as the probe history carries it. */
 export interface EventLoopWindowView {
