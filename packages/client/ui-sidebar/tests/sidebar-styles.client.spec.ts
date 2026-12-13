@@ -85,13 +85,16 @@ describe('SidebarRoot.module.css', () => {
     expect(scrollport?.get('grid-template-columns')).toBe('4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px)')
     // The two spacer rows are named so the section can subtract them from its
     // own height cap; they are this viewport's only remaining slack now that the
-    // navigation lives in the foot ⋯ menu (sticky-list-anchored-1206).
-    expect(scrollport?.get('--dsh-sidebar-scroll-gap-top')).toBe('8px')
+    // navigation lives in the foot ⋯ menu (sticky-list-anchored-1206). The top
+    // row is retired to 0 and the region seat dropped its own 4px margin: the
+    // section subtracts both, so neither ever scrolled — together they held the
+    // toolbar twice as far below the usage glance as the glance sits below the
+    // sidebar edge (sidebar-head-gap-1213).
+    expect(scrollport?.get('--dsh-sidebar-scroll-gap-top')).toBe('0px')
     expect(scrollport?.get('--dsh-sidebar-scroll-gap-bottom')).toBe('2px')
     expect(scrollport?.get('grid-template-rows'))
       .toBe('var(--dsh-sidebar-scroll-gap-top) max-content var(--dsh-sidebar-scroll-gap-bottom) max-content')
-    expect(declarations('.scrollRegion')?.get('margin-top')).toBe('4px')
-    expect(declarations('.collapsed .scrollRegion')?.get('margin-top')).toBe('0')
+    expect(declarations('.scrollRegion')?.get('margin-top')).toBeUndefined()
     expect(scrollport?.get('margin-left')).toBe('-4px')
     expect(scrollport?.get('margin-right')).toBe('calc(2px - var(--dsh-sidebar-inline-padding))')
     expect(scrollport?.get('scroll-padding-block')).toBeUndefined()

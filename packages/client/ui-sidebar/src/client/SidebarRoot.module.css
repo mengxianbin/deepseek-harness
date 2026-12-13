@@ -553,11 +553,13 @@
   }
 }
 
-/* Region seat: always mounted so the foot never moves. Its trailing margin
-   cancels the wide shell inset so the nested scrollbar can sit at the sidebar
-   edge; the browser restores that inset inside its own rows. */
+/* Region seat: always mounted so the foot never moves. It carries no top
+   margin: the scrollport's spacer rows below are the section's whole
+   clearance above (the browser restores the wide shell inset inside its own
+   rows), and the 4px this used to add sat on top of them as pure dead space
+   — the section never scrolls them away, so it pushed the toolbar that far
+   below the logo row for good (sidebar-head-gap-1213). */
 .scrollRegion {
-  margin-top: 4px;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -570,9 +572,9 @@
   container-type: size;
 }
 
-/* The two spacer rows below and above the section are the trailing column's
-   8px top room and the section's bottom clearance; ordinary rows do not force
-   overflow when they fit. With no navigation left in this viewport they no
+/* The two spacer rows below and above the section are the section's bottom
+   clearance and its (retired) top room; ordinary rows do not force overflow
+   when they fit. With no navigation left in this viewport they no
    longer scroll away — the section subtracts them, so the content fits exactly
    and the wheel has nothing to move the toolbar or the list top with
    (sticky-list-anchored-1206). The trailing column keeps content 8px from the
@@ -585,8 +587,14 @@
      height cap (WorkspaceBrowser `.root:not(.rail)`) — keeping the content at
      exactly the viewport height is what anchors the toolbar and the list top
      under the controls above them, instead of letting the wheel slide both up
-     10px before the rows scroll (sticky-list-anchored-1206). */
-  --dsh-sidebar-scroll-gap-top: 8px;
+     10px before the rows scroll (sticky-list-anchored-1206).
+     The top row reads 0 (sidebar-head-gap-1213): because the section
+     subtracts it, it never scrolled, so its 8px — plus the region seat's 4px
+     margin — was permanent air that held the toolbar twice as far below the
+     usage glance as the glance sits below the sidebar edge, while the list
+     below lost exactly that height. The var stays published so the section's
+     cap and the grid row keep one name each. */
+  --dsh-sidebar-scroll-gap-top: 0px;
   --dsh-sidebar-scroll-gap-bottom: 2px;
   flex: 1;
   min-height: 0;
@@ -640,10 +648,6 @@
 .collapsed .scrollArea::before,
 .collapsed .scrollArea::after {
   display: none;
-}
-
-.collapsed .scrollRegion {
-  margin-top: 0;
 }
 
 .collapsed .scrollArea {
