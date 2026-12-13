@@ -51,6 +51,7 @@
     "packages/experimental/liveshare/tests/host-restore.spec.ts",
     "packages/experimental/liveshare/tests/host-share-remote.spec.ts",
     "packages/experimental/liveshare/tests/host-viewer-capabilities.spec.ts",
+    "packages/session/session-persistence/tests/write-lane.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/experimental/inspector/scripts/devtools/source.ts",
     "packages/experimental/inspector/scripts/devtools/inputs.ts",

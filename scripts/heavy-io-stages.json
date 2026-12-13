@@ -120,19 +120,19 @@
         },
         {
           "name": "cov-1/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=1/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=1/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-2/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=2/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=2/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-3/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=3/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=3/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-4/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=4/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=4/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-merge",
@@ -153,19 +153,19 @@
       "stages": [
         {
           "name": "cov-1/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=1/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=1/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-2/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=2/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=2/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-3/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=3/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=3/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-4/4",
-          "cmd": "set DSH_COVERAGE_PARTITIONS=4&& set DSH_COVERAGE_SHARD=4/4&& pnpm run test:coverage:partitioned"
+          "cmd": "DSH_COVERAGE_PARTITIONS=4 DSH_COVERAGE_SHARD=4/4 pnpm run test:coverage:partitioned"
         },
         {
           "name": "cov-merge",
@@ -280,19 +280,19 @@
         },
         {
           "name": "web-refresh-1/4",
-          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=1/4"
+          "cmd": "DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts --shard=1/4"
         },
         {
           "name": "web-refresh-2/4",
-          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=2/4"
+          "cmd": "DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts --shard=2/4"
         },
         {
           "name": "web-refresh-3/4",
-          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=3/4"
+          "cmd": "DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts --shard=3/4"
         },
         {
           "name": "web-refresh-4/4",
-          "cmd": "set DSH_SNAPSHOT=refresh&& vitest run --config vitest.web.config.ts --shard=4/4"
+          "cmd": "DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts --shard=4/4"
         }
       ],
       "note": "env 显式带在每片 cmd 上（切片不丢刷新语义）。"
@@ -401,7 +401,7 @@
       "stages": [
         {
           "name": "doc-quick-serial",
-          "cmd": "set DSH_GATE_CONCURRENCY=1&& tsx scripts/run-gates.ts doc-quick"
+          "cmd": "DSH_GATE_CONCURRENCY=1 tsx scripts/run-gates.ts doc-quick"
         }
       ],
       "note": "闸史无账（裸面）→ 单量子档先测。 2026-12-09 回表：首跑树峰 4590MB / 单进程 711MB / maxN=56（8 并发文档聚合门 by design）→ 收 DSH_GATE_CONCURRENCY=1 串行，重测目标树峰 ≤1G。"

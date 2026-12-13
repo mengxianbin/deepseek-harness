@@ -291,27 +291,41 @@ describe('hooks-claude-code bridge — PostToolUse', () => {
 })
 
 describe('hooks-claude-code bridge — SessionStart', () => {
-  it('a SessionStart hook injects additionalContext the first request sees', async () => {
+  it('a SessionStart hook holds its context for the first real turn and never queues it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
     dirs.push(dir)
     const s = join(dir, 'start.sh')
     writeFileSync(s, '#!/usr/bin/env bash\necho \'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"project uses tabs"}}\'\n')
     chmodSync(s, 0o755)
-    // matcher 'startup' selects the startup source.
-    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: s }] }] } }))
+    // matcher 'startup' selects the startup source. posixPath: bash -c eats
+    // Windows backslashes (the win32 exclusion root cause), so the command
+    // reaches bash in POSIX form on every host.
+    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: posixPath(s) }] }] } }))
 
     const adapter = new MockAdapter([textResponse('ok')])
     const ctx = await harness(dir, adapter)
     const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
-    // session-start fires async (detached .then → agent.inject); injection now
-    // enters the next-step inbox directly and becomes a user/message only after
-    // step entry, so synchronize on the pending inbox item before sending.
-    await waitFor(() => agent.inbox.nextStep.some(message =>
-      message.content.some(block => block.type === 'text' && block.text.includes('project uses tabs'))))
+    // create() awaits the agent/created dispatch (barrier off), so the
+    // SessionStart run has settled into the hold — and the inbox is EMPTY:
+    // since empty-session-wake-1213 leg A the bridge no longer injects here.
+    // Queueing is exactly what used to make an empty session open a turn on
+    // restart just to consume hook context (session-c91b3732).
+    expect(agent.inbox.nextStep).toEqual([])
+    expect(agent.inbox.nextTurn).toEqual([])
+
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, agent)
 
+    // The held context shipped inside the first real turn's messages…
     expect(JSON.stringify(adapter.requests[0]!.messages)).toContain('project uses tabs')
+    // …recorded as a hooks-claude-code user/message (not a queued inbox item),
+    // and the queue stayed clean through the turn.
+    const log = events(agent)
+    const ctxIdx = log.findIndex(e => e.type === 'user/message' && e.data.source.kind === 'hooks-claude-code')
+    expect(ctxIdx).toBeGreaterThanOrEqual(0)
+    expect(log[ctxIdx]?.type === 'user/message'
+      && log[ctxIdx].data.content.some(b => b.type === 'text' && b.text.includes('project uses tabs'))).toBe(true)
+    expect(agent.inbox.nextStep).toEqual([])
   })
 })
 
