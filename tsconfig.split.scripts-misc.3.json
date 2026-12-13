@@ -99,7 +99,11 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/gen-module-graph.ts",
     "scripts/package-source-uses.worker.ts",
-    "scripts/cordis-yaml.ts"
+    "scripts/cordis-yaml.ts",
+    "scripts/restart-signal/signal-cli.ts",
+    "scripts/restart-signal/version-label.ts",
+    "scripts/restart-signal/signal-collect.ts",
+    "scripts/restart-signal/explain.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

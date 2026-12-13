@@ -87,7 +87,8 @@
     "scripts/gen-module-graph.ts",
     "scripts/web-snapshot-projects.ts",
     "scripts/typecheck-split.ts",
-    "scripts/workspace-batches.ts"
+    "scripts/workspace-batches.ts",
+    "scripts/restart-signal/version-label.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

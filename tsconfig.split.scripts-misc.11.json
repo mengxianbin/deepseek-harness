@@ -86,7 +86,8 @@
     "scripts/package-source-uses.worker.ts",
     "scripts/typecheck-split.ts",
     "scripts/workspace-batches.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/restart-signal/version-label.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
