@@ -3,7 +3,8 @@
  * combineVersionHash = 源码号 / host 生效号(R) / 构建期烤入三座位共用的唯一
  * 合成实现 —— 夹具锁排序无关、分隔归一、null→ABSENT、空集不撒谎;
  * formatVersionLabel 从 VersionButton 原样迁至 restart.ts（单格式器零行为改），
- * 本处只钉形状（分支首字母 + 本地时钟 YYMMDD.HHMMSS + hash8 + 脏星）。
+ * 本处只钉形状（完整分支名 + 本地时钟 YYMMDD.HHMMSS + hash8 + 脏星，
+ * 2026-12-13 改判首字母 → 完整分支名）。
  * @module scripts/restart-signal/version-label.spec
  */
 import { describe, expect, it } from 'vitest'
@@ -40,14 +41,18 @@ describe('combineVersionHash', () => {
 })
 
 describe('formatVersionLabel（自 VersionButton 原样迁移，形状钉）', () => {
-  it('输出 <分支首字母><YYMMDD.HHMMSS>-<hash8>，脏树带 *', () => {
+  it('输出 <完整分支名>-<YYMMDD.HHMMSS>-<hash8>，脏树带 *（2026-12-13 改判：首字母 → 完整分支名）', () => {
     const clean = formatVersionLabel({
       branch: 'master', time: '2026-12-12T03:19:02.442Z', hash: '36f0aff2', dirty: false,
     })
-    expect(clean).toMatch(/^[a-z]\d{6}\.\d{6}-36f0aff2$/)
+    expect(clean).toMatch(/^master-\d{6}\.\d{6}-36f0aff2$/)
     const dirty = formatVersionLabel({
       branch: 'master', time: '2026-12-12T03:19:02.442Z', hash: '36f0aff2', dirty: true,
     })
-    expect(dirty).toMatch(/^[a-z]\d{6}\.\d{6}-36f0aff2\*$/)
+    expect(dirty).toMatch(/^master-\d{6}\.\d{6}-36f0aff2\*$/)
+    // The branch name rides verbatim — a slash branch keeps every segment.
+    expect(formatVersionLabel({
+      branch: 'wt/prod-version-mgmt-1211', time: '2026-12-12T03:19:02.442Z', hash: '36f0aff2', dirty: false,
+    })).toMatch(/^wt\/prod-version-mgmt-1211-\d{6}\.\d{6}-36f0aff2$/)
   })
 })

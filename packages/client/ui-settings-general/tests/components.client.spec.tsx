@@ -689,8 +689,9 @@ describe('Version button', () => {
   // version area is a two-column grid — one row per machine source (Host,
   // Page, Build), each row hiding on its own absent leg — plus Code only where
   // its number differs from what the rows above already printed.
-  /** The number the code seat below formats to (the page row prints it here). */
-  const AGREED = 'm261212.111902-36f0aff2'
+  /** The number the code seat below formats to (the page row prints it here).
+   * 分支全名前缀（分支全名改判 2026-12-13）：`main` 分支整名进号，不再取首字母。 */
+  const AGREED = 'main-261212.111902-36f0aff2'
   /** The host leg two hours ahead of the code number (page not refreshed yet). */
   const AHEAD = 'm261212.125041-9f3e2a10'
   /** The page leg on an older build than both — neither leg is the code number. */
