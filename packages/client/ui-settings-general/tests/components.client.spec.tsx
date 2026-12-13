@@ -728,7 +728,8 @@ describe('Version button', () => {
     expect(build?.nextElementSibling).toBeNull()
     // DOM order: panelHead → vgrid version area → host row → client row.
     expect(panel.querySelector('[data-axis="host"]')?.previousElementSibling).toBe(host?.parentElement)
-    expect(within(panel).getByText(en['version.effective.host'])).toBeTruthy()
+    // `Host` now also names the axis lamp row → the label check takes all matches.
+    expect(within(panel).getAllByText(en['version.effective.host']).length).toBeGreaterThan(0)
   })
 
   it('hides every row whose own leg is absent and keeps the rest (fail-soft 缺腿行隐)', () => {
@@ -844,12 +845,12 @@ describe('Version button', () => {
       expect(dict, name).not.toHaveProperty('version.line')
       expect(Object.keys(dict).sort(), name).toEqual(Object.keys(en).sort())
     }
-    // The row labels name each source in the panel's own vocabulary (host/page/build).
+    // The row labels name each source in the panel's own vocabulary (Host/Page/Build).
     expect(zh['version.effective.host']).toBe('宿主')
     expect(zh['version.effective.page']).toBe('页面')
     expect(zh['version.build.label']).toBe('构建')
-    expect(en['version.effective.host']).toBe('host')
-    expect(en['version.effective.page']).toBe('page')
+    expect(en['version.effective.host']).toBe('Host')
+    expect(en['version.effective.page']).toBe('Page')
     expect(en['version.build.label']).toBe('Build')
   })
 })
