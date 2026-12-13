@@ -633,7 +633,7 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     // 不变量① (static): host re-folds R's own component faces through the
     // same combineVersionHash over the same frozen git seats → identical string.
     expect(state.judgment.effectiveVersion).toBe(pageLabel)
-    expect(state.judgment.effectiveVersion).toMatch(/^[a-z]\d{6}\.\d{6}-[0-9a-f]{8}$/)
+    expect(state.judgment.effectiveVersion).toMatch(/^\S+-\d{6}\.\d{6}-[0-9a-f]{8}$/)
     // 不变量③: source unmoved since the build → 生效号 == 源码号 → the
     // conditional `Code` row stays hidden (the two seats fold the same facts).
     expect(state.judgment.version).toBeDefined()
