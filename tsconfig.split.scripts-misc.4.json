@@ -96,7 +96,11 @@
     "packages/session/message-quotes/src/index.ts",
     "scripts/markdown.ts",
     "scripts/repo-files.ts",
-    "scripts/bundle-input-isolation.ts"
+    "scripts/bundle-input-isolation.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/restart-signal/version-label.ts",
+    "scripts/restart-signal/signal-collect.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import UserQuestionService, {
@@ -709,6 +709,76 @@ describe('late replies', () => {
     agent.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [steered] })
     agent.session.append('user/message', steered, { surfaceOp: 'append' })
     expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(false)
+    await ctx.fiber.dispose()
+  })
+
+  it('materializes attachment sources onto the recorded answer (ask-attach-producer-1212)', async () => {
+    const reportDir = await mkdtemp(join(tmpdir(), 'ask-attach-spec-'))
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
+    const agent = liveAgent('late-attach')
+    ctx.agents.enter(agent)
+    askInLog(agent, timedCallId)
+    continueInLog(agent, timedCallId)
+    const batch: AskUserQuestionAnswer = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
+    const bytes = Buffer.from('89504e470d0a1a0a-cafe-attach-bytes', 'utf8')
+    const source = { type: 'image' as const, mediaType: 'image/png' as const, data: bytes.toString('base64'), name: 'shot.png' }
+
+    expect(ctx.userQuestions.answer(agent, timedCallId, batch, [source])).toBe(true)
+
+    // The recorded envelope carries the host-materialized attachment; the
+    // incoming batch object itself is never mutated and no source bytes leak
+    // into the record.
+    const steered = agent.steer.mock.calls[0]![0]
+    const envelope = replyText(steered) as {
+      answers: { attachments?: { path: string; name?: string; mimeType?: string }[] }[]
+    }
+    const [attachment] = envelope.answers[0]?.attachments ?? []
+    expect(attachment).toBeDefined()
+    const path = attachment!.path
+    expect(isAbsolute(path)).toBe(true)
+    expect(path.startsWith(join(reportDir, String(agent.session.id)))).toBe(true)
+    expect(attachment!.mimeType).toBe('image/png')
+    expect(attachment!.name).toBe('shot.png')
+    expect(await readFile(path)).toEqual(bytes)
+    expect(batch.answers[0]?.attachments).toBeUndefined()
+    expect(JSON.stringify(envelope.answers)).not.toContain(bytes.toString('base64'))
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses attachment sources on a batch that is not exactly one question (ask-attach-producer-1212)', async () => {
+    const reportDir = await mkdtemp(join(tmpdir(), 'ask-attach-spec-'))
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
+    const agent = liveAgent('late-attach-multi')
+    ctx.agents.enter(agent)
+    const multiQuestions = [...timedQuestions, { id: 'extra', question: 'More?', options: [{ label: 'yes' }] }]
+    agent.session.append('turn/start', { turn: 1 })
+    agent.session.append('step/start', { turn: 1, step: 1 })
+    agent.session.append('request/header', {
+      header: { config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' }, tools: [timedToolSchema] },
+      reason: 'initial',
+    })
+    agent.session.append('tool/call', {
+      turn: 1, step: 1, callId: timedCallId, name: 'ask_user_question',
+      arguments: JSON.stringify({ questions: multiQuestions }),
+    })
+    continueInLog(agent, timedCallId)
+    const batch = {
+      answers: [
+        { id: 'scope', selected: ['Tool only'] },
+        { id: 'extra', selected: ['yes'] },
+      ],
+    }
+    const source = { type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=' }
+
+    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch, [source]))
+      .toThrow(expect.objectContaining({ code: 'BAD_ANSWER' }))
+    expect(agent.steer).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
 

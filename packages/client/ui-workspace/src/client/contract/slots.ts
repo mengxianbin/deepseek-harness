@@ -338,10 +338,9 @@ export type WorkspaceBrowserInjected = {
   settleWorkspaceAction: () => void
   hooks: DirectoryPickingInjected['hooks'] & {
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
-    /** 分期4（abcd-1206 会话筛选）：⋯ 菜单「视图选项」入口的开面板信号——
-     *  host→浏览器的自增计数（每点一次 +1）；浏览器只响应挂载后的增量，
-     *  挂载时已有值不误开。过滤态只活内存（裁定③），本钩子只管开关面板。 */
-    viewOptionsRequest: HostObservable<number>
+    // view-options-split-1210：原「⋯ 菜单视图选项入口」的开面板信号
+    // （viewOptionsRequest）已随入口重构摘除——区级 VO 行尾常驻锚钮自持面板态，
+    // 总控 VO 收进工具行 ⋯ 菜单（本地态），host→浏览器信号链无生产者。
     contextMenuTarget: HostObservable<ContextMenuTarget | null>
     /**
      * Fixed Host facts, reached through a hook rather than injected as values:

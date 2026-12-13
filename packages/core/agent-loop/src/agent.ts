@@ -356,6 +356,19 @@ export class ReactLoopAgent implements Agent {
     this.loopCtx.agents.withInitiator(this, () => this.kick()).then(driver.resolve, driver.reject)
   }
 
+  /**
+   * Reopen the durable input a process resume found still queued. The queue
+   * survives a restart but its wake does not: `send`'s latch and the
+   * maintenance replay both live in this driver's phase, so a resumed session
+   * would otherwise hold queued `next-step` / `next-turn` input until the next
+   * message arrives to send one. Callers judge the queue first (the resume
+   * path does, on the durable fold, before initialization) and pace the call
+   * on the resume-wake ramp; an empty or since-drained queue opens no turn.
+   */
+  resumeWake(): void {
+    if (this.inbox.hasPending) this.wakeDriver()
+  }
+
   async whenIdle(): Promise<void> {
     let activity: Promise<void>
     do {

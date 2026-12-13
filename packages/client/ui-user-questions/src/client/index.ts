@@ -26,11 +26,11 @@ import type { InboxWireState } from '@deepseek-ai/dsh-agent/types'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ComposerChainProps, QuestionAnswerSink, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ComposerChainProps, QuestionAnswerSink, SubmitAttachment, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PendingInteractionPublisher } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TypertClientEventListener } from '@deepseek-ai/dsh-typert-protocol'
-import type { AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the slash-pipeline service face resolved as `inputTriggers`.
@@ -46,7 +46,7 @@ import {
 } from './contract/slots.ts'
 import { createQuestionDraftStore } from './draft-store.ts'
 import { QuestionComposer, intentSurfaceOf } from './QuestionComposer.tsx'
-import { answeredQuestionDefinition, questionReplyDefinition } from './question-reply.ts'
+import { answeredQuestionDefinition, queuedQuestionReplyDefinition, questionReplyDefinition } from './question-reply.ts'
 import { QuestionReplyView } from './QuestionReplyView.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type QuestionKey } from './locales.ts'
 
@@ -294,7 +294,7 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
     return result.value
   }
   const rpcFor = (sessionId: SessionId, callId: ToolCallId): QuestionRpcChannel => ({
-    answer: async answer => unwrap(await ctx.remote.userQuestions.answer(sessionId, callId, answer)),
+    answer: async (answer, sources) => unwrap(await ctx.remote.userQuestions.answer(sessionId, callId, answer, sources)),
   })
 
   const reconcile = (): void => {
@@ -446,10 +446,13 @@ export function apply(ctx: ClientContext): void {
    * this before the ordinary message path, so a typed-and-sent draft while an
    * intent-less question owns the Session IS that question's answer. Assembly
    * stays here, on the presentation side — the BAD_ANSWER contract itself
-   * (one entry per question, batch text as `note`) is untouched.
+   * (one entry per question, batch text as `note`) is untouched. The hub sends
+   * a draft's attachments as the ordinary message that follows this answer,
+   * so a blank draft here is an attachments-only send: it records the skip
+   * shape rather than an empty-string text field.
    */
   const disposeAnswerSink = ctx.reflect.provide('questionAnswerSink', {
-    answer: async (sessionId: SessionId, text: string): Promise<SubmitOutcome | null> => {
+    answer: async (sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null> => {
       const pending = ctx.uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction
       if (!(pending instanceof PendingQuestion)) return null
       // The card presentations keep their own answer surface; only the
@@ -457,21 +460,32 @@ export function apply(ctx: ClientContext): void {
       if (intentSurfaceOf(pending.questions).kind !== 'native') return null
       const questions = pending.questions
       const [first] = questions
+      const blank = text.trim() === ''
       // BAD_ANSWER: every question exactly once. A single question carries the
       // text as its `custom`; a batch lifts it to the batch-level `note` and
-      // leaves one empty entry per question.
+      // leaves one empty entry per question. A blank draft fills neither text
+      // field, so the batch stays the skip shape.
       const answers = questions.length === 1 && first !== undefined
-        ? [{ id: first.id, selected: [], custom: text }]
+        ? [{ id: first.id, selected: [], ...(blank ? {} : { custom: text }) }]
         : questions.map(item => ({ id: item.id, selected: [] }))
       const answer: QuestionAnswer = {
         answers,
-        ...(questions.length === 1 ? {} : { note: text }),
+        ...(questions.length === 1 || blank ? {} : { note: text }),
       }
+      // ask-attach-producer-1212: only a single-question batch records
+      // attachment sources (image bytes only — file receipts keep riding the
+      // message face), matching the Host's single-question materialization rule.
+      const sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined =
+        attachments !== undefined && questions.length === 1 && first !== undefined
+          ? attachments.flatMap(item => item.type === 'image'
+            ? [{ type: 'image' as const, mediaType: item.mediaType, data: item.data, ...(item.name === undefined ? {} : { name: item.name }) }]
+            : [])
+          : undefined
       // The external-store render can lag the carrier as a continued call
       // re-arms: read the channel answer() uses in this same event turn.
       const channel = pending.snapshot().channel
       try {
-        await pending.answer(answer)
+        await pending.answer(answer, sources)
         if (channel === 'rpc') await pending.dismiss().catch(() => undefined)
         return { kind: 'success' }
       } catch (cause: unknown) {
@@ -520,6 +534,8 @@ export function apply(ctx: ClientContext): void {
   ))
   ctx.uiConversation.events.register(questionReplyDefinition)
   ctx.uiConversation.events.register(answeredQuestionDefinition)
+  // Queued replies render from their durable inbox splice (ask-answer-immediate-1212).
+  ctx.uiConversation.events.register(queuedQuestionReplyDefinition)
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'question-reply',

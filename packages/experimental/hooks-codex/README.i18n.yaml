@@ -9,8 +9,8 @@
   en: 99fdfc9d35118255
   zh: 4b4d11c3b20b6b96
 /deepseek-ai-dsh-hooks-codex/summary:
-  en: e02e93d326449402
-  zh: 5de5f527d2182537
+  en: d975e37690f37dbe
+  zh: 9cd8d56560cc20a0
 /deepseek-ai-dsh-hooks-codex/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -24,8 +24,8 @@
   en: 2b8374fe112d8125
   zh: 9067b8cb714e911b
 /deepseek-ai-dsh-hooks-codex/use-this-package/what-your-hooks-can-do:
-  en: dee90142e7e87214
-  zh: 8d83d7e0208ba1ef
+  en: aa6140cf3dbdc8aa
+  zh: b5a556fddd8fa163
 /deepseek-ai-dsh-hooks-codex/use-this-package/how-hooks-run-and-fail:
   en: f373e44302e514d0
   zh: 7fc88478ec7047a4
@@ -33,14 +33,14 @@
   en: d33ddd080880b3f5
   zh: 64328f5239c26752
 /deepseek-ai-dsh-hooks-codex/understand-the-implementation/hook-point-mapping:
-  en: 755ca39231841ffc
-  zh: 30e793dfaf11a336
+  en: 386543afd4793a01
+  zh: 0363c98263587207
 /deepseek-ai-dsh-hooks-codex/understand-the-implementation/payloads-and-environment:
-  en: 542413d7e8cfeaf4
-  zh: 3b5d0d3fdd0231f2
+  en: e021be91d72e297e
+  zh: 597c5de1b9a25106
 /deepseek-ai-dsh-hooks-codex/understand-the-implementation/matcher-subjects-and-serial-execution:
-  en: fd52c0eb70bf0094
-  zh: 6415f109fbd763d3
+  en: ce4ce8b1fd13cb42
+  zh: f74dadd1890db6f9
 /deepseek-ai-dsh-hooks-codex/understand-the-implementation/detached-runs-and-disposal:
   en: b45f1eafa8f4f467
   zh: a073a76e1d7670e6
@@ -48,8 +48,8 @@
   en: 6f882aab3d924115
   zh: 7ed83a6d16a22c77
 /deepseek-ai-dsh-hooks-codex/understand-the-implementation/source-map:
-  en: 8f74796cf859a750
-  zh: be4dd22dccba1782
+  en: 4b7dda5f7851f2a3
+  zh: 0a75785e94c976cb
 /deepseek-ai-dsh-hooks-codex/further-exploration:
   en: 2298004b8b8cd0e7
   zh: 788909ae6196ca7a
@@ -60,8 +60,8 @@
   en: 7b2f5028dacd7146
   zh: e4d226735f7abfc2
 /deepseek-ai-dsh-hooks-codex/model-experience/hook-provided-context/what-the-model-sees:
-  en: 3f94df641a34a437
-  zh: 21bc5823229dbb6c
+  en: bdb0cb5508453425
+  zh: c085df723d328c6a
 /deepseek-ai-dsh-hooks-codex/model-experience/hook-provided-context/token-effect:
   en: b70e3524b160cd63
   zh: e1011ee18d1bf12b
@@ -81,8 +81,8 @@
   en: f84fa6c0511cd113
   zh: f6ce9cdd47a72684
 /deepseek-ai-dsh-hooks-codex/known-limitations-and-deferred-work:
-  en: 11c88847e78bdbc5
-  zh: dea334c689116d0f
+  en: 1059f8f0b316571c
+  zh: 6acdfdbb995748ba
 /deepseek-ai-dsh-hooks-codex/known-limitations-and-deferred-work/dev-note:
   en: 5f03857c3bb6834a
   zh: 54f485d08db9020f

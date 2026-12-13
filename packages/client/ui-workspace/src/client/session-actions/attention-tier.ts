@@ -154,5 +154,10 @@ export function useAttentionTier(sessionId: string): AttentionTier {
 export function stampAttentionTier(sessionId: string, tier: AttentionTier): Promise<boolean> {
   const src = source
   const refresh = src === undefined ? undefined : (): unknown => src.refresh?.()
-  return setSessionAttentionTier(sessionId, tier, refresh === undefined ? undefined : { refresh })
+  // Audit face (attention-tier-audit-1210): the row chip names itself on the
+  // wire so the Host's access line attributes the stamp to this control.
+  return setSessionAttentionTier(sessionId, tier, {
+    ...(refresh === undefined ? {} : { refresh }),
+    source: 'ui-workspace/row-chip',
+  })
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseClaudeCodeConfig, substituteCommand } from '@deepseek-ai/dsh-hooks-claude-code/src/config.ts'
+import { CLAUDE_EVENTS, parseClaudeCodeConfig, substituteCommand } from '@deepseek-ai/dsh-hooks-claude-code/src/config.ts'
 
 describe('substituteCommand', () => {
   it('replaces CLAUDE_PLUGIN_ROOT and CLAUDE_PROJECT_DIR (all occurrences)', () => {
@@ -19,6 +19,18 @@ describe('parseClaudeCodeConfig', () => {
     const wrapped = parseClaudeCodeConfig({ hooks: groups })
     expect(bare.config).toEqual(wrapped.config)
     expect(bare.config.PreToolUse).toEqual([{ matcher: 'Bash', hooks: [{ command: 'x.sh' }] }])
+  })
+
+  it('runs the compaction events and keeps their trigger matcher (supported event table)', () => {
+    expect(CLAUDE_EVENTS).toContain('PreCompact')
+    expect(CLAUDE_EVENTS).toContain('PostCompact')
+    const { config } = parseClaudeCodeConfig({
+      PreCompact: [{ matcher: 'manual', hooks: [{ type: 'command', command: 'pre.sh' }] }],
+      PostCompact: [{ matcher: 'auto', hooks: [{ type: 'command', command: 'post.sh' }] }],
+    })
+    // The reference tool filters both events on `trigger`, so matcher fields survive parsing.
+    expect(config.PreCompact).toEqual([{ matcher: 'manual', hooks: [{ command: 'pre.sh' }] }])
+    expect(config.PostCompact).toEqual([{ matcher: 'auto', hooks: [{ command: 'post.sh' }] }])
   })
 
   it('carries timeout → timeoutSec and substitutes the command', () => {

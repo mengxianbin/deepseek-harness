@@ -26,8 +26,7 @@ import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-con
 import css from './SettingsRoot.module.css'
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator.tsx'
 import { EventLoopFramePill } from './EventLoopFramePill.tsx'
-import { RestartServerButton } from './RestartServerButton.tsx'
-import { ServerStartedAt } from './ServerStartedAt.tsx'
+import { VersionButton } from './VersionButton.tsx'
 
 const RECOVERY_CONFIRMATION_MS = 2_000
 
@@ -257,21 +256,29 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             {renderSlot('settings.trigger', { wide })}
           </button>
         </Tooltip> })}
-        {/* Server start stamp (server-started-at-1117): wide column only,
-            and only while the connection carries a fresh answer — during an
-            outage the previous instant may already belong to a dead process,
-            so the row hides it rather than implying continuity. */}
-        {wide && connectionState === 'connected' && (
-          <ServerStartedAt t={t} startedAt={serverStartedAt} />
-        )}
-        {/* Frame-interval pill (event-loop-frame-pill-1123): wide column only,
-            beside the gear like the start stamp. It owns its fail-soft — no
-            probe answer renders nothing — so it needs no connection gate, and
-            it rides the System-health pull chain (no new polling). */}
-        {wide && <EventLoopFramePill t={t} />}
-        <RestartServerButton
+        {/* Frame-interval pill (event-loop-frame-pill-1123): beside the gear in
+            the wide column, and — rail-frame-pill-1213 — the compact lamp face
+            in the collapsed rail, so the rail keeps the lamp instead of
+            dropping it on collapse. The DOM declares it BEFORE the version
+            control, which is the ruled order (帧延迟灯 above 版本灯): rendering
+            it unconditionally lands the rail in that order and pushes the
+            version control down on its own, with no reordering here. It owns
+            its fail-soft — no probe answer renders nothing — so it needs no
+            connection gate, and it rides the System-health pull chain (no new
+            polling). The version button and the retired start stamp's seat live
+            in the version control (prod-version-mgmt-1211 P1). */}
+        <EventLoopFramePill t={t} wide={wide} />
+        <VersionButton
           t={t} wide={wide} configured={restartConfigured} runningSessions={restartRunningSessions}
-          signal={restartSignal} />
+          signal={restartSignal}
+          // E案 生效版本: the Host's effective label rides the signal view
+          // (contract seat `effectiveVersion`, already formatted); the page
+          // leg is baked into the bundle and read inside the button.
+          effectiveVersion={restartSignal?.effectiveVersion}
+          // Server start stamp seat (server-started-at-1117, moved off the row):
+          // only while the connection carries a fresh answer — during an
+          // outage the previous instant may already belong to a dead process.
+          startedAt={connectionState === 'connected' ? serverStartedAt : undefined} />
         <ConnectionIndicator
           state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
           disconnectedLabel={t('connection.error')}

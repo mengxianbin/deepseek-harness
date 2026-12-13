@@ -101,8 +101,9 @@ describe('Workspace header actions under the page access snapshot', () => {
       const target = { kind: 'workspace' as const, value: { workspaceId: WORKSPACE, path: '/projects/project', displayTitle: 'Project' } }
       const deniedMenu = runtime.ctx.contextMenus.resolve(target)
       await deniedMenu.ready
-      // 视图选项（abcd-1206 分期4）是纯客户端视图动作、无访问门槛——拒权下菜单只剩它。
-      expect(deniedMenu.source.getSnapshot().map(item => item.id)).toEqual(['workspace.viewOptions/viewOptions'])
+      // view-options-split-1210：view options入口已出行 ⋯ 菜单（区级 VO 行尾常驻）——
+      // 拒权下 workspace 菜单为空（rename/delete 均无门槛外的常驻项）。
+      expect(deniedMenu.source.getSnapshot().map(item => item.id)).toEqual([])
       deniedMenu.dispose()
       expect(header.getAttribute('draggable')).toBe('false')
 
@@ -122,7 +123,7 @@ describe('Workspace header actions under the page access snapshot', () => {
 
       const grantedMenu = runtime.ctx.contextMenus.resolve(target)
       await grantedMenu.ready
-      expect(grantedMenu.source.getSnapshot().map(item => item.id)).toEqual(['workspace.viewOptions/viewOptions', 'workspace.rename/rename'])
+      expect(grantedMenu.source.getSnapshot().map(item => item.id)).toEqual(['workspace.rename/rename'])
       act(() => { access.replace({ type: 'baseline', owner: false, grants: [] }) })
       grantedMenu.select('workspace.rename/rename')
       expect(screen.queryByRole('dialog')).toBeNull()

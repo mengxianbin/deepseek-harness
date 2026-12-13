@@ -33,14 +33,15 @@ describe('Turn tail slot spacing', () => {
     expect(view).toMatch(new RegExp(String.raw`:not\(\.running\):not\(\[data-submission-echo\], \[data-pending-steering\]\):not\(${marked}\]\)\)\s*\{\s*--dsh-chat-flow-gap:\s*16px;`))
   })
 
-  it('keeps echoes after a running Turn\'s empty control at the input gap', () => {
+  it('keeps echoes after a running Turn\'s number-only header at the input gap', () => {
     const view = read('ChatView.module.css')
     const header = view.slice(view.indexOf('/* The Turn header has 16px clearance'))
     const rule = header.slice(0, header.indexOf('}') + 1)
     const empty = String.raw`:empty, :has(> [data-slot="conversation.chat.node"]:empty)`
-    // A visible control keeps its 16px clearance for every following row, echoes included.
-    expect(rule).toContain(String.raw`[data-chat-flow-kind="turn-process"]:not(${empty}) + :not([hidden])`)
-    // After any control, including an empty running one, the 16px clearance skips local echoes,
+    // Only the settled duration control keeps its 16px clearance for every following row,
+    // echoes included; the running header carries only its number and grants nothing.
+    expect(rule).toContain(String.raw`[data-chat-flow-kind="turn-process"]:has([data-turn-process]) + :not([hidden])`)
+    // After any control, including the running number-only one, the 16px clearance skips local echoes,
     // which stay at the input gap until their durable rows replace them.
     expect(rule).toContain(String.raw`[data-chat-flow-kind="turn-process"] + :not([hidden]):not(.flowItem:is(${empty}))`
       + ':not(.running):not([data-submission-echo], [data-pending-steering])')

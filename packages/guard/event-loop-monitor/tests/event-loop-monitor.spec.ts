@@ -2,17 +2,21 @@
  * Coverage for the thin-shell @deepseek-ai/dsh-event-loop-monitor
  * (m-note design `event-loop-monitor-offproc-design-1123.md` §六 stages
  * 2–3; user ruling 2026-11-24): the probe serves the external sampler's
- * state file behind the loopback fence — a fresh file passes its bytes
- * through verbatim (200), a missing / unparseable / not-an-object /
- * stale file answers 503 `{"ok":false,"error":"stale"}` (fail-soft:
- * consumers read any non-200 as absent), non-loopback callers get 403
- * before anything else, non-GET gets 405 with `allow: GET`, `disable`
- * keeps the route unregistered, and the judgment values stay the design
- * §二 60 s / 250 ms / 2000 ms (zero change).
+ * state file behind the loopback fence — a fresh file answers 200,
+ * byte-for-byte verbatim when no rolling readout applies and with the
+ * seven display fields of a fresh `<dsh-home>/event-loop-roll.json`
+ * overlaid when one does (event-loop-roll-1213; a missing / stale /
+ * malformed roll always falls back to the verbatim bytes), a missing /
+ * unparseable / not-an-object / stale state file answers 503
+ * `{"ok":false,"error":"stale"}` (fail-soft: consumers read any non-200
+ * as absent), non-loopback callers get 403 before anything else, non-GET
+ * gets 405 with `allow: GET`, `disable` keeps the route unregistered, and
+ * the judgment values stay the design §二 60 s / 250 ms / 2000 ms (zero
+ * change).
  *
- * The state file resolves through `dshHomePath`, so every test points
- * `DSH_HOME` at a throwaway temp directory: nothing here can stamp the
- * real `~/.dsh/event-loop-state.json`.
+ * The state and roll files resolve through `dshHomePath`, so every test
+ * points `DSH_HOME` at a throwaway temp directory: nothing here can stamp
+ * the real `~/.dsh/event-loop-state.json` or `~/.dsh/event-loop-roll.json`.
  */
 
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -87,6 +91,32 @@ function stateFixture(overrides: Record<string, unknown> = {}): Record<string, u
 function writeState(body: unknown, options: { mtimeAgoSec?: number } = {}): string {
   const raw = typeof body === 'string' ? body : JSON.stringify(body)
   const file = join(tempHome, eventLoopMonitor.STATE_FILE)
+  writeFileSync(file, raw)
+  if (options.mtimeAgoSec !== undefined) {
+    const past = new Date(Date.now() - options.mtimeAgoSec * 1000)
+    utimesSync(file, past, past)
+  }
+  return raw
+}
+
+/** The seven display fields the sampler's rolling readout carries (roll contract, `event-loop-roll-1213`). */
+function rollFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    at: Date.now() - 400,
+    p50: 5,
+    p99: 123,
+    max: 456,
+    mean: 33,
+    light: 'yellow',
+    dataMs: 123,
+    ...overrides,
+  }
+}
+
+/** Write the roll file into the throwaway `DSH_HOME`, optionally back-dating its mtime. */
+function writeRoll(body: unknown, options: { mtimeAgoSec?: number } = {}): string {
+  const raw = typeof body === 'string' ? body : JSON.stringify(body)
+  const file = join(tempHome, eventLoopMonitor.ROLL_FILE)
   writeFileSync(file, raw)
   if (options.mtimeAgoSec !== undefined) {
     const past = new Date(Date.now() - options.mtimeAgoSec * 1000)
@@ -180,6 +210,82 @@ describe('GET /api/event-loop/state — fresh state file passes through (200)', 
   })
 })
 
+describe('roll overlay (event-loop-roll-1213) — seven display fields over a fresh state', () => {
+  it('overlays a fresh roll\'s seven display fields and keeps every state-only field (200)', async () => {
+    const state = stateFixture()
+    const roll = rollFixture({ at: 1_795_400_000_999 })
+    writeState(state)
+    writeRoll(roll)
+    const { probe } = await setupProbe({})
+    const { status, body } = await probe()
+    expect(status).toBe(200)
+    const parsed = JSON.parse(body) as Record<string, unknown>
+    // The seven display fields are the roll's rolling readout.
+    expect(parsed.at).toBe(1_795_400_000_999)
+    expect(parsed.p50).toBe(5)
+    expect(parsed.p99).toBe(123)
+    expect(parsed.max).toBe(456)
+    expect(parsed.mean).toBe(33)
+    expect(parsed.light).toBe('yellow')
+    expect(parsed.dataMs).toBe(123)
+    // Everything else is still the state file's own (60 s window accounting).
+    expect(parsed.windowSec).toBe(state.windowSec)
+    expect(parsed.elu).toBe(state.elu)
+    expect(parsed.consecutiveOver).toBe(state.consecutiveOver)
+    expect(parsed.consecutiveNormal).toBe(state.consecutiveNormal)
+    expect(parsed.overWindows).toBe(state.overWindows)
+    expect(parsed.history).toEqual(state.history)
+    expect(parsed.attribution).toEqual(state.attribution)
+    expect(parsed.unattributed).toEqual(state.unattributed)
+    expect(parsed.events).toEqual(state.events)
+    // 16-key shape and key order are untouched: overlay writes existing keys only.
+    expect(Object.keys(parsed)).toEqual([...STATE_SHAPE_KEYS])
+    // Response contract stays identical.
+    expect(typeof parsed.elu).toBe('number')
+    expect(Array.isArray(parsed.history)).toBe(true)
+  })
+
+  it('passes the state bytes verbatim when the roll file is missing', async () => {
+    const raw = writeState(stateFixture())
+    const { probe } = await setupProbe({})
+    const { status, body } = await probe()
+    expect(status).toBe(200)
+    expect(body).toBe(raw)
+  })
+
+  it('passes the state bytes verbatim when the roll mtime is older than ROLL_FRESH_MS', async () => {
+    const raw = writeState(stateFixture())
+    writeRoll(rollFixture(), { mtimeAgoSec: eventLoopMonitor.ROLL_FRESH_MS / 1000 + 1 })
+    const { probe } = await setupProbe({})
+    const { status, body } = await probe()
+    expect(status).toBe(200)
+    expect(body).toBe(raw)
+  })
+
+  it.each([
+    ['a roll that is not a JSON object', '[1,2,3]'],
+    ['unparseable roll JSON', 'not json at all'],
+    ['an illegal light', JSON.stringify(rollFixture({ light: 'blue' }))],
+    ['a non-numeric at', JSON.stringify(rollFixture({ at: 'yesterday' }))],
+  ])('passes the state bytes verbatim when the roll carries %s', async (_label, rollBody) => {
+    const raw = writeState(stateFixture())
+    writeRoll(rollBody)
+    const { probe } = await setupProbe({})
+    const { status, body } = await probe()
+    expect(status).toBe(200)
+    expect(body).toBe(raw)
+  })
+
+  it('still answers 503 when the state file is stale, whatever the roll says', async () => {
+    writeState(stateFixture(), { mtimeAgoSec: 121 })
+    writeRoll(rollFixture())
+    const { probe } = await setupProbe({})
+    const { status, body } = await probe()
+    expect(status).toBe(503)
+    expect(JSON.parse(body)).toEqual(eventLoopMonitor.STALE_BODY)
+  })
+})
+
 describe('GET /api/event-loop/state — stale or absent answers 503 (fail-soft)', () => {
   it('answers stale when the file outlived twice its window', async () => {
     writeState(stateFixture(), { mtimeAgoSec: 121 })
@@ -263,5 +369,10 @@ describe('judgment values and contract constants (zero change, design §二)', (
     // Four-slice attribution contract (stall-rootcause-1123 added `sweep`;
     // the external sampler's rows follow this order).
     expect(eventLoopMonitor.SLICE_NAMES).toEqual(['list', 'migration', 'zstd', 'sweep'])
+  })
+
+  it('keeps the roll file name and its freshness bound (event-loop-roll-1213)', () => {
+    expect(eventLoopMonitor.ROLL_FILE).toBe('event-loop-roll.json')
+    expect(eventLoopMonitor.ROLL_FRESH_MS).toBe(5_000)
   })
 })

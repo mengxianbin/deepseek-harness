@@ -67,7 +67,15 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/repo-files.ts",
     "scripts/package-dependency-policy.ts",
-    "scripts/package-source-uses.worker.ts"
+    "scripts/package-source-uses.worker.ts",
+    "scripts/die-log.ts",
+    "scripts/heavy-io-gate.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/heavy-io-stage-plan.ts",
+    "scripts/heavy-io-freeze.ts",
+    "scripts/heavy-io-queue.ts",
+    "scripts/workspace-package-globs.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

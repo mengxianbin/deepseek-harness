@@ -360,12 +360,13 @@ describe('apply', () => {
     expect(b.pending.getSnapshot()).toEqual([])
   })
 
-  it('registers the late-reply conversation node with the conversation runtime', async () => {
+  it('registers the late-reply conversation nodes with the conversation runtime', async () => {
     const b = await bench()
 
-    expect(b.registerNode).toHaveBeenCalledTimes(2)
+    expect(b.registerNode).toHaveBeenCalledTimes(3)
     expect(b.registerNode.mock.calls[0]![0]).toMatchObject({ kind: 'user-question-reply', target: 'chat' })
     expect(b.registerNode.mock.calls[1]![0]).toMatchObject({ kind: 'answered-user-question', target: 'chat' })
+    expect(b.registerNode.mock.calls[2]![0]).toMatchObject({ kind: 'queued-question-reply', target: 'chat' })
     expect(b.slots.entries('conversation.chat.node').map(entry => entry.options.key)).toEqual(['question-reply'])
   })
 
@@ -620,7 +621,7 @@ describe('apply', () => {
     expect(card.liveKeys()).toEqual(cards.map(item => item.key))
 
     await card.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
 
     b.remoteQuestions.answer.mockResolvedValueOnce({ ok: true, value: false })
     await expect(card.answer(ANSWER)).rejects.toThrow(/no longer answerable/)
@@ -640,7 +641,7 @@ describe('apply', () => {
     const earlier = b.pending.getSnapshot().find(card => card.callId === CALL)!
     expect(earlier.snapshot()).toMatchObject({ state: 'continued', channel: 'rpc' })
     await earlier.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
     expect(currentCard.snapshot().channel).toBe('waterfall')
 
     await currentCard.answer(ANSWER)
@@ -854,6 +855,42 @@ describe('questionAnswerSink', () => {
       await expect(result).resolves.toEqual({
         answers: [{ id: 'first', selected: [] }, { id: 'second', selected: [] }],
         note: 'the answer',
+      })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('leaves both text fields out for a blank draft (an attachments-only send)', async () => {
+    const b = await bench()
+    try {
+      const single = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      // A blank draft carries no text: no `custom` on a single question, so
+      // the batch stays the skip shape instead of recording an empty string.
+      await expect(sink.answer(SESSION_ID, '   ')).resolves.toEqual({ kind: 'success' })
+      await expect(single).resolves.toEqual({ answers: [{ id: 'mode', selected: [] }] })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('lifts no note for a blank draft on a multi-question request', async () => {
+    const b = await bench()
+    try {
+      const questions = [
+        { id: 'first', question: 'First?' },
+        { id: 'second', question: 'Second?' },
+      ]
+      const result = b.invoke(b.agent, { questions }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      await expect(sink.answer(SESSION_ID, '')).resolves.toEqual({ kind: 'success' })
+      await expect(result).resolves.toEqual({
+        answers: [{ id: 'first', selected: [] }, { id: 'second', selected: [] }],
       })
     } finally {
       await b.fiber.dispose()

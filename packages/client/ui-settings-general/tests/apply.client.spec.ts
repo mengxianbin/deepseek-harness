@@ -348,7 +348,9 @@ describe('ui-settings-general apply', () => {
     // The flow's recheck rides the page's fetch; stub it before boot so the
     // boot recheck and the push-triggered recheck are both observable. Only
     // recheck-route calls are counted — other plugins may share the surface.
-    const fetchSpy = vi.fn(async (_input: string, _init?: unknown) => ({ ok: true, status: 200, json: async () => ({ state: 'OK' }) }))
+    // Two-axis wire (prod-version-mgmt-1211 P1): both axes are required, so a
+    // flat `{state}` body would be rejected as malformed.
+    const fetchSpy = vi.fn(async (_input: string, _init?: unknown) => ({ ok: true, status: 200, json: async () => ({ host: { state: 'OK' }, client: { state: 'OK' } }) }))
     vi.stubGlobal('fetch', fetchSpy)
     onTestFinished(() => { vi.unstubAllGlobals() })
     const rechecks = () => fetchSpy.mock.calls.filter(call => call[0] === '/api/restart-signal/state')

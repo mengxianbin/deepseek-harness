@@ -517,6 +517,38 @@ function printQuanta(root: string, mode: CliMode, forceCold: boolean): void {
 }
 
 /**
+ * Create this run's quantum scratch directory and keep it **non-empty** for the whole
+ * build (sweep-quanta-race-1211).
+ *
+ * The `.tmp` sweeper (m-note `scripts/dsh/duty-inventory.py` `sweep_tmp_root`, one tick
+ * ≈20min) rmdirs **any** empty directory it meets: no age exemption, no owner check. A
+ * quantum leaves `crp-quanta/<pid>` empty for its entire duration — the spec file is
+ * unlinked at quantum start (`runQuantum`) and `result-N.json` only lands at quantum end
+ * — so a sweep tick used to delete the directory out from under a running build and the
+ * result write died with ENOENT (measured 2026-12-10 23:13:43 / 23:33:58 CST: journal
+ * `[sweep] 删除空目录 …crp-quanta\{8256,13936}` ↔ `build:lib` rc=1).
+ *
+ * A permanent `keep` file makes `os.rmdir` fail for the whole build (non-empty = alive —
+ * the same mechanism the discovering session's per-second sentinel used, now owned by the
+ * builder instead of by a session, so it cannot outlive its inventor). It leaves together
+ * with `runDir` in `runBatched`'s `finally`; a crashed build's leftover is reclaimed by
+ * the sweeper once the file ages past its 30d file threshold. The mkdir→keep window is
+ * closed by a bounded retry so even that microsecond race cannot strand the build.
+ * @param runDir - Absolute path of the `.tmp/crp-quanta/<pid>` directory to create.
+ */
+function createRunDir(runDir: string): void {
+  for (let attempt = 0; ; attempt++) {
+    mkdirSync(runDir, { recursive: true })
+    try {
+      writeFileSync(resolve(runDir, 'keep'), '', 'utf8')
+      return
+    } catch (error) {
+      if (attempt >= 2 || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+}
+
+/**
  * Run one mode as a serial chain of quantum children.
  *
  * The driver itself never takes the lock: every child queues on its own, so
@@ -531,7 +563,7 @@ function printQuanta(root: string, mode: CliMode, forceCold: boolean): void {
 function runBatched(root: string, mode: CliMode, forceCold: boolean): void {
   const quanta = quantaForMode(root, mode, forceCold)
   const runDir = resolve(root, '.tmp', 'crp-quanta', String(process.pid))
-  mkdirSync(runDir, { recursive: true })
+  createRunDir(runDir)
   const command = `tsx scripts/compile-referenced-projects.ts ${mode}`
   console.log(`[build:lib] ${mode}: ${String(quanta.length)} quanta (lib-shard-1209 分批)`)
   const startedAt = Date.now()

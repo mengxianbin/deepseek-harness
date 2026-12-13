@@ -84,6 +84,23 @@ function conversationTarget(
   return completeRoute(answered ?? undefined) ?? routedTarget(agent.session) ?? completeRoute(agent.options)
 }
 
+/**
+ * Dispatch one compaction seam and contain listener failures: the seams are
+ * observer channels (the `PreCompact` / `PostCompact` hook windows), so a
+ * throwing listener reports loudly on the log and leaves the transaction
+ * running instead of failing the compaction.
+ * @param ctx - context whose event bus carries the seam.
+ * @param what - the seam event name, included in the failure report.
+ * @param dispatch - the awaited `ctx.parallel` call for that event.
+ */
+async function containSeam(ctx: Context, what: string, dispatch: () => Promise<void>): Promise<void> {
+  try {
+    await dispatch()
+  } catch (error: unknown) {
+    ctx.logger.warn(`compaction-basic: ${what} listener failed: ${String(error)}`)
+  }
+}
+
 const thresholdRatioSchema = z.number()
 const headroomTokensSchema = z.number().step(1).min(0)
 const retainRatioSchema = z.number()
@@ -476,7 +493,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
   }
 
-  /** Bind the effective token meter and dynamically dispatched summarizer hook. */
+  /** Bind the effective token meter, dynamically dispatched summarizer hook, and the two compaction seams. */
   private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
     return {
       meter: this.ctx.tokenMeter,
@@ -487,6 +504,10 @@ export class BasicCompactionEngine extends CompactionEngine {
         error,
         ...signal === undefined ? {} : { signal },
       }, () => false),
+      beforeSummary: payload => containSeam(this.ctx, 'compaction/before-summary',
+        () => this.ctx.parallel('compaction/before-summary', payload)),
+      afterSummary: payload => containSeam(this.ctx, 'compaction/after-summary',
+        () => this.ctx.parallel('compaction/after-summary', payload)),
     }
   }
 }

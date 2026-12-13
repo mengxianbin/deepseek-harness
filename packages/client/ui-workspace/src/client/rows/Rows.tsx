@@ -17,6 +17,7 @@ import {
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular,
   IconSleepOutlineRegular,
+  IconSlidersTwoOutlineRegular,
   IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, Menu, relativeTime, StateDot, Tooltip,
   useHoverMarquee, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -280,6 +281,19 @@ function AttentionTierChip({ sessionId, t, onMenuOpenChange }: {
   )
 }
 
+/**
+ * 区级 view options（view-options-split-1210）：workspace 行自己的 VO 控件的
+ * 数据座位——与总控 VO（工具行 ⋯ 菜单内）不共享入口、不共享面板状态（用户
+ * 2026-12-10 ②：「工作区行的 view options 和 工作区总控按钮行的 view options
+ * 不是同一个控件」）。
+ */
+export interface ProjectRowViewOptions {
+  /** Active attention-tier whitelist; empty = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
+  /** Toggle one tier in the whitelist (multi-select, the panel stays open). */
+  onTierToggle: (tier: AttentionTier) => void
+}
+
 /** Owner props of one Workspace header row; the access Hooks are the browser root's own standard seats. */
 type ProjectRowItemProps = {
   group: GroupNode
@@ -291,6 +305,8 @@ type ProjectRowItemProps = {
   drag?: WorkspaceRowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
+  /** 区级 VO 座位；未分组桶（无工作区）不带 → 不渲染锚钮。 */
+  viewOptions?: ProjectRowViewOptions | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>
 
@@ -340,8 +356,57 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
   return <ProjectRow {...props} actions={actions} />
 }
 
+/**
+ * 区级 view options（view-options-split-1210）：workspace 行尾常驻的独立锚钮 +
+ * 只含 A/B/C/D 过滤的小面板（Group by / Filter sessions 不进区级面板，用户
+ * 2026-12-10 ②「区级 VO：只控制 ABCD 分组，不控制别的」）。锚钮⛔ 不进该行
+ * ⋯ 菜单（①「不藏到 [...] 菜单：未 hover 显示到最右端；hover 显示到 [...]
+ * 按钮左边」——换位由 Rows.module.css 作用域 order 承载）；多选白名单口径与
+ * abcd-attention-landing-1206 分期4 相同（toggle 不关面板、全不选 = 不过滤）。
+ */
+function RowViewOptionsMenu({ viewOptions, t }: { viewOptions: ProjectRowViewOptions; t: RowTranslate }) {
+  const [open, setOpen] = useState(false)
+  const activeTiers = new Set(viewOptions.tierFilter)
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      items={ATTENTION_TIERS.map(tier => ({ id: `tier-${tier}`, label: tier }))}
+      selectedIds={ATTENTION_TIERS.filter(tier => activeTiers.has(tier)).map(tier => `tier-${tier}`)}
+      onSelect={(id) => {
+        if (!id.startsWith('tier-')) return
+        // 多选白名单：toggle 后面板保持打开，可一次勾多档。
+        viewOptions.onTierToggle(id.slice('tier-'.length) as AttentionTier)
+      }}
+      align="end"
+      dense
+      portal
+      className={css.rowViewOptions}
+      anchor={(
+        <Tooltip label={t('viewOptions.label')} side="bottom" delayMs={500} portal>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={t('viewOptions.label')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={(event) => {
+              // 行点击 = 展开/收起组：锚钮只开自己的面板。
+              event.stopPropagation()
+              setOpen(v => !v)
+            }}
+          >
+            <IconSlidersTwoOutlineRegular />
+          </button>
+        </Tooltip>
+      )}
+    />
+  )
+}
+
 function ProjectRow({
   group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
+  viewOptions,
   renderFactorySlot, useContextMenuTarget, useContextMenu,
 }: Omit<ProjectRowItemProps, 'onCreate'> & { actions: ProjectRowActions }) {
   const { getTriggerProps } = useContextMenu()
@@ -407,6 +472,11 @@ function ProjectRow({
           </Tooltip>
         )}
       </span>
+      {/* 区级 VO 锚钮（view-options-split-1210）：DOM 末位 = 静息态行最右端；
+          hover 态由作用域 order 让位条在右、锚钮贴 ⋯ 左（换位不藏）。 */}
+      {viewOptions !== undefined && row.workspaceId !== undefined && (
+        <RowViewOptionsMenu viewOptions={viewOptions} t={t} />
+      )}
     </div>
   )
   // The ungrouped bucket has no backing Workspace: no card to show.

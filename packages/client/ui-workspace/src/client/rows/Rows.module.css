@@ -341,6 +341,19 @@
   display: inline-flex;
 }
 
+/* 区级 VO 锚钮（view-options-split-1210）：锚钮住在 .rowActions 之外（⛔ 不进
+   ⋯ 菜单）——静息态 strip display:none 时它 DOM 末位即行最右端；hover/touch/
+   menuOpen 让 strip 显形后，作用域 order 把 strip 钉右（2）、锚钮坐到 ⋯ 左边
+   （1）= 换位不藏（用户 2026-12-10 ①「未 hover 显示到最右端；hover 显示到 [...]
+   按钮左边」）。只作用 .projectRow：session/search 行的 strip 布局零碰。 */
+.projectRow .rowViewOptions {
+  order: 1;
+}
+
+.projectRow .rowActions {
+  order: 2;
+}
+
 .rowQuickActions {
   display: contents;
 }

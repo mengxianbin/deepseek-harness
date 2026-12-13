@@ -14,7 +14,7 @@ import { messageDefinition } from '../../ui-chat/src/client/conversation-nodes/m
 import { ConversationNodeAssembler } from '../../ui-conversation/src/client/conversation/assembler.ts'
 import { en } from '../src/client/locales.ts'
 import type { QuestionReplyData } from '../src/client/question-reply.ts'
-import { answeredQuestionDefinition, questionReplyDefinition, replyAnswerValues, replyClipboardText, replyPairsOf } from '../src/client/question-reply.ts'
+import { answeredQuestionDefinition, queuedQuestionReplyDefinition, questionReplyDefinition, replyAnswerValues, replyClipboardText, replyPairsOf } from '../src/client/question-reply.ts'
 
 const answered = JSON.stringify({
   kind: 'answer_to_pending_question',
@@ -451,5 +451,168 @@ describe('questionReplyDefinition', () => {
     expect(() => questionReplyDefinition.start({} as never, {
       event: { ...(event as object), type: 'tool/call' }, id: 'x', role: 'start',
     } as never, {} as never)).toThrow(/requires user\/message/)
+  })
+})
+
+/** One queued ask reply as the durable inbox holds it before its user/message commits. */
+function queuedMessage(id = 'msg-1', text = answered, callId = 'call-1') {
+  return {
+    id, role: 'user',
+    source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+    content: [{ type: 'text', text }],
+  } as never
+}
+
+function queuedSplice(seq: number, data: {
+  target?: string
+  start?: number
+  removedCount?: number
+  outcome?: 'canceled'
+  inserted?: readonly unknown[]
+} = {}) {
+  return {
+    type: 'agent/inbox/spliced', seq: SessionSeq(seq), time: seq * 1_000,
+    data: {
+      target: data.target ?? 'next-step',
+      start: data.start ?? 0,
+      ...(data.removedCount === undefined ? {} : { removedCount: data.removedCount }),
+      inserted: data.inserted ?? [],
+      ...(data.outcome === undefined ? {} : { outcome: data.outcome }),
+    },
+  } as never
+}
+
+function queuedStepStart(seq: number, turn = 1, step = 1) {
+  return { type: 'step/start', seq: SessionSeq(seq), time: seq * 1_000, data: { turn, step } } as never
+}
+
+function queuedTurnStart(seq: number, turn = 1) {
+  return { type: 'turn/start', seq: SessionSeq(seq), time: seq * 1_000, data: { turn } } as never
+}
+
+function queuedAssembler() {
+  let nodes: readonly ConversationViewNode[] = []
+  const assembler = new ConversationNodeAssembler(
+    { entries: () => [queuedQuestionReplyDefinition, questionReplyDefinition, messageDefinition], fallbackEntry: () => undefined },
+    { entries: () => [{ target: 'chat', create: () => ({
+      empty: nodes,
+      replace: input => (nodes = input.nodes),
+      apply: (input) => {
+        const changed = new Map(nodes.map(node => [node.key, node]))
+        for (const node of input.upserts) changed.set(node.key, node)
+        return (nodes = [...changed.values()])
+      },
+    }) }] },
+  )
+  assembler.activateTarget('chat')
+  const entries = (events: readonly unknown[]) => events.map(event => ({ type: 'event' as const, event })) as never
+  const view = () => nodes as readonly ChatConversationViewNode[]
+  return {
+    replace: (events: readonly unknown[]) => { assembler.replaceWindow(entries(events), false); assembler.flush() },
+    append: (event: unknown) => { assembler.append({ type: 'event', event } as never); assembler.flush() },
+    nodes: view,
+    bubbles: () => view().filter(node => node.kind === 'question-reply' && node.visibility === 'visible'),
+  }
+}
+
+describe('queuedQuestionReplyDefinition', () => {
+  it('matches next-step inbox splices and step boundaries on one folded context', () => {
+    expect(queuedQuestionReplyDefinition.match(queuedSplice(3))).toEqual({ id: 'next-step', role: 'start' })
+    expect(queuedQuestionReplyDefinition.match(queuedSplice(3, { target: 'next-turn' }))).toBeNull()
+    expect(queuedQuestionReplyDefinition.match(queuedStepStart(4))).toEqual({ id: 'next-step', role: 'start' })
+    expect(queuedQuestionReplyDefinition.match(message(replySource('answered'), answered))).toBeNull()
+    expect(queuedQuestionReplyDefinition.match(toolCall())).toBeNull()
+  })
+
+  it('presents the queued reply from its insert splice without waiting for the user/message', () => {
+    const run = queuedAssembler()
+    run.replace([
+      queuedTurnStart(1), queuedStepStart(2),
+      message({ kind: 'user' }, 'plain input', 'append', 3),
+      queuedSplice(4, { inserted: [queuedMessage()] }),
+    ])
+    const bubbles = run.bubbles()
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]).toMatchObject({
+      kind: 'question-reply', anchorSeq: 4, visibility: 'visible',
+      groupTree: 'exchange',
+      data: {
+        callId: 'call-1', outcome: 'answered', time: 4_000,
+        questions: [{ id: 'scope', question: 'Which scope?', header: 'Scope' }, { id: 'notes', question: 'Any notes?' }],
+        answers: [{ id: 'scope', selected: ['Tool only'], custom: 'note' }, { id: 'notes', selected: [] }],
+      },
+    })
+    expect(bubbles[0]?.data).not.toHaveProperty('seq')
+  })
+
+  it('anchors a reply queued between turns at the session level as an input', () => {
+    const run = queuedAssembler()
+    run.replace([queuedSplice(2, { inserted: [queuedMessage()] })])
+    const bubbles = run.bubbles()
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]).toMatchObject({ anchorSeq: 2, location: { kind: 'session' }, groupTree: 'input' })
+  })
+
+  it('keeps rendering through the claim and hands the bubble over at the boundary without a double', () => {
+    const run = queuedAssembler()
+    run.replace([queuedSplice(3, { inserted: [queuedMessage()] })])
+    expect(run.bubbles().map(node => node.anchorSeq)).toEqual([3])
+    run.append(queuedSplice(4, { removedCount: 1 }))
+    expect(run.bubbles().map(node => node.anchorSeq)).toEqual([3])
+    run.append(queuedStepStart(5))
+    expect(run.bubbles()).toHaveLength(0)
+    run.append(message(replySource('answered'), answered, 'append', 6))
+    const bubbles = run.bubbles()
+    expect(bubbles).toHaveLength(1)
+    // step/start@5 places the commit in step 1, so the settled rule opens the exchange.
+    expect(bubbles[0]).toMatchObject({ anchorSeq: 6, groupTree: 'exchange' })
+    expect(run.nodes().filter(node => node.kind === 'question-reply')).toHaveLength(2)
+  })
+
+  it('drops a canceled reply so the live view and a history replay agree it never rendered', () => {
+    const run = queuedAssembler()
+    run.replace([queuedSplice(3, { inserted: [queuedMessage()] })])
+    expect(run.bubbles()).toHaveLength(1)
+    run.append(queuedSplice(4, { removedCount: 1, outcome: 'canceled' }))
+    expect(run.bubbles()).toHaveLength(0)
+    const replay = queuedAssembler()
+    replay.replace([queuedSplice(3, { inserted: [queuedMessage()] }),
+      queuedSplice(4, { removedCount: 1, outcome: 'canceled' })])
+    expect(replay.nodes()).toEqual([])
+  })
+
+  it('recovers a claimed-but-uncommitted reply when the window holds both its insert and its claim', () => {
+    const run = queuedAssembler()
+    run.replace([queuedSplice(3, { inserted: [queuedMessage()] }), queuedSplice(4, { removedCount: 1 })])
+    const bubbles = run.bubbles()
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]).toMatchObject({ anchorSeq: 3 })
+  })
+
+  it('initializes from a boundary that opens the window before any splice arrives', () => {
+    const run = queuedAssembler()
+    run.replace([queuedStepStart(2)])
+    expect(run.nodes()).toEqual([])
+    run.append(queuedSplice(3, { inserted: [queuedMessage()] }))
+    expect(run.bubbles().map(node => node.anchorSeq)).toEqual([3])
+  })
+
+  it('ignores queued input that is not an ask reply', () => {
+    const run = queuedAssembler()
+    run.replace([queuedSplice(3, { inserted: [{
+      id: 'plain-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }],
+    }] })])
+    expect(run.nodes()).toEqual([])
+  })
+
+  it('presents the newest reply when several queue up', () => {
+    const run = queuedAssembler()
+    run.replace([
+      queuedSplice(3, { inserted: [queuedMessage('msg-1', answered, 'call-1')] }),
+      queuedSplice(4, { start: 1, inserted: [queuedMessage('msg-2', '{"questions":[{"id":"scope","question":"Which scope?"}],"answers":[{"id":"scope","selected":["Narrow"]}] }', 'call-2')] }),
+    ])
+    const bubbles = run.bubbles()
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]).toMatchObject({ anchorSeq: 4, data: { callId: 'call-2' } })
   })
 })

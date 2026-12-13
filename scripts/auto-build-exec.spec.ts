@@ -11,9 +11,9 @@
  * - **重判（②④）**: the kick carries nothing — the executor re-reads the state
  *   machine's own collected judgment; a stale/absent state file is answered
  *   LOUD (`judge-unavailable`, exit 2), never with a guess.
- * - **stability window / INIT defenses / BUILD_FAILED cooldown** moved here
- *   verbatim from the old dispatcher (their old host suite lives on as the
- *   decision cases below).
+ * - **stability window / NEED_BUILD[init] defenses / BUILD_FAILED cooldown**
+ *   moved here verbatim from the old dispatcher (their old host suite lives on
+ *   as the decision cases below).
  * - **failout**: fd capture (files, not pipes), tail folding onto ONE journal
  *   line, success silence for `build-failed` (plus the deliberate `build-done`
  *   audit line), captures removed either way.
@@ -43,15 +43,62 @@ import {
   type CohortEntry,
   type ExecChild,
 } from './auto-build-exec.ts'
-import type { RestartSignalFacts, RestartSignalJudgment } from '../packages/client/ui-settings-general/src/restart-signal.ts'
-import type { RestartSignalState } from '../packages/client/ui-settings-general/src/restart.ts'
+import type { RestartSignalFacts, RestartSignalAxisJudgment, RestartSignalJudgment } from '../packages/client/ui-settings-general/src/restart-signal.ts'
+import type { RestartSignalReason, RestartSignalState } from '../packages/client/ui-settings-general/src/restart.ts'
 
 function facts(host: string, config = 'cfg', ownFaceMoved?: boolean): RestartSignalFacts {
   return { currentHostFace: host, configStamp: config, ...(ownFaceMoved === undefined ? {} : { ownFaceMoved }) }
 }
 
+/** One axis seat of a fixture judgment (five-state-per-axis wire shape,
+ * prod-version-mgmt-1211 P1): state + its reason list + the detail every
+ * judgment carries. */
+function axis(state: RestartSignalState, reasons?: readonly RestartSignalReason[]): RestartSignalAxisJudgment {
+  return { state, detail: 'fixture', ...(reasons === undefined ? {} : { reasons }) }
+}
+
+/** A judgment parking BOTH axes on the same state — the shape of the old
+ * global states (BUILDING / BUILD_FAILED / OK) and of a source gap on either
+ * face. `face` rides the facts seat the dispatcher reads. */
 function judgment(state: RestartSignalState, face?: string): RestartSignalJudgment {
-  return { state, detail: 'fixture', ...(face === undefined ? {} : { facts: facts(face) }) }
+  const reasons = state === 'NEED_BUILD' ? ['source'] as const : undefined
+  return {
+    host: axis(state, reasons),
+    client: axis(state, reasons),
+    detail: 'fixture',
+    ...(face === undefined ? {} : { facts: facts(face) }),
+  }
+}
+
+/** The client-only gap (the old `CLIENT_UPDATED`, now NEED_BUILD['source'] on
+ * the client axis alone): host agrees, the client face owes a build. */
+function clientGap(face: string): RestartSignalJudgment {
+  return {
+    host: axis('OK'),
+    client: axis('NEED_BUILD', ['source']),
+    detail: 'fixture',
+    facts: facts(face),
+  }
+}
+
+/** A baseline-less tree (the old `INIT`, now NEED_BUILD['init'] on both axes). */
+function baselineMissing(): RestartSignalJudgment {
+  return {
+    host: axis('NEED_BUILD', ['init']),
+    client: axis('NEED_BUILD', ['init']),
+    detail: 'fixture',
+  }
+}
+
+/** A linked-only NEED_BUILD: this tree's own face agrees (`ownFaceMoved=false`),
+ * so no build of this tree can clear it — the per-tree leg owns the rest. */
+function linkedOnlyJudgment(): RestartSignalJudgment {
+  return {
+    host: axis('NEED_BUILD', ['source']),
+    client: axis('OK'),
+    detail: 'fixture',
+    facts: facts('x', 'cfg', false),
+  }
 }
 
 /** A stub child that replays the two events the executor awaits. */
@@ -266,7 +313,7 @@ describe('auto-build exec: re-judgment (② ④)', () => {
   })
 })
 
-/* ── decisions that moved from the dispatcher (stability / INIT / cooldown) ── */
+/* ── decisions that moved from the dispatcher (stability / NEED_BUILD[init] / cooldown) ── */
 
 describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () => {
   it('NEED_BUILD with the own face moved dispatches one gated build', async () => {
@@ -288,6 +335,16 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     await expect(h.run()).resolves.toBe(0)
     expect(h.launch).not.toHaveBeenCalled()
     expect(h.listCohort).toHaveBeenCalledTimes(1) // the leg ran (and found nothing owed here)
+  })
+
+  it('a client-face gap dispatches one gated build (client-only-build-gap-1114)', async () => {
+    const h = harness({ collect: async () => clientGap('h1') })
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    expect(h.lines[0]).toBe('dispatch reason=client-moved cmd=pnpm run build:artifacts && pnpm run build:check-split')
   })
 
   it('BUILDING defers: build in flight, nothing dispatched', async () => {
@@ -319,8 +376,8 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     expect(h.lines[0]).toContain('dispatch reason=failed-retry')
   })
 
-  it('INIT bootstraps one build when the tree is quiet and baseline-less', async () => {
-    const h = harness({ collect: async () => ({ state: 'INIT', detail: 'fixture' }) })
+  it('NEED_BUILD[init] bootstraps one build when the tree is quiet and baseline-less', async () => {
+    const h = harness({ collect: async () => baselineMissing() })
     const run = h.run()
     await waitFor(() => h.launch.mock.calls.length === 1)
     h.children[0]?.emitClose(0)
@@ -328,15 +385,15 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     expect(h.lines[0]).toContain('dispatch reason=init-bootstrap')
   })
 
-  it('INIT with a foreign build marker in flight defers (defense moved intact)', async () => {
-    const h = harness({ collect: async () => ({ state: 'INIT', detail: 'fixture' }), buildingMarker: () => true })
+  it('NEED_BUILD[init] with a foreign build marker in flight defers (defense moved intact)', async () => {
+    const h = harness({ collect: async () => baselineMissing(), buildingMarker: () => true })
     await expect(h.run()).resolves.toBe(0)
     expect(h.launch).not.toHaveBeenCalled()
     expect(h.lines[0]).toContain('defer state=INIT (build marker in flight)')
   })
 
-  it('INIT whose own manifest is present defers as linked-only (storm fix defense intact)', async () => {
-    const h = harness({ collect: async () => ({ state: 'INIT', detail: 'fixture' }), ownBaseline: () => true })
+  it('NEED_BUILD[init] whose own manifest is present defers as linked-only (storm fix defense intact)', async () => {
+    const h = harness({ collect: async () => baselineMissing(), ownBaseline: () => true })
     await expect(h.run()).resolves.toBe(0)
     expect(h.launch).not.toHaveBeenCalled()
     expect(h.lines[0]).toContain('defer init-linked-baseline')
@@ -354,7 +411,7 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     })
     await expect(h.run()).resolves.toBe(0)
     expect(h.launch).not.toHaveBeenCalled()
-    expect(h.lines[0]).toContain('defer unstable from=NEED_BUILD to=NEED_BUILD')
+    expect(h.lines[0]).toContain('defer unstable from=NEED_BUILD/NEED_BUILD to=NEED_BUILD/NEED_BUILD')
     expect(reads).toBe(2)
   })
 
@@ -370,6 +427,115 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     await expect(run).resolves.toBe(0)
     expect(reads).toBe(2)
     expect(h.lines[0]).toContain('dispatch reason=need-build')
+  })
+})
+
+/* ── build-fail-version-anchor-1209: the failed branch reads the version anchor ── */
+
+/** The failure record's `sStart` fixture (FaceHashes = repo/host/client). */
+const ANCHOR_START = { repo: 'a'.repeat(64), host: 'b'.repeat(64), client: 'c'.repeat(64) }
+
+/** Write a failure record the anchor can read (schema = manifest.ts FailedStamp). */
+function writeFailureRecord(root: string, overrides: Record<string, unknown> = {}): void {
+  mkdirSync(join(root, '.dsh-build'), { recursive: true })
+  writeFileSync(join(root, '.dsh-build', 'restart-stamp.failed.json'), `${JSON.stringify({
+    version: 1,
+    kind: 'harness-failed',
+    time: '2026-12-09T00:00:00.000Z',
+    faces: ['host', 'client'],
+    sStart: ANCHOR_START,
+    exitCode: 1,
+    toolchain: process.version,
+    ...overrides,
+  }, undefined, 2)}\n`, 'utf8')
+}
+
+describe('auto-build exec: BUILD_FAILED version anchor (build-fail-version-anchor-1209)', () => {
+  it('unchanged content skips every rebuild and journals the skip — 3 passes, 0 dispatch (机检②)', async () => {
+    const h = harness({
+      collect: async () => judgment('BUILD_FAILED'),
+      failedMarkerAgeMs: () => 600_001,
+      currentFaceHashes: () => ANCHOR_START, // identical to the recorded failure start
+    })
+    writeFailureRecord(h.root)
+    for (let pass = 1; pass <= 3; pass += 1) {
+      const run = h.run()
+      await waitFor(() => h.lines.length >= pass)
+      // Baseline red: the line is a dispatch, not the skip — the anchor is missing.
+      expect(h.lines[pass - 1]).toContain('defer state=BUILD_FAILED content-unchanged')
+      await expect(run).resolves.toBe(0)
+    }
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.lines.filter(line => line.includes('dispatch reason=failed-retry'))).toHaveLength(0)
+  })
+
+  it('moved content still dispatches failed-retry (机检③)', async () => {
+    const h = harness({
+      collect: async () => judgment('BUILD_FAILED'),
+      failedMarkerAgeMs: () => 600_001,
+      currentFaceHashes: () => ({ ...ANCHOR_START, host: 'd'.repeat(64) }),
+    })
+    writeFailureRecord(h.root)
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    expect(h.lines[0]).toContain('dispatch reason=failed-retry')
+    expect(h.lines.join('\n')).not.toContain('content-unchanged')
+  })
+
+  it('a killed/oom failure form is exempt: cooldown first, then dispatch — never skipped (机检④)', async () => {
+    let ageCalls = 0
+    const h = harness({
+      collect: async () => judgment('BUILD_FAILED'),
+      failedMarkerAgeMs: () => { ageCalls += 1; return ageCalls === 1 ? 60_000 : 600_001 },
+      // Content IDENTICAL to the failure start: only the exemption may force the retry.
+      currentFaceHashes: () => ANCHOR_START,
+    })
+    writeFailureRecord(h.root, { exitCode: 137 }) // SIGKILL-form abnormal exit, not a plain build failure
+    await expect(h.run()).resolves.toBe(0) // pass 1: inside cooldown → the cooldown defer, unchanged
+    expect(h.lines[0]).toMatch(/^defer state=BUILD_FAILED \(failure marker age \d+s < cooldown\)/)
+    const run = h.run() // pass 2: past cooldown → must dispatch, the skip must not fire
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    expect(h.lines[1]).toContain('dispatch reason=failed-retry')
+    expect(h.lines.join('\n')).not.toContain('content-unchanged')
+  })
+
+  it('the manual force-rebuild exit bypasses the skip exactly once (反例护栏)', async () => {
+    const h = harness({
+      collect: async () => judgment('BUILD_FAILED'),
+      failedMarkerAgeMs: () => 600_001,
+      currentFaceHashes: () => ANCHOR_START,
+    })
+    writeFailureRecord(h.root)
+    const force = join(h.root, '.dsh-build', 'rebuild.force')
+    writeFileSync(force, 'manual force rebuild\n', 'utf8')
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(h.lines.join('\n')).toContain('force-consumed')
+    expect(existsSync(force)).toBe(false) // one-shot: consumed on use
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    expect(h.lines.some(line => line.includes('dispatch reason=failed-retry'))).toBe(true)
+  })
+
+  it('an absent failure record fails open to the rebuild without consulting the hashes (fail-open)', async () => {
+    const currentFaceHashes = vi.fn(() => ANCHOR_START)
+    const h = harness({
+      collect: async () => judgment('BUILD_FAILED'),
+      failedMarkerAgeMs: () => 600_001,
+      currentFaceHashes,
+    })
+    // No restart-stamp.failed.json on disk: state missing = fall back to today's behaviour.
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    expect(h.lines[0]).toContain('dispatch reason=failed-retry')
+    expect(currentFaceHashes).not.toHaveBeenCalled()
   })
 })
 
@@ -510,7 +676,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured,
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(0)
     expect(runCaptured).toHaveBeenCalledTimes(1)
@@ -537,7 +703,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured,
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes(`linked-build-stall repo=${tree} manifestTime=${LINKED_BASE_TIME}`))).toBe(true)
@@ -547,7 +713,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured: async () => { throw new Error('stalled tree must not dispatch') },
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(second.run()).resolves.toBe(0)
     expect(second.lines.some(line => line.includes('linked-build repo='))).toBe(false)
@@ -561,7 +727,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured,
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(1)
     expect(h.lines.some(line => line.includes(`linked-build-failed repo=${tree} exit=3 output-tail=fake linked build failed on purpose`))).toBe(true)
@@ -584,7 +750,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured: async () => { throw new Error('in cooldown: no dispatch') },
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
@@ -604,7 +770,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured,
       readGitHead: () => 'H-NEW',
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(0)
     expect(accountOf(root)[tree]).toMatchObject({ outcome: 'ok', failures: 0, failedAt: null, lastFailedHead: null })
@@ -625,7 +791,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
         stdout: "src/index.ts(1,1): error TS2345: argument of type 'x' is not assignable\n",
         stderr: `${noise}\n`,
       }),
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     expect(noise.length).toBeGreaterThan(1500) // premise: noise alone blows the old window
     await expect(h.run()).resolves.toBe(1)
@@ -648,7 +814,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       repositoryRoot: root,
       listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
       runCaptured: async () => { throw new Error('inside cooldown: no dispatch') },
-      collect: async () => ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) }),
+      collect: async () => linkedOnlyJudgment(),
     })
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
@@ -716,8 +882,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
   }
 
   /** A linked-only NEED_BUILD judgment (routes straight to the per-tree leg). */
-  const linkedOnly = async (): Promise<RestartSignalJudgment> =>
-    ({ state: 'NEED_BUILD', detail: 'fixture', facts: facts('x', 'cfg', false) })
+  const linkedOnly = async (): Promise<RestartSignalJudgment> => linkedOnlyJudgment()
 
   it('判据① HEAD unchanged + last failed → NO spawn; journal linked-skip source-unchanged; lastAttemptAt does not advance', async () => {
     const root = tempRoot('auto-build-align-')

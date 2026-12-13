@@ -19,6 +19,12 @@ import {
   resetRestartSignalForTest,
   type RestartSignalJudgment,
 } from '../src/restart-signal.ts'
+import type { RestartSignalAxisView } from '../src/restart.ts'
+
+/** One axis seat of a state-file fixture: the wire view plus the per-axis
+ * `detail` the /2 collector writes verbatim (the reader validates it and
+ * re-attaches it — an axis without one is a malformed file). */
+type AxisFixture = RestartSignalAxisView & { readonly detail?: string }
 
 const temporary: string[] = []
 
@@ -28,15 +34,27 @@ afterEach(() => {
   resetRestartSignalForTest()
 })
 
-/** A DSH home holding one fresh collector state file. */
-function fixtureState(judgment: Partial<RestartSignalJudgment> & Pick<RestartSignalJudgment, 'state'> = { state: 'OK' }, ageMs?: number): string {
+/** A DSH home holding one fresh collector state file. Each axis carries the
+ * per-axis `detail` the collector writes and the reader re-attaches. */
+function fixtureState(
+  judgment: Omit<Partial<RestartSignalJudgment>, 'host' | 'client'> & {
+    readonly host: AxisFixture
+    readonly client: AxisFixture
+  } = { host: { state: 'OK' }, client: { state: 'OK' } },
+  ageMs?: number,
+): string {
   const dshHome = mkdtempSync(join(tmpdir(), 'p3-observer-home-'))
   temporary.push(dshHome)
   writeFileSync(join(dshHome, RESTART_SIGNAL_STATE_FILE), JSON.stringify({
     schema: RESTART_SIGNAL_STATE_SCHEMA,
     collectedAt: new Date().toISOString(),
     repositoryRoot: 'C:\\repo',
-    judgment: { detail: 'fixture', ...judgment },
+    judgment: {
+      detail: 'fixture',
+      ...judgment,
+      host: { detail: 'fixture', ...judgment.host },
+      client: { detail: 'fixture', ...judgment.client },
+    },
   }))
   if (ageMs !== undefined) {
     const backdated = new Date(Date.now() - ageMs)
@@ -47,7 +65,11 @@ function fixtureState(judgment: Partial<RestartSignalJudgment> & Pick<RestartSig
 
 describe('restart-signal judgment observation', () => {
   it('publishes a fresh state read to both the judgment roster and the refresh listeners', async () => {
-    const dshHome = fixtureState({ state: 'NEED_BUILD', detail: 'host-face source moved past the last build baseline' })
+    const dshHome = fixtureState({
+      host: { state: 'NEED_BUILD', reasons: ['source'] },
+      client: { state: 'OK' },
+      detail: 'host-face source moved past the last build baseline',
+    })
     const seen: RestartSignalJudgment[] = []
     const refreshes: RestartSignalJudgment[] = []
     const off = onRestartSignalJudgment((judgment) => { seen.push(judgment) })
@@ -55,13 +77,13 @@ describe('restart-signal judgment observation', () => {
     const judgment = await collectRestartSignal({ dshHome })
     off()
     offRefresh()
-    expect(judgment.state).toBe('NEED_BUILD')
+    expect(judgment.host.state).toBe('NEED_BUILD')
     expect(seen).toEqual([judgment])
     expect(refreshes).toEqual([judgment])
   })
 
   it('never publishes a stale read — no roster, no refresh bell', async () => {
-    const dshHome = fixtureState({ state: 'OK' }, STATE_FRESH_MS + 60_000)
+    const dshHome = fixtureState({ host: { state: 'OK' }, client: { state: 'OK' } }, STATE_FRESH_MS + 60_000)
     const seen: RestartSignalJudgment[] = []
     const refreshes: RestartSignalJudgment[] = []
     const off = onRestartSignalJudgment((judgment) => { seen.push(judgment) })

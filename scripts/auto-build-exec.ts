@@ -56,6 +56,14 @@
  *    lands every `heartbeatMs` (⑤③ — the kernel handle defines the period);
  *    every line rides the shared seq protocol (⑤) as `[exec]`.
  *
+ * 6. **Failed-branch version anchor** (build-fail-version-anchor-1209): past
+ *    the failure cooldown the BUILD_FAILED branch compares the failure
+ *    record's `sStart` against the live capture — unchanged content defers
+ *    with a journal line instead of rebuilding the same failure. A
+ *    killed/oom failure form, unreadable state, or a moved toolchain falls
+ *    open to the retry; `rebuild.force` beside the record is the one-shot
+ *    manual force-rebuild exit.
+ *
  * Exit codes: `0` ran / deferred / another instance owns it · `1` a build
  * failed (own or linked) · `2` judgment (or cohort) unavailable — loud.
  *
@@ -70,7 +78,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import type { SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { Server } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -80,12 +88,19 @@ import { defaultAutoBuildJournalLine } from '../packages/client/ui-settings-gene
 import { readBuildingCapture } from '../packages/client/ui-settings-general/src/build-start-liveness.ts'
 import { collectRestartSignal, type RestartSignalJudgment } from '../packages/client/ui-settings-general/src/restart-signal.ts'
 import { defaultRepositoryRoot } from '../packages/client/ui-settings-general/src/restart-stamp.ts'
+import { captureFaceHashes } from './restart-signal/build-stamp.ts'
+import { currentToolchain, readFailedStamp, type FaceHashes } from './restart-signal/manifest.ts'
 
 /** Gitignored directory holding the per-tree build markers. */
 const STAMP_DIR = '.dsh-build'
 
 /** Build-failure record (the state machine reads it; the executor gates on its age). */
 const FAILURE_FILE = 'restart-stamp.failed.json'
+
+/** One-shot manual force-rebuild exit (build-fail-version-anchor-1209): a human
+ * writes this sentinel beside the failure record to bypass the failed branch's
+ * content-unchanged skip exactly once; the anchor consumes it on sight. */
+const FORCE_FILE = 'rebuild.force'
 
 /** Own baseline manifest (INIT cause-split defense). */
 const MANIFEST_FILE = 'restart-stamp.json'
@@ -243,6 +258,11 @@ export interface AutoBuildExecOptions {
   readonly ownBaseline?: () => boolean
   /** Age of the failure marker in ms; `undefined` = marker absent. */
   readonly failedMarkerAgeMs?: () => number | undefined
+  /** Live source stamps for the failed-branch version anchor
+   * (build-fail-version-anchor-1209); defaults to this tree's capture — the
+   * same capture a build's opening step records. `undefined` (or a throw) =
+   * stamps unavailable → the anchor fails open to the retry. */
+  readonly currentFaceHashes?: () => FaceHashes | undefined
   /** Own build command; defaults to the gate-wrapped umbrella build. */
   readonly command?: string
   /** Linked build command (run inside the linked tree); defaults to `pnpm build`. */
@@ -561,8 +581,8 @@ function foldJournalTail(capture: CapturedRun): string {
 function defaultReadGitHead(repository: string): string {
   const result = spawnSync('git', ['-C', repository, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true })
   if (result.error !== undefined) throw new Error(`git rev-parse HEAD failed: ${result.error.message}`)
-  if (result.status !== 0) throw new Error(`git rev-parse HEAD exit=${String(result.status)} stderr=${(result.stderr ?? '').trim()}`)
-  const head = (result.stdout ?? '').trim()
+  if (result.status !== 0) throw new Error(`git rev-parse HEAD exit=${String(result.status)} stderr=${result.stderr.trim()}`)
+  const head = result.stdout.trim()
   if (head === '') throw new Error('git rev-parse HEAD returned an empty HEAD')
   return head
 }
@@ -600,46 +620,136 @@ async function stabilityDecision(
   } catch (error) {
     return { kind: 'defer', line: `defer unstable (re-judge failed: ${errorText(error)})` }
   }
-  if (after.state !== before.state || !factsEqual(after.facts, before.facts)) {
-    return { kind: 'defer', line: `defer unstable from=${before.state} to=${after.state}` }
+  // Either axis flipping breaks the window: a client-face gap appearing
+  // mid-build self-heals on the next tick exactly like a host-face one.
+  const beforeKey = `${before.host.state}/${before.client.state}`
+  const afterKey = `${after.host.state}/${after.client.state}`
+  if (beforeKey !== afterKey || !factsEqual(after.facts, before.facts)) {
+    return { kind: 'defer', line: `defer unstable from=${beforeKey} to=${afterKey}` }
   }
   return 'stable'
 }
 
-async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<Decision> {
-  switch (fresh.state) {
-    case 'BUILDING':
-      return { kind: 'defer', line: 'defer state=BUILDING (build in flight)' }
-    case 'BUILD_FAILED': {
-      const ageMs = o.failedMarkerAgeMs()
-      if (ageMs !== undefined && ageMs < FAILURE_COOLDOWN_MS) {
-        return { kind: 'defer', line: `defer state=BUILD_FAILED (failure marker age ${String(Math.round(ageMs / 1000))}s < cooldown)` }
-      }
-      // Past the cooldown the retry itself is the recovery: the new build's
-      // opening clears the failure marker (P0 build-stamp semantics).
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'failed-retry' } : stable
-    }
-    case 'INIT': {
-      // Bootstrap defenses moved with the execution authority (old dispatcher
-      // INIT branch): a foreign build in flight defers; a present own manifest
-      // means INIT can only name a linked tree's baseline — no build here fixes it.
-      if (o.buildingMarker()) return { kind: 'defer', line: 'defer state=INIT (build marker in flight)' }
-      if (o.ownBaseline()) return { kind: 'defer', line: 'defer init-linked-baseline' }
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'init-bootstrap' } : stable
-    }
-    case 'NEED_BUILD': {
-      // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift owes
-      // no build of THIS tree — straight to the per-tree leg.
-      if (fresh.facts?.ownFaceMoved === false) return { kind: 'linked' }
-      const stable = await stabilityDecision(fresh, o)
-      return stable === 'stable' ? { kind: 'build', reason: 'need-build' } : stable
-    }
-    default:
-      // OK / NEED_RESTART / CLIENT_UPDATED: own face agrees — the linked leg owns the rest.
-      return { kind: 'linked' }
+/** The failed-branch version anchor's verdict: defer with the skip line, or fall through to the retry. */
+type AnchorVerdict = { readonly skip: true; readonly line: string } | { readonly skip: false }
+
+/**
+ * The failed-branch version anchor (build-fail-version-anchor-1209): past the
+ * cooldown, a retry only owes itself when the content to build changed —
+ * the user ruling behind the linked leg's align gate ("构建条件 从来不应该是
+ * 次数，而是 待构建的内容 变了"), now on the own leg.
+ *
+ * Skip requires EVERY gate: the one-shot manual force exit consumed, a
+ * readable failure record, a plain build failure (a killed/oom form carries
+ * an abnormal exit code — its death was not the content's fault, so it stays
+ * on the cooldown path), an unchanged toolchain fingerprint (风险①: the
+ * runtime lives outside every stamped file), and live face hashes identical
+ * to the record's `sStart` — `repo` + `host` + `client`, the exact capture a
+ * build's opening step records. Holder kills (闸杀/floor 杀) never leave a
+ * failure record at all: that state lands here as "record unreadable" and
+ * fails open too. Any missing/unreadable state falls open to today's retry:
+ * the anchor may only ever save a build, never block one.
+ *
+ * @param o - Normalized executor seams (stamp directory, journal, hash source).
+ * @returns `{ skip: true, line }` to defer with the journal line, or `{ skip: false }` to retry.
+ */
+function failedVersionAnchor(o: NormalizedExec): AnchorVerdict {
+  const forcePath = join(o.stampDirectory, FORCE_FILE)
+  if (existsSync(forcePath)) {
+    rmSync(forcePath, { force: true })
+    o.journal(`failed-anchor force-consumed file=${forcePath} (manual force rebuild; bypassing the content-unchanged skip once)`)
+    return { skip: false }
   }
+  const failed = readFailedStamp(o.repositoryRoot)
+  if (failed === undefined) return { skip: false }
+  if (failed.exitCode !== 1) return { skip: false }
+  if (failed.toolchain !== currentToolchain()) return { skip: false }
+  let current: FaceHashes | undefined
+  try {
+    current = o.currentFaceHashes()
+  } catch {
+    current = undefined
+  }
+  if (current === undefined) return { skip: false }
+  if (current.repo !== failed.sStart.repo || current.host !== failed.sStart.host || current.client !== failed.sStart.client) {
+    return { skip: false }
+  }
+  return {
+    skip: true,
+    line: `defer state=BUILD_FAILED content-unchanged repo=${current.repo.slice(0, 12)} host=${current.host.slice(0, 12)} client=${current.client.slice(0, 12)} (same content as the failed run; force rebuild = write ${FORCE_FILE} in ${o.stampDirectory})`,
+  }
+}
+
+async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<Decision> {
+  const host = fresh.host
+  const client = fresh.client
+  // Build-gate states are global (one build queue, one start capture): any
+  // face in flight — or the last build failed — gates the whole executor,
+  // exactly as the seven-state machine's single BUILDING/BUILD_FAILED did.
+  if (host.state === 'BUILDING' || client.state === 'BUILDING') {
+    return { kind: 'defer', line: 'defer state=BUILDING (build in flight)' }
+  }
+  if (host.state === 'BUILD_FAILED' || client.state === 'BUILD_FAILED') {
+    const ageMs = o.failedMarkerAgeMs()
+    if (ageMs !== undefined && ageMs < FAILURE_COOLDOWN_MS) {
+      return { kind: 'defer', line: `defer state=BUILD_FAILED (failure marker age ${String(Math.round(ageMs / 1000))}s < cooldown)` }
+    }
+    // Past the cooldown the retry itself is the recovery: the new build's
+    // opening clears the failure marker (P0 build-stamp semantics).
+    // build-fail-version-anchor-1209: the retry still owes a content check —
+    // the failure record's start stamps vs the live capture. Unchanged ⇒ the
+    // retry would reproduce the same failure ⇒ skip (the lamp stays red; the
+    // defer line is the audit). Unreadable/abnormal states fall through to
+    // the retry — fail-open, the anchor never blocks a build. The anchor runs
+    // BEFORE stabilityDecision: a skipped pass never burns the window.
+    const anchor = failedVersionAnchor(o)
+    if (anchor.skip) return { kind: 'defer', line: anchor.line }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'failed-retry' } : stable
+  }
+  // Host bootstrap (the old INIT state, now NEED_BUILD['init']): a foreign
+  // build in flight defers; a present own manifest means INIT can only name a
+  // linked tree's baseline — no build here fixes it.
+  if (host.state === 'NEED_BUILD' && host.reasons?.includes('init')) {
+    // Bootstrap defenses moved with the execution authority (old dispatcher
+    // INIT branch): a foreign build in flight defers; a present own manifest
+    // means INIT can only name a linked tree's baseline — no build here fixes it.
+    if (o.buildingMarker()) return { kind: 'defer', line: 'defer state=INIT (build marker in flight)' }
+    if (o.ownBaseline()) return { kind: 'defer', line: 'defer init-linked-baseline' }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'init-bootstrap' } : stable
+  }
+  // Host source gap (构建触发口径 = 主仓面, linked-split 2026-11-01): linked-only
+  // drift owes no build of THIS tree — straight to the per-tree leg.
+  if (host.state === 'NEED_BUILD') {
+    // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift owes
+    // no build of THIS tree — straight to the per-tree leg.
+    if (fresh.facts?.ownFaceMoved === false) return { kind: 'linked' }
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'need-build' } : stable
+  }
+  // Client-face gap (the old CLIENT_UPDATED state, and a never-built client
+  // face alike — NEED_BUILD['init'] on the client axis): client-face source
+  // moved owes a build of THIS tree. Falling to the default 'linked' leg
+  // never built here and save doesn't build either (2026-11-05 Q2 乙), so
+  // client-only edits waited for the nightly/manual build — the 2026-11-14
+  // 实录 (kicks with zero dispatch). Facts are host-face-only, so the
+  // stability window catches state flips but not in-flight client edits: a
+  // mid-edit build self-heals on the next tick (watchdog kicks every minute
+  // until the state returns OK).
+  if (client.state === 'NEED_BUILD') {
+    // client-only-build-gap-1114 (A案, ask 回执 client-only-build「2 A」2026-12-04):
+    // client-face source moved owes a build of THIS tree. Falling to the default
+    // 'linked' leg never built here and save doesn't build either (2026-11-05 Q2 乙),
+    // so client-only edits waited for the nightly/manual build — the 2026-11-14 实录
+    // (kicks with zero dispatch). Facts are host-face-only, so the stability window
+    // catches state flips but not in-flight client edits: a mid-edit build self-heals
+    // on the next tick (watchdog kicks every minute until the state returns OK).
+    const stable = await stabilityDecision(fresh, o)
+    return stable === 'stable' ? { kind: 'build', reason: 'client-moved' } : stable
+  }
+  // OK / NEED_ACTIVATE: own face agrees — the linked leg owns the rest.
+  return { kind: 'linked' }
 }
 
 /** One gated own-tree build: failout capture, terminal journal line
@@ -908,6 +1018,7 @@ interface NormalizedExec extends AutoBuildExecOptions {
   readonly buildingMarker: () => boolean
   readonly ownBaseline: () => boolean
   readonly failedMarkerAgeMs: () => number | undefined
+  readonly currentFaceHashes: () => FaceHashes | undefined
   readonly command: string
   readonly linkedCommand: string
   readonly stableMs: number
@@ -961,6 +1072,13 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
         return undefined
       }
     }),
+    currentFaceHashes: options.currentFaceHashes ?? ((): FaceHashes | undefined => {
+      try {
+        return captureFaceHashes(repositoryRoot)
+      } catch {
+        return undefined
+      }
+    }),
     command: options.command ?? DEFAULT_BUILD_COMMAND,
     linkedCommand: options.linkedCommand ?? 'pnpm build',
     stableMs: options.stableMs ?? envMillis(env.DSH_AUTO_BUILD_STABLE_MS, DEFAULT_STABLE_MS, 0),
@@ -1001,7 +1119,7 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
       await journal.flush?.()
       return 2
     }
-    say(`auto-build-exec: judge state=${fresh.state}`)
+    say(`auto-build-exec: judge state=${fresh.host.state}`)
     const decision = await decide(fresh, o)
     switch (decision.kind) {
       case 'defer':

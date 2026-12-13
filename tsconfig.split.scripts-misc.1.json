@@ -65,7 +65,9 @@
     "scripts/test-fixture-cleanup.ts",
     "scripts/typert-workspace.fixture.ts",
     "scripts/absorb.ts",
-    "scripts/split-over.ts"
+    "scripts/split-over.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/workspace-package-globs.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

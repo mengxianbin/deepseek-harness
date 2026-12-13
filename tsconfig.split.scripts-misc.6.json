@@ -80,7 +80,14 @@
     "packages/extensions/cordis-client-runner/src/index.ts",
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
-    "packages/test-support/remote-mock/src/index.ts"
+    "packages/test-support/remote-mock/src/index.ts",
+    "scripts/heavy-io-gate.ts",
+    "scripts/typecheck-split.ts",
+    "scripts/workspace-batches.ts",
+    "scripts/heavy-io-stage-plan.ts",
+    "scripts/heavy-io-freeze.ts",
+    "scripts/heavy-io-queue.ts",
+    "scripts/workspace-package-globs.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -23,6 +23,20 @@
   user-select: none;
 }
 
+/* Collapsed-rail face (rail-frame-pill-1213): the rail column is 36px wide and
+   cannot carry `342ms`, so the compact face keeps the lamp and drops the
+   readout — the number rides the hover label exactly as the wide pill's extra
+   lines do. 20px matches the version control's rail face (VersionButton
+   .faceRail) so the stacked foot keeps one rhythm; the chip's own border,
+   fill and radius stay, so it still reads as a pill rather than a second
+   round button. */
+.pillRail {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+}
+
 .dot {
   width: 6px;
   height: 6px;
