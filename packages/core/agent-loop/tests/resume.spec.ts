@@ -534,6 +534,8 @@ describe('the session-persistence Agent Note: AgentLoop factory create/resume', 
     const stored = await readStoredEvents(ctx2, sessionId)
     expect(stored.map(event => event.type)).toEqual(['turn/start', 'turn/end', 'session/end-seed'])
     expect(stored[1]).toMatchObject({ data: { reason: { kind: 'interrupted' } } })
+    // The durable resume write records its append wall clock (repair-close-time-1213).
+    expect(stored[1]).toMatchObject({ data: { reason: { closedAt: expect.any(Number) } } })
     await ctx2.fiber.dispose()
   })
 
