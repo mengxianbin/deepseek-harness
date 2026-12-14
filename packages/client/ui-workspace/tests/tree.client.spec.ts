@@ -1271,6 +1271,34 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(folded.sessions).toEqual([])
   })
 
+  it('tallies stopped members for the header — !running, folded groups keep it (header-count-1213)', () => {
+    const sessions = list(
+      summary('running-now', 50), summary('stopped-failed', 45),
+      summary('stopped-ask', 40), summary('stopped-rest', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('running-now'), status(undefined, { running: true })],
+      [sid('stopped-failed'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('stopped-ask'), status({ key: 'question:1', kind: 'question', sessionId: sid('stopped-ask') } as SessionPendingInteraction)],
+      [sid('stopped-rest'), status(undefined)],
+    ])
+    const members = ['running-now', 'stopped-failed', 'stopped-ask', 'stopped-rest']
+    const group = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view(['project']), new Map(),
+    )[0]!
+    // 已停轮口径 = !running（完成 / 失败 / 等人 / 空闲同类计入，运行中不计）:
+    // 4 members, 1 running → stoppedCount 3; running = total − stopped.
+    expect(group.sessionCount).toBe(4)
+    expect(group.stoppedCount).toBe(3)
+    // Folded: tallied from the UNFILTERED members, so the folded header
+    // carries the count too (it never hides behind a click).
+    const folded = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view([]), new Map(),
+    )[0]!
+    expect(folded.stoppedCount).toBe(3)
+    expect(folded.sessions).toEqual([])
+  })
+
   it('leaves a group without queued rows in its ordinary order and reports zero bands', () => {
     const sessions = list(summary('b', 2), summary('a', 1))
     const groups = deriveGroups(

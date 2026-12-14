@@ -10,7 +10,17 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { computeConfigStamp, linkedStampRepositories, readRestartStamp } from '../src/restart-stamp.ts'
+import {
+  classifyConfigParts,
+  computeConfigParts,
+  computeConfigStamp,
+  linkedStampRepositories,
+  movedConfigParts,
+  readRestartStamp,
+  restampRuntimeConfig,
+  restartStamp,
+  resetRestartStampForTest,
+} from '../src/restart-stamp.ts'
 
 const temporary: string[] = []
 
@@ -204,5 +214,110 @@ describe('component parsing', () => {
     const stamp = readRestartStamp({ repositoryRoot, dshHome: fixtureRoot('dsh-restart-stamp-none-'), registryQuery: () => '' })
     expect(stamp.state).toBe('INIT')
     expect(stamp.components).toHaveLength(0)
+  })
+})
+
+describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
+  it('enumerates the home three-piece, profile pnpm-lock, and splits settings.yaml per top-level section', () => {
+    const dshHome = fixtureRoot('dsh-restart-stamp-parts-')
+    mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(dshHome, 'cordis.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'settings.yaml'), 'ui:\n  theme: dark\nserver:\n  port: 1\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  locale: zh\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+
+    const parts = computeConfigParts(dshHome, '')
+    const normalized = parts.map(part => part.path.replace(/\\/g, '/'))
+    // home three-piece (P2 扩充): a NON-profile cordis.yml and settings.yaml
+    expect(normalized.some(path => path.endsWith('/cordis.yml') && !path.includes('/profiles/'))).toBe(true)
+    expect(normalized.some(path => path.endsWith('/settings.yaml') && !path.includes('/profiles/'))).toBe(true)
+    // profile lockfile joins (package.json stays out by the row's spec)
+    expect(normalized.some(path => path.endsWith('/profiles/web/pnpm-lock.yaml'))).toBe(true)
+    expect(normalized.some(path => path.endsWith('/package.json'))).toBe(false)
+    // settings.yaml splits per section; other files stay whole-file
+    const profileSettings = parts.filter(part => part.path.replace(/\\/g, '/').endsWith('/profiles/web/settings.yaml'))
+    expect(profileSettings.map(part => part.section)).toEqual(['ui'])
+    const homeSettings = parts.filter(part => part.path.replace(/\\/g, '/').endsWith('/settings.yaml')
+      && !part.path.replace(/\\/g, '/').includes('/profiles/'))
+    expect(homeSettings.map(part => part.section).sort()).toEqual(['server', 'ui'])
+    expect(parts.every(part => /^[0-9a-f]{64}$/u.test(part.hash))).toBe(true)
+  })
+
+  it('falls back to one whole-file part when settings.yaml does not parse (the stamp never throws)', () => {
+    const dshHome = fixtureRoot('dsh-restart-stamp-brokenyaml-')
+    writeFileSync(join(dshHome, 'settings.yaml'), 'ui: [unclosed\n')
+    const parts = computeConfigParts(dshHome, '')
+    const own = parts.filter(part => !part.path.replace(/\\/g, '/').includes('/profiles/'))
+    expect(own.some(part => part.section === undefined)).toBe(true)
+    expect(computeConfigStamp(dshHome, '')).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('classifies moved parts: hot ui-* profile sections refresh; everything else restarts', () => {
+    const hot = { path: 'C:/home/profiles/web/settings.yaml', section: 'ui-theme', hash: 'a'.repeat(64) }
+    expect(classifyConfigParts([hot])).toBe('refresh')
+    expect(classifyConfigParts([hot, { path: 'C:/home/profiles/web/cordis.yml', hash: 'b'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', section: 'server', hash: 'c'.repeat(64) }])).toBe('restart')
+    // the HOME settings.yaml is not on the write path's hot surface → restart
+    expect(classifyConfigParts([{ path: 'C:/home/settings.yaml', section: 'ui-x', hash: 'd'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', hash: 'e'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([])).toBe('restart')
+  })
+
+  it('diffs parts across enumerations (changed, added, removed; an unavailable side yields none)', () => {
+    const before = [{ path: 'x', hash: '1' }, { path: 'y', hash: '2' }]
+    const after = [{ path: 'x', hash: '1' }, { path: 'z', hash: '3' }]
+    const moved = movedConfigParts(before, after)
+    expect(moved.map(part => part.path).sort()).toEqual(['y', 'z'])
+    expect(movedConfigParts(undefined, after)).toEqual([])
+    expect(movedConfigParts(before, undefined)).toEqual([])
+  })
+
+  it('restamps hot surface parts after a settings write and keeps cold parts at capture values', () => {
+    const dshHome = fixtureRoot('dsh-restart-stamp-restamp-')
+    const repositoryRoot = fixtureRoot('dsh-restart-stamp-restampr-')
+    writeManifest(repositoryRoot, 'a'.repeat(64))
+    mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: dark\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'cordis.yml'), '[]\n')
+    resetRestartStampForTest()
+    try {
+      const captured = restartStamp({ repositoryRoot, dshHome, registryQuery: () => '' })
+      expect(captured.sCfgParts?.length).toBeGreaterThan(0)
+      expect(captured.sCfgAppliedAt).toBeUndefined()
+
+      // One hot write (profile settings) plus one HAND edit of a cold file
+      // (home cordis.yml — no event fires for it).
+      writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: light\n')
+      writeFileSync(join(dshHome, 'cordis.yml'), '[hand]\n')
+      const freshParts = computeConfigParts(dshHome, '')
+
+      const restamped = restampRuntimeConfig({ dshHome, registryQuery: () => '' })
+      expect(restamped).toBeDefined()
+      expect(restamped?.sCfgAppliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+      // The cold hand edit keeps the comparison mismatching: the restamped
+      // combined stamp must NOT equal the fresh one (a restart is still owed).
+      expect(restamped?.sCfg).not.toBe(computeConfigStamp(dshHome, ''))
+      // The hot section adopted the fresh hash (已生效)…
+      const freshHot = freshParts.find(part => part.section !== undefined && part.path.replace(/\\/g, '/').includes('/profiles/'))
+      const restampedHot = restamped?.sCfgParts?.find(part => part.section !== undefined && part.path.replace(/\\/g, '/').includes('/profiles/'))
+      expect(restampedHot?.hash).toBe(freshHot?.hash)
+      // …while the cold home file keeps the capture-time hash (still owed a restart).
+      const coldKey = (path: string): boolean => path.replace(/\\/g, '/').endsWith('/cordis.yml')
+        && !path.replace(/\\/g, '/').includes('/profiles/')
+      const priorCold = captured.sCfgParts?.find(part => coldKey(part.path))
+      const restampedCold = restamped?.sCfgParts?.find(part => coldKey(part.path))
+      expect(priorCold).toBeDefined()
+      expect(restampedCold?.hash).toBe(priorCold?.hash)
+    } finally {
+      resetRestartStampForTest()
+    }
+  })
+
+  it('restamps nothing before a capture exists', () => {
+    resetRestartStampForTest()
+    expect(restampRuntimeConfig({ dshHome: fixtureRoot('dsh-restart-stamp-nocache-'), registryQuery: () => '' })).toBeUndefined()
   })
 })

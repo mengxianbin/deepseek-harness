@@ -2869,7 +2869,7 @@ describe('Workspace tree grouping', () => {
     expect(titles().filter(title => title === 'failed-new')).toHaveLength(1)
   })
 
-  it('counts queued rows on the group header badge — red first, hidden at zero (queue-zone-1113)', () => {
+  it('counts stopped rows on the group header — folded groups keep the count (header-count-1213)', () => {
     const items = [summary('failed-new', 50), summary('ask-old', 40), summary('plain', 10), summary('other', 5)]
     mount({
       useSessions: hook(sessionState(items)),
@@ -2885,16 +2885,17 @@ describe('Workspace tree grouping', () => {
         }],
       ])),
     })
-    // The badge rides the folded header too — the count never hides behind a click.
-    const badge = () => screen.getByRole('img', { name: '待裁决 1 · 待回话 1' })
-    expect(badge()).toBeTruthy()
-    // Red leads; both counts ride the solid dot in their tier colour.
-    expect([...badge().querySelectorAll('[data-attention]')].map(part => part.getAttribute('data-attention')))
-      .toEqual(['failed', 'pending'])
-    // beta has nothing queued: only the counted group carries a badge.
-    expect(screen.getAllByRole('img', { name: /待裁决/ })).toHaveLength(1)
+    // 已停轮 rides the folded header too — the count never hides behind a click.
+    // alpha = 3 stopped (failed + awaiting + plain, none running), beta = 1.
+    const stopped = () => screen.getByRole('img', { name: /已停轮 3/ })
+    expect(stopped()).toBeTruthy()
+    // Statistics are uniform: every group shows its count (zero-inclusive) and
+    // the retired red/yellow channel renders nothing anywhere (全灰裁定).
+    expect(screen.getAllByRole('img', { name: /已停轮 / })).toHaveLength(2)
+    expect(screen.getByRole('img', { name: /已停轮 1/ })).toBeTruthy()
+    expect(document.body.querySelector('[data-attention]')).toBeNull()
     fireEvent.click(groupHeaderTitle('alpha'))
-    expect(badge()).toBeTruthy()
+    expect(stopped()).toBeTruthy()
   })
 
   it('keeps the flat list in its four-key order — the queue classifies but never lifts (2026-12-03 对齐四键)', () => {

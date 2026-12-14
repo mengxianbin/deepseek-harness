@@ -210,7 +210,7 @@ describe('GET /api/event-loop/state — fresh state file passes through (200)', 
   })
 })
 
-describe('roll overlay (event-loop-roll-1213) — seven display fields over a fresh state', () => {
+describe('roll overlay (event-loop-roll-1213 + eventloop-display-1s-1214) — display fields + window label over a fresh state', () => {
   it('overlays a fresh roll\'s seven display fields and keeps every state-only field (200)', async () => {
     const state = stateFixture()
     const roll = rollFixture({ at: 1_795_400_000_999 })
@@ -228,8 +228,11 @@ describe('roll overlay (event-loop-roll-1213) — seven display fields over a fr
     expect(parsed.mean).toBe(33)
     expect(parsed.light).toBe('yellow')
     expect(parsed.dataMs).toBe(123)
-    // Everything else is still the state file's own (60 s window accounting).
-    expect(parsed.windowSec).toBe(state.windowSec)
+    // The display label follows the fresh roll — the sampler's 1 s staircase
+    // bucket (eventloop-display-1s-1214); everything else is still the state
+    // file's own (60 s window accounting).
+    expect(parsed.windowSec).toBe(eventLoopMonitor.DISPLAY_WINDOW_SEC)
+    expect(eventLoopMonitor.DISPLAY_WINDOW_SEC).toBe(1)
     expect(parsed.elu).toBe(state.elu)
     expect(parsed.consecutiveOver).toBe(state.consecutiveOver)
     expect(parsed.consecutiveNormal).toBe(state.consecutiveNormal)
@@ -260,6 +263,9 @@ describe('roll overlay (event-loop-roll-1213) — seven display fields over a fr
     const { status, body } = await probe()
     expect(status).toBe(200)
     expect(body).toBe(raw)
+    // Stale fallthrough keeps the state's own 60 s accounting label verbatim
+    // (eventloop-display-1s-1214 dual state: fresh → 1, stale → 60).
+    expect((JSON.parse(body) as Record<string, unknown>).windowSec).toBe(60)
   })
 
   it.each([
@@ -374,5 +380,7 @@ describe('judgment values and contract constants (zero change, design §二)', (
   it('keeps the roll file name and its freshness bound (event-loop-roll-1213)', () => {
     expect(eventLoopMonitor.ROLL_FILE).toBe('event-loop-roll.json')
     expect(eventLoopMonitor.ROLL_FRESH_MS).toBe(5_000)
+    expect(eventLoopMonitor.DISPLAY_WINDOW_SEC).toBe(1)
+    expect(eventLoopMonitor.DEFAULT_WINDOW_SEC).toBe(60)
   })
 })

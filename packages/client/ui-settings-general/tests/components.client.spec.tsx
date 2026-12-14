@@ -519,6 +519,91 @@ describe('Version button', () => {
     expect(panel.textContent).toContain(en['version.detail.built'])
   })
 
+  it('leads the NEED_BUILD copy with the refusal or the journal silence (P2 分流)', () => {
+    const refused: RestartSignalView = { host: { state: 'NEED_BUILD', reasons: ['source', 'refused'] }, client: { state: 'OK' } }
+    const missed: RestartSignalView = { host: { state: 'NEED_BUILD', reasons: ['source', 'missed'] }, client: { state: 'OK' } }
+    const plain: RestartSignalView = { host: { state: 'NEED_BUILD', reasons: ['source'] }, client: { state: 'OK' } }
+    expect(restartSignalCopy(base.t, refused)).toBe(en['restart.signal.needBuild.refused'])
+    expect(restartSignalCopy(base.t, missed)).toBe(en['restart.signal.needBuild.missed'])
+    // The generic line stays exactly what it was without either flag.
+    expect(restartSignalCopy(base.t, plain)).toBe(en['restart.signal.needBuild'])
+    render(<VersionButton {...base} signal={refused} />)
+    const panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(en['restart.signal.needBuild.refused'])
+  })
+
+  it('leads the host activation copy with config-invalid (压住重启) and the refresh action when classified (P2/P3)', () => {
+    const invalid: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['config-invalid'] }, client: { state: 'OK' } }
+    const refresh: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['config'], configAction: 'refresh' }, client: { state: 'OK' } }
+    const plainConfig: RestartSignalView = { host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' } }
+    expect(restartSignalCopy(base.t, invalid)).toBe(en['restart.signal.needActivate.configInvalid'])
+    expect(restartSignalCopy(base.t, refresh)).toBe(en['restart.signal.needActivate.refresh'])
+    expect(restartSignalCopy(base.t, plainConfig)).toBe(en['restart.signal.needActivate.host'])
+    render(<VersionButton {...base} signal={invalid} />)
+    let panel = openPanel()
+    expect(panel.textContent).toContain(en['version.detail.configInvalid'])
+    cleanup()
+    render(<VersionButton {...base} signal={refresh} />)
+    panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(en['restart.signal.needActivate.refresh'])
+  })
+
+  it('prints the configuration-load receipt on the host row (P3 回执)', () => {
+    render(<VersionButton {...base} signal={{
+      host: { state: 'NEED_ACTIVATE', reasons: ['config'] }, client: { state: 'OK' },
+      configLoad: { status: 'failed', file: 'C:/home/profiles/web/cordis.yml', reason: 'bad yaml' },
+    }} />)
+    let panel = openPanel()
+    const failedLine = en['config.load.failed'].replace('{file}', 'cordis.yml').replace('{reason}', 'bad yaml')
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(failedLine)
+    cleanup()
+    render(<VersionButton {...base} signal={{
+      host: { state: 'OK' }, client: { state: 'OK' }, configLoad: { status: 'pending-refresh' },
+    }} />)
+    panel = openPanel()
+    expect(panel.querySelector('[data-axis="host"]')?.textContent).toContain(en['config.load.pendingRefresh'])
+    cleanup()
+    // An absent seat hides the receipt row — never a guessed one (不撒谎).
+    render(<VersionButton {...base} signal={{ host: { state: 'OK' }, client: { state: 'OK' } }} />)
+    panel = openPanel()
+    expect(panel.textContent).not.toContain(en['config.load.applied'])
+  })
+
+  it('prints the page-load stamp against the build time on the client row (P3-4, display only)', () => {
+    // clockStamp renders LOCAL time, so the expected literal is derived from
+    // the fixture ISO rather than hardcoding a UTC string (TZ-robust).
+    const localStamp = (iso: string): string => {
+      const d = new Date(iso)
+      const p = (n: number): string => String(n).padStart(2, '0')
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    }
+    render(<VersionButton {...base} signal={{
+      host: { state: 'OK' },
+      client: { state: 'NEED_ACTIVATE', reasons: ['built'] },
+      release: { commit: 'abc1234', dirty: false, builtAt: '2099-01-01T00:00:00.000Z' },
+    }} />)
+    let panel = openPanel()
+    // A future build relative to this page's load = loaded before it (刷新后生效).
+    const clientRow = panel.querySelector('[data-axis="client"]')?.textContent ?? ''
+    expect(clientRow).toContain(localStamp('2099-01-01T00:00:00.000Z'))
+    expect(clientRow).toContain(en['version.pageLoaded.beforeBuild'].split('{')[0])
+    cleanup()
+    render(<VersionButton {...base} signal={{
+      host: { state: 'OK' },
+      client: { state: 'OK' },
+      release: { commit: 'abc1234', dirty: false, builtAt: '2000-01-01T00:00:00.000Z' },
+    }} />)
+    panel = openPanel()
+    expect(panel.querySelector('[data-axis="client"]')?.textContent).toContain(localStamp('2000-01-01T00:00:00.000Z'))
+    cleanup()
+    // No builtAt (a manifest predating the field) hides the receipt entirely.
+    render(<VersionButton {...base} signal={{
+      host: { state: 'OK' }, client: { state: 'OK' }, release: { commit: 'abc1234', dirty: false },
+    }} />)
+    panel = openPanel()
+    expect(panel.textContent).not.toContain(en['version.pageLoaded.afterBuild'].split('{')[0])
+  })
+
   it('names the drifted linked repository in the NEED_BUILD copy (build-scope-rework-1105 A)', () => {
     const linkedRepo = 'D:/tech/dsh-web-worktrees/auto-route-1024'
     const named = en['restart.signal.needBuild.linked'].replace('{repo}', linkedRepo)
