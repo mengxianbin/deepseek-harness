@@ -359,6 +359,44 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
 }
 
 /**
+ * BAD_ANSWER assembly, the one source both plain-send faces share
+ * (ask-native-input-1128's card divert and ask-divert-restart-1213's
+ * parked-receipt settle): every question exactly once; a single question
+ * carries the text as its `custom`; a batch lifts it to the batch-level
+ * `note` and leaves one empty entry per question; a blank draft fills
+ * neither text field, so the batch stays the skip shape. Attachment
+ * sources record on a single-question batch only (image bytes — file
+ * receipts keep riding the message face), matching the Host's
+ * single-question materialization rule (ask-attach-producer-1212).
+ * @param questions - the call's question items, exactly as the card shows them.
+ * @param text - the sent draft, verbatim.
+ * @param attachments - the draft's serialized attachments, if any.
+ * @returns the batch and its wire-only attachment sources.
+ */
+function assemblePlainAnswer(
+  questions: readonly AskUserQuestionItem[],
+  text: string,
+  attachments?: readonly SubmitAttachment[],
+): { answer: QuestionAnswer; sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined } {
+  const [first] = questions
+  const blank = text.trim() === ''
+  const answers = questions.length === 1 && first !== undefined
+    ? [{ id: first.id, selected: [], ...(blank ? {} : { custom: text }) }]
+    : questions.map(item => ({ id: item.id, selected: [] }))
+  const answer: QuestionAnswer = {
+    answers,
+    ...(questions.length === 1 || blank ? {} : { note: text }),
+  }
+  const sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined =
+    attachments !== undefined && questions.length === 1 && first !== undefined
+      ? attachments.flatMap(item => item.type === 'image'
+        ? [{ type: 'image' as const, mediaType: item.mediaType, data: item.data, ...(item.name === undefined ? {} : { name: item.name }) }]
+        : [])
+      : undefined
+  return { answer, sources }
+}
+
+/**
  * Client plugin body: register the `question` dictionaries, the question
  * composer into the composer chain, and the late-reply conversation node.
  * Zero business face — data and verbs live on the matched carrier; t rides
@@ -458,29 +496,7 @@ export function apply(ctx: ClientContext): void {
       // The card presentations keep their own answer surface; only the
       // resident composer's plain send is diverted.
       if (intentSurfaceOf(pending.questions).kind !== 'native') return null
-      const questions = pending.questions
-      const [first] = questions
-      const blank = text.trim() === ''
-      // BAD_ANSWER: every question exactly once. A single question carries the
-      // text as its `custom`; a batch lifts it to the batch-level `note` and
-      // leaves one empty entry per question. A blank draft fills neither text
-      // field, so the batch stays the skip shape.
-      const answers = questions.length === 1 && first !== undefined
-        ? [{ id: first.id, selected: [], ...(blank ? {} : { custom: text }) }]
-        : questions.map(item => ({ id: item.id, selected: [] }))
-      const answer: QuestionAnswer = {
-        answers,
-        ...(questions.length === 1 || blank ? {} : { note: text }),
-      }
-      // ask-attach-producer-1212: only a single-question batch records
-      // attachment sources (image bytes only — file receipts keep riding the
-      // message face), matching the Host's single-question materialization rule.
-      const sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined =
-        attachments !== undefined && questions.length === 1 && first !== undefined
-          ? attachments.flatMap(item => item.type === 'image'
-            ? [{ type: 'image' as const, mediaType: item.mediaType, data: item.data, ...(item.name === undefined ? {} : { name: item.name }) }]
-            : [])
-          : undefined
+      const { answer, sources } = assemblePlainAnswer(pending.questions, text, attachments)
       // The external-store render can lag the carrier as a continued call
       // re-arms: read the channel answer() uses in this same event turn.
       const channel = pending.snapshot().channel
@@ -490,6 +506,40 @@ export function apply(ctx: ClientContext): void {
         return { kind: 'success' }
       } catch (cause: unknown) {
         return { kind: 'error', text: cause instanceof Error ? cause.message : String(cause) }
+      }
+    },
+    settleParked: async (sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<boolean> => {
+      // ask-divert-restart-1213: the admission receipt already proved the
+      // Host holds an unsettled ask (`parked:'user-question'`), while the
+      // card this client rebuilds from the push-fed projection face has not
+      // arrived yet — the plain-send divert declined, so the first reply
+      // parked as an ordinary message the A+ gate holds with no answer to
+      // follow. Read the Host's exact projection — the same fold the gate
+      // gates on — and settle that ask with this send's text, so the first
+      // reply IS the answer. Assembly and batch contract are the divert's
+      // own (`assemblePlainAnswer`); the gate and `answer()` validation
+      // stay untouched.
+      try {
+        const projected = await ctx.remote.session.projections({ sessionId })
+        if (!projected.ok) return false
+        const value = projected.value
+        // A migration cut carries cache hints rather than an answerable
+        // fold, and an absent Session answers nothing.
+        if (value === null || value.kind !== 'sequenced') return false
+        const row = value.values.userQuestions?.active.find(item => item.state === 'continued')
+        // Only a `continued` call answers through this remote — the
+        // foreground `open` window belongs to the card's waterfall path —
+        // and plan-review/approval keep their own card: a plain send never
+        // answers them (the divert's own native-surface gate, applied here).
+        if (row === undefined || intentSurfaceOf(row.questions).kind !== 'native') return false
+        const { answer, sources } = assemblePlainAnswer(row.questions, text, attachments)
+        const result = await ctx.remote.userQuestions.answer(sessionId, row.callId, answer, sources)
+        return result.ok
+      } catch {
+        // Best effort: the parked message stays admitted and the gate still
+        // holds the turn; the next send reads its own parked receipt and
+        // retries the same settle.
+        return false
       }
     },
   } satisfies QuestionAnswerSink)
