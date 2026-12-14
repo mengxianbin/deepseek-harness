@@ -30,6 +30,9 @@ importers:
 
   .:
     devDependencies:
+      '@deepseek-ai/cordis-plugin-include':
+        specifier: workspace:*
+        version: link:vendor/include
       '@deepseek-ai/dsh-action-cards':
         specifier: workspace:*
         version: link:packages/interaction/action-cards

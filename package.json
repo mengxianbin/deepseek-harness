@@ -249,6 +249,7 @@
     "test:slowlane": "tsx scripts/heavy-io-gate.ts \"tsx scripts/run-slow-lane.ts\""
   },
   "devDependencies": {
+    "@deepseek-ai/cordis-plugin-include": "workspace:*",
     "@deepseek-ai/dsh-hooks-claude-code": "workspace:*",
     "@deepseek-ai/dsh-hooks-codex": "workspace:*",
     "@deepseek-ai/dsh-tool-executor-native": "workspace:*",
