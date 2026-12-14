@@ -67,8 +67,15 @@ import {
   type RestartVersionLabel,
 } from '../../packages/client/ui-settings-general/src/restart.ts'
 // The Include dialect parser — the same one the loader reads entries and
-// patches with (P3 parse 探针: 复用 parseEntryYaml/parsePatchList 语义);
-// package-name import matches the existing `scripts/cordis-yaml.ts` precedent.
+// patches with (P3 parse 探针: 复用 parseEntryYaml/parsePatchList 语义).
+// This file also runs under bare `node` (the schtask minute collector and the
+// post-merge/post-commit event hooks), which resolves no workspace package
+// name from `scripts/` unless the ROOT declares it — hence the root
+// devDependency (`workspace:*`, the 96-entry precedent) added with this batch;
+// without it the collector surface died with ERR_MODULE_NOT_FOUND
+// (prod-version-mgmt-1211 收口实测 2026-12-14). Node then lands on the
+// package's compiled `lib/` (strip-safe); tsc/vitest/tsx keep resolving the
+// tsconfig-paths source.
 import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { readStartStamp } from './manifest.ts'
 import type { CurrentStamp } from './signal-cli.ts'
