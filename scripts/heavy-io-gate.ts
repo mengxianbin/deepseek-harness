@@ -26,6 +26,16 @@
  * shell once ran two full lints unserialized for 2 h (2026-11-14 17:12/17:18).
  * Hot commands keep the off/held passthrough semantics unchanged.
  *
+ * Full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
+ * §十一 S1–S4): after the full-cold ticket and before the passthroughs, a
+ * full/aggregate command (S1 families) is admitted only inside the local
+ * [05:00, 06:00) nightly window or with a fullcheck ticket, and only from a
+ * mainline checkout (S4, reusing prepush detectCheckout); a classified form
+ * whose recent probe peaks violate the q1 band (S2: p95 ≤1.3G · p99 ≤1.5G ·
+ * width ≤3.5) defers the same way. Deferral is loud — a `nightly-defer`
+ * history line plus an append-only queue ledger (q5: 转 nightly 队列, no
+ * cancel op) — never a silent skip; install is exempt (q2: S5 water level).
+ *
  * Freeze layer (heavy-freeze-1130): while the global state file
  * (`~/.dsh/heavy-io-hibernate`, `DSH_HEAVY_IO_FREEZE_STATE` overrides) exists,
  * every command that is not exempt is **held before any other admission rule**
@@ -65,8 +75,8 @@
  *
  * Every transition also appends one observation line to a history.log kept
  * outside the lock directory (acquire / waiting / tier1-hold / stale-break /
- * release / passthrough / refused / stage / nudge, each with ISO time, pid and
- * command). Pure observation:
+ * release / passthrough / refused / nightly-defer / stage / nudge, each with ISO
+ * time, pid and command). Pure observation:
  * no gate decision reads it and every write failure is swallowed, so a full disk
  * costs at most the log line, never the gate.
  *
@@ -97,6 +107,7 @@ import {
   registerQueueEntry,
   removeQueueEntry,
 } from './heavy-io-queue.ts'
+import { detectCheckout } from './prepush-typecheck.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -533,6 +544,271 @@ export function isFullColdCommand(command: string): boolean {
   return FULL_COLD_PATTERNS.some(pattern => pattern.test(command))
 }
 
+/* ── full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212 §十一) ──
+ * S1 command families: a gated command string matching a full/aggregate form
+ * below is a full-scan candidate — admitted only by the nightly window or a
+ * fullcheck ticket (S3), and only from a mainline checkout (S4). Patterns keep
+ * FULL_COLD's string convention (outer keys + inner expanded forms both occur)
+ * but answer a different question: full-cold = "cold full-repo check tier"
+ * (ticket always required), full-scan = "whole-repo/aggregate form" (time and
+ * token governed). Matching order = families first, so a chain containing a
+ * full form stays full and a whitelist token never rescues one. install is
+ * deliberately absent: q2 ruled its admission signal = the S5 water level in
+ * the queue path (tier1-hold; frozen tier, zero touch). */
+
+/** One S1 full/aggregate form: family tag (for the defer detail) + matcher. */
+interface FullScanFamily {
+  readonly family: string
+  readonly pattern: RegExp
+}
+
+const FULL_SCAN_FAMILIES: readonly FullScanFamily[] = [
+  // typecheck 族 — key form; (?![\w:-]) keeps typecheck:split / -contracts-ready out.
+  { family: 'typecheck', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?typecheck(?![\w:-])/i },
+  // typecheck 族 — build.ts's own sink sees `scripts/build.ts --scope typecheck`
+  { family: 'typecheck', pattern: /\bscripts\/build\.ts\s+--scope\s+typecheck\b/ },
+  // typecheck 族 — aggregate graph (§十一.1: tsc -b/-p tsconfig.host/client.json 全图)
+  { family: 'typecheck', pattern: /\btsc\s+(?:-b|-p)\s+tsconfig\.(?:host|client)\.json\b/ },
+  // build 族 — scripts/build.ts with no --scope = whole scope (--profile/--serial
+  // are build flavors, not scope limits, so they stay full).
+  { family: 'build', pattern: /\bscripts\/build\.ts(?!\s*--scope)/ },
+  // build 族 — the aggregate check leg; (?![\w-]) keeps `--scope check-split` out.
+  { family: 'build', pattern: /\bscripts\/build\.ts\s+--scope\s+check(?![\w-])/ },
+  // build 族 — whole-run key (`pnpm build`); `:`-suffixed keys (build:web …) stay out.
+  { family: 'build', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?build(?![\w:-])/i },
+  // test 族 — the three whole-run keys (§十一.1 test:all · test:coverage · test:e2e).
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:all(?![\w:-])/i },
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:coverage(?![\w:-])/i },
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:e2e(?![\w:-])/i },
+  // test 族 — bare full-suite shapes (same lookahead as FULL_COLD's bare vitest).
+  { family: 'test', pattern: /vitest\s+run(?:\s+--coverage)?(?=\s*(?:&&|$))/ },
+  { family: 'test', pattern: /vitest\s+run\s+--config\s+vitest\.e2e\.config\b/ },
+  // lint 族 — key form + full-repository oxlint sink (mirrors FULL_COLD).
+  { family: 'lint', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?lint(?::|[\s]|$)/i },
+  { family: 'lint', pattern: /run-oxlint\.ts\s+\./ },
+  // 其他 (§十一.1) — local full matrix + doc sync.
+  { family: 'check-all', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w:-])/i },
+  { family: 'check-all', pattern: /run-gates\.ts\s+check-all\b/ },
+  { family: 'doc-sync', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?doc-sync(?![\w:-])/i },
+  { family: 'doc-sync', pattern: /run-gates\.ts\s+doc-sync\b/ },
+]
+
+/**
+ * q2 supersession (裁定回执 2026-12-14): install never enters S1/S2 — its
+ * admission signal is the S5 water level already carried by the queue path
+ * (tier1-hold, frozen tier, zero touch here). Checked AFTER the families so a
+ * chain that contains a full form (`pnpm install && pnpm run typecheck`) stays
+ * full.
+ */
+const INSTALL_PATTERN = /\b(?:pnpm|npm|yarn)\s+install\b/i
+
+/** Whitelisted split forms (§十一.1 放行形): pass S1, still band-governed (S2). */
+const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: RegExp }[] = [
+  { key: 'typecheck-split', pattern: /typecheck:split/ },
+  { key: 'tsconfig-split', pattern: /tsconfig\.split\./ },
+  { key: 'check-split', pattern: /--scope\s+check-split/ },
+  { key: 'test-shard', pattern: /--shard\b/ },
+  { key: 'lint-chunks', pattern: /lint-chunks\.mjs/ },
+  { key: 'filter-single', pattern: /--filter\b/ },
+  { key: 'stage-plan', pattern: /--stage-plan\b/ },
+]
+
+/**
+ * Band grouping key for S2: the SAME function classifies a candidate command
+ * and a metrics row's `cmd`, so both sides compare in one pool. Whitelist
+ * forms never reach here (see `fullScanForm`: they are model/budget-governed
+ * faces whose q1 band was ruled on per-shard data the probe does not carry —
+ * mixing instruments would over-block the daily driver). `undefined` =
+ * unclassifiable → no band opinion (fail-open, 无账不判).
+ * @param command - The command string to group.
+ * @returns the band pool key, or undefined when the command has no pool.
+ */
+function fullScanBandKey(command: string): string | undefined {
+  const config = /vitest\s+run\s+--config\s+([\w.-]+)/.exec(command)
+  if (config !== null) return `vitest-config:${config[1]}`
+  if (/vitest\s+run\b/.test(command)) {
+    // Targeted spec/test-file runs stay hot-path queue citizens — no band
+    // opinion (FULL_COLD's documented targeted exemption + q3 施工首步细分:
+    // dev-loop `vitest run <path>` must keep today's semantics; the pool would
+    // also be heterogeneous, where one heavy file poisons every light one).
+    return /\.(?:spec|test)\./.test(command) ? undefined : 'vitest-broad'
+  }
+  if (/run-oxlint\.ts/.test(command)) {
+    // lefthook's staged lint (`--config .oxlintrc.staged.json --fix <files>`)
+    // is a hot-path queue citizen: the probe pool keyed on this script is
+    // dominated by full-repo runs — a different instrument (q1 ruling extended
+    // 2026-12-15, live-caught when this gate deferred its own commit's lint
+    // hook). The full form never reaches the band: S1's `run-oxlint.ts \.`
+    // family already defers it.
+    return undefined
+  }
+  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?([\w:.-]+)/i.exec(command)
+  if (key !== null) return `key:${key[1]}`
+  const script = /(?:^|[\s&])((?:[\w.@-]+\/)*[\w.@-]+\.(?:ts|mjs|js))(?:\s+--scope\s+([\w-]+))?/.exec(command)
+  if (script !== null) {
+    return script[2] === undefined ? `script:${script[1]}` : `script:${script[1]}:${script[2]}`
+  }
+  return undefined
+}
+
+/** What full-scan admission thinks of one command (S1/S2 classification). */
+export type FullScanForm =
+  | { readonly kind: 'full'; readonly family: string }
+  | { readonly kind: 'band'; readonly key: string }
+  | null
+
+/**
+ * Classify a gated command for full-scan admission (S1 families first, then
+ * the q2 install exemption, then the whitelist/model-face exemption, then
+ * whitelist/band grouping).
+ * @param command - The command string the gate is about to queue.
+ * @returns the S1 family hit, the S2 band key, or null (no opinion).
+ */
+export function fullScanForm(command: string): FullScanForm {
+  const family = FULL_SCAN_FAMILIES.find(entry => entry.pattern.test(command))
+  if (family !== undefined) return { kind: 'full', family: family.family }
+  if (INSTALL_PATTERN.test(command)) return null
+  // Whitelisted split faces (§十一.1 放行形): their q1 band was ruled on the
+  // per-shard instrument (q1 worked example: typecheck:split p95 1215 达标),
+  // while the probe carries whole-run tree peaks for the same form (tail-100
+  // p95 ≈1433 = a different instrument, not a regression). §十一.1 S2 puts
+  // model faces on the in-register model path — reserved seam, not consumed
+  // here — so these forms keep their S1 pass + queue semantics (无损族日常
+  // 分片不豁免 = they still queue; q3's band question stays with the model seam).
+  if (FULL_SCAN_WHITELIST.some(entry => entry.pattern.test(command))) return null
+  const key = fullScanBandKey(command)
+  return key === undefined ? null : { kind: 'band', key }
+}
+
+/**
+ * Admission clock. `DSH_FULLSCAN_NOW_MS` pins the judged instant (fixture
+ * seam, same convention as `fullcheckTicketStatus`'s nowSec parameter);
+ * production always reads the real clock.
+ * @param env - Environment supplying the fixture override.
+ * @returns epoch ms to judge S3 windows against.
+ */
+export function fullScanNowMs(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env.DSH_FULLSCAN_NOW_MS)
+  return env.DSH_FULLSCAN_NOW_MS !== undefined && env.DSH_FULLSCAN_NOW_MS !== '' && Number.isFinite(raw)
+    ? raw
+    : Date.now()
+}
+
+/**
+ * S3 nightly window = local [05:00, 06:00) — the DSH-Nightly-Full-Build slot.
+ * @param nowMs - Epoch ms to judge (from `fullScanNowMs`).
+ * @returns whether now sits inside the nightly window.
+ */
+export function inNightlyWindow(nowMs: number): boolean {
+  return new Date(nowMs).getHours() === 5
+}
+
+/**
+ * Queue ledger path for deferred full-scan commands (q5 裁定 = 转 nightly
+ * 队列; append-only, 排队无取消). `DSH_FULLSCAN_QUEUE` overrides the seat.
+ * @param env - Environment supplying the queue path override.
+ * @returns the JSONL ledger path.
+ */
+export function nightlyQueuePath(env: NodeJS.ProcessEnv): string {
+  return env.DSH_FULLSCAN_QUEUE ?? join(homedir(), '.dsh', 'heavyio-nightly-queue.jsonl')
+}
+
+/**
+ * Metrics path — same seat as the m-note probe (gate-run-probe.py:139), the
+ * S2 data source ruled by 设计问② (前置 = #gate-probe-revive-1214).
+ * @param env - Environment supplying the metrics path override.
+ * @returns the gate-run-metrics.jsonl path.
+ */
+export function fullScanMetricsPath(env: NodeJS.ProcessEnv): string {
+  return env.DSH_GATE_RUN_METRICS ?? join(homedir(), '.dsh', 'gate-run-metrics.jsonl')
+}
+
+/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5. */
+const BAND_P95_MAX_MB = 1.3 * 1024
+const BAND_P99_MAX_MB = 1.5 * 1024
+const BAND_WIDTH_MAX = 3.5
+/** Fewer rows than this = no band opinion (无账不判 ≠ 0, 方案档 §八.0). */
+const BAND_MIN_ROWS = 10
+/** Judge the recent tail only: pre-refactor peaks must not poison a fixed form. */
+const BAND_TAIL_ROWS = 100
+const BAND_WINDOW_DAYS = 14
+
+function quantileNearestRank(sorted: readonly number[], q: number): number {
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))
+  // Callers gate on BAND_MIN_ROWS first, so the clamp always lands on a real
+  // entry; `?? 0` only satisfies noUncheckedIndexedAccess for the empty edge.
+  return sorted[index] ?? 0
+}
+
+/**
+ * S2 peak-band verdict for one band key (q1 波动带): reads the probe's
+ * metrics rows, keeps the ones whose `cmd` classifies into the same key within
+ * the recent window, and judges the tail against the band. Every read/parse
+ * failure degrades to "no opinion" — this runs on the default-deny path where
+ * a broken read must mean fail-open, never a throw.
+ * @param env - Environment supplying the metrics path override.
+ * @param key - The band key from `fullScanForm`.
+ * @returns whether the band is violated, plus the numbers for the detail line.
+ */
+export async function fullScanBandStatus(
+  env: NodeJS.ProcessEnv,
+  key: string,
+): Promise<{ readonly violated: boolean; readonly detail: string }> {
+  let raw: string
+  try {
+    raw = await readFile(fullScanMetricsPath(env), 'utf8')
+  } catch {
+    return { violated: false, detail: 'no metrics file (fail-open, 无账不判)' }
+  }
+  const floorMs = fullScanNowMs(env) - BAND_WINDOW_DAYS * 86_400_000
+  const peaks: number[] = []
+  for (const line of raw.split('\n')) {
+    if (line === '') continue
+    let row: { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
+    try {
+      row = JSON.parse(line) as { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
+    } catch {
+      continue // a torn line is not data
+    }
+    if (typeof row.cmd !== 'string' || typeof row.peakWS_MB !== 'number') continue
+    if (fullScanBandKey(row.cmd) !== key) continue
+    if (typeof row.ts === 'string') {
+      const tsMs = Date.parse(row.ts)
+      // Only clearly-stale rows drop; an unparseable or skewed timestamp keeps
+      // the row so a clock quirk can never silently empty the pool.
+      if (Number.isFinite(tsMs) && tsMs < floorMs) continue
+    }
+    peaks.push(row.peakWS_MB)
+  }
+  const tail = peaks.slice(-BAND_TAIL_ROWS)
+  if (tail.length < BAND_MIN_ROWS) {
+    return { violated: false, detail: `no band data (${tail.length}<${BAND_MIN_ROWS} rows, fail-open)` }
+  }
+  const sorted = [...tail].sort((left, right) => left - right)
+  const p50 = quantileNearestRank(sorted, 0.5)
+  const p95 = quantileNearestRank(sorted, 0.95)
+  const p99 = quantileNearestRank(sorted, 0.99)
+  const width = p50 > 0 ? p95 / p50 : Number.POSITIVE_INFINITY
+  const detail = `n=${String(sorted.length)} p50=${p50.toFixed(0)} p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} (band p95<=1331.2 p99<=1536 width<=3.5)`
+  return { violated: p95 > BAND_P95_MAX_MB || p99 > BAND_P99_MAX_MB || width > BAND_WIDTH_MAX, detail }
+}
+
+/**
+ * S4 checkout kind for the gate's own cwd — reuses prepush-typecheck's
+ * `detectCheckout` semantics (gitDir === commonDir → mainline) instead of
+ * re-deriving them (§十一.1 S4: 并入，不重造). A git that cannot answer
+ * (non-repo dir, broken git) returns `unknown` and S4 simply does not apply;
+ * S1/S3 still judge the command.
+ * @returns mainline / worktree / unknown for the current working directory.
+ */
+function fullScanCheckoutKind(): 'mainline' | 'worktree' | 'unknown' {
+  try {
+    return detectCheckout(process.cwd()).kind
+  } catch {
+    return 'unknown'
+  }
+}
+
 /**
  * Resolve the fullcheck ticket file path.
  * `DSH_FULLCHECK_TICKET` overrides the location (fixture/isolation seam, the
@@ -598,6 +874,58 @@ export async function fullcheckTicketStatus(
 }
 
 /**
+ * full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
+ * §十一 S1–S4). Judge one command against the four signals, side-effect free:
+ * - S1 full form → ticket (explicit human authorization, any position) →
+ *   S4 mainline-only → S3 nightly window [05:00,06:00).
+ * - S2 band form → the q1 peak band on recent probe rows; window/ticket release.
+ * - unclassified / install (q2) → no opinion (undefined → ordinary queueing).
+ * Precedence = ticket > S4 > window > S3: the existing full-cold spec admits
+ * a ticketed full command from a worktree cwd (heavy-io-gate.spec.ts:761/900)
+ * and §十一.1 S3's 人工令牌 is the sanctioned override, while the nightly
+ * window excuses nothing about position (the nightly task runs mainline).
+ * No history writes and no throws: callers render the verdict.
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @returns a nightly-defer verdict, or undefined when admission may continue.
+ */
+export async function fullScanAdmission(
+  command: string,
+  env: NodeJS.ProcessEnv,
+): Promise<AdmissionVerdict | undefined> {
+  const form = fullScanForm(command)
+  if (form === null) return undefined
+  const nowMs = fullScanNowMs(env)
+  const ticketOk = async (): Promise<boolean> => (await fullcheckTicketStatus(env, nowMs / 1000)).ok
+  if (form.kind === 'full') {
+    if (await ticketOk()) return undefined
+    const checkout = fullScanCheckoutKind()
+    if (checkout === 'worktree') {
+      return {
+        kind: 'nightly',
+        signal: 'S4',
+        detail: `worktree checkout — full-scan family '${form.family}' is mainline-only (prepush detectCheckout semantics); issue a fullcheck ticket to override`,
+      }
+    }
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'S3',
+      detail: `full-scan family '${form.family}' outside the [05:00,06:00) nightly window and without a fullcheck ticket`,
+    }
+  }
+  const band = await fullScanBandStatus(env, form.key)
+  if (!band.violated) return undefined
+  if (inNightlyWindow(nowMs)) return undefined
+  if (await ticketOk()) return undefined
+  return {
+    kind: 'nightly',
+    signal: 'S2',
+    detail: `peak band violated for '${form.key}': ${band.detail}`,
+  }
+}
+
+/**
  * Observation-only snapshot of the lock holder a passthrough jumps past.
  * This is a logging input, not a gate decision: it never influences whether the
  * command is released, and every failure degrades to `none` instead of throwing
@@ -620,14 +948,17 @@ type AdmissionVerdict =
   | { readonly kind: 'off' }
   | { readonly kind: 'held' }
   | { readonly kind: 'refused'; readonly detail: string }
+  | { readonly kind: 'nightly'; readonly signal: string; readonly detail: string }
   | { readonly kind: 'queue' }
 
 /**
  * Judge admission for one command — the single source used both by
  * `enterHeavyIoGate` and by main's staged-chain decision, so the order
- * (CI → full-cold ticket → off/held passthrough) exists exactly once.
- * The freeze layer (`freezeAwareAdmission`) wraps this function and holds
- * non-exempt commands first — this order itself stays frozen (heavy-freeze-1130).
+ * (CI → full-cold ticket → full-scan admission → off/held passthrough)
+ * exists exactly once. The freeze layer (`freezeAwareAdmission`) wraps this
+ * function and holds non-exempt commands first — this order itself stays
+ * frozen (heavy-freeze-1130); the full-scan insert only sits between the
+ * full-cold ticket and the passthroughs, leaving their relative order intact.
  * No history writes and no throws: callers render the verdict.
  * @param command - The command string to judge.
  * @param env - Environment supplying CI / ticket / passthrough settings.
@@ -648,6 +979,11 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
     const ticket = await fullcheckTicketStatus(env)
     if (!ticket.ok) return { kind: 'refused', detail: ticket.detail }
   }
+  // full-scan admission（heavyio-admit-gate-1214 · 母判据 §十一 S1–S4）：内容
+  // 准入同样置于 off/held 透传之前——与全-冷同款教训（leaked bypass env ≠
+  // 授权）。冻结三件的相对序不变，此处只在全-冷与透传之间插入一节。
+  const scan = await fullScanAdmission(command, env)
+  if (scan !== undefined) return scan
   const reason = passthroughReason(env)
   if (reason !== undefined) return { kind: reason }
   return { kind: 'queue' }
@@ -803,6 +1139,35 @@ export async function enterHeavyIoGate(
       + 'Issue a short-lived ticket: python scripts/dsh/fullcheck-ticket-issue.py --reason "…" (TTL 300s, expired → re-issue). '
       + 'Legacy DSH_FULLCHECK_OK=1 env prefix is retired and no longer authorizes; '
       + 'iterate with staged lint / targeted tests instead.',
+    )
+  }
+  if (verdict.kind === 'nightly') {
+    // q5 裁定 = 转 nightly 队列（append-only，排队无取消）：落账 + 响亮 defer，
+    // 绝不静默跳过——命令不跑是设计，账上留痕是义务。
+    const queue = nightlyQueuePath(env)
+    try {
+      appendFileSync(queue, `${JSON.stringify({
+        ts: new Date(fullScanNowMs(env)).toISOString(),
+        signal: verdict.signal,
+        detail: verdict.detail,
+        command,
+        cwd: process.cwd(),
+      })}\n`)
+    } catch {
+      // fail-open: the history line below already carries the defer.
+    }
+    recordHistory(historyFile(env), 'nightly-defer', command, {
+      signal: verdict.signal,
+      detail: verdict.detail,
+      queue,
+    })
+    throw new Error(
+      `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
+      + `  ${verdict.detail}\n`
+      + `  queued append-only (no cancel op): ${queue}\n`
+      + '  options: run inside 05:00-06:00 · issue a fullcheck ticket '
+      + '(python scripts/dsh/fullcheck-ticket-issue.py --reason "…", TTL 300s) · '
+      + 'split into a whitelisted form (typecheck:split / build:check-split / --shard / lint chunks).\n',
     )
   }
   if (verdict.kind === 'off' || verdict.kind === 'held') {
