@@ -304,35 +304,45 @@ describe('WorkspaceBrowser.module.css list', () => {
       expect(declarations(removed), removed).toBeUndefined()
     }
     expect(css).not.toContain('queue-health')
-    // The group header badge rides the title's line a notch under the title's
-    // size, spaced clear of the name, on a dot sized to the smaller type.
-    expect(rowDeclarations('.attentionBadges')?.get('font-size')).toBe('12px')
-    expect(rowDeclarations('.attentionBadges')?.get('line-height')).toBe('20px')
-    expect(rowDeclarations('.attentionBadges')?.get('margin-inline-start')).toBe('14px')
-    expect(rowDeclarations('.attentionDot')?.get('width')).toBe('7px')
-    expect(rowDeclarations('.attentionDot')?.get('background')).toBe('currentColor')
-    expect(rowDeclarations(".attentionCount[data-attention='failed']")?.get('color'))
-      .toBe('var(--dsw-alias-state-error-primary)')
-    expect(rowDeclarations(".attentionCount[data-attention='pending']")?.get('color'))
-      .toBe('var(--dsw-alias-state-warn-primary)')
+    // The group header's two counts ride the title's line as plain grey
+    // statistics (header-count-1213): same 12px/20px, spaced clear of the
+    // name; the retired red/yellow badge rules are gone entirely (全灰裁定 —
+    // statistics carry no colour, the row lights keep the anchors).
+    expect(rowDeclarations('.stoppedCount')?.get('font-size')).toBe('12px')
+    expect(rowDeclarations('.stoppedCount')?.get('line-height')).toBe('20px')
+    expect(rowDeclarations('.stoppedCount')?.get('margin-inline-start')).toBe('14px')
+    expect(rowDeclarations('.stoppedCount')?.get('color')).toBe('var(--dsw-alias-label-secondary)')
+    for (const removed of ['.attentionBadges', '.attentionCount', '.attentionDot', '.attentionSeparator']) {
+      expect(rowDeclarations(removed), removed).toBeUndefined()
+    }
+    expect(css).not.toContain("data-attention='failed'")
+    expect(css).not.toContain("data-attention='pending'")
   })
 
-  it('sizes the group session total with the attention pair, one weight notch lighter and grey (session-count-badge-1122)', () => {
-    // The total rides the same 12px/20px line as the pair it precedes, at
-    // weight 500 (reference information, not an attention target) in the
-    // secondary label grey, tabular so the number never jitters. Its dot is
-    // the pair's own geometry — no second circle rule may exist.
+  it('sizes both group header counts as matching plain grey statistics (header-count-1213)', () => {
+    // Both counts ride the same 12px/20px line at weight 500 (reference
+    // information, not an attention target) in the secondary label grey,
+    // tabular so the numbers never jitter — colour stays reserved for the row
+    // lights. The circled-pause glyph carries no box rule (the ring lives in
+    // the svg); only its geometry-pinning rule may exist.
     const total = rowDeclarations('.sessionCount')
-    expect(total?.get('font-size')).toBe(rowDeclarations('.attentionBadges')?.get('font-size'))
+    const stopped = rowDeclarations('.stoppedCount')
     expect(total?.get('font-size')).toBe('12px')
     expect(total?.get('line-height')).toBe('20px')
     expect(total?.get('font-weight')).toBe('500')
     expect(total?.get('font-variant-numeric')).toBe('tabular-nums')
     expect(total?.get('color')).toBe('var(--dsw-alias-label-secondary)')
     expect(total?.get('margin-inline-start')).toBe('14px')
-    // Dot geometry rides .attentionDot (7px, currentColor inherits the grey).
-    expect(total?.get('width')).toBeUndefined()
-    expect(total?.get('border-radius')).toBeUndefined()
-    expect(rowDeclarations('.attentionDot')?.get('width')).toBe('7px')
+    // Same geometry on both — one visual family, no second definition drifting.
+    expect(stopped?.get('font-size')).toBe(total?.get('font-size'))
+    expect(stopped?.get('font-weight')).toBe(total?.get('font-weight'))
+    expect(stopped?.get('color')).toBe(total?.get('color'))
+    expect(stopped?.get('margin-inline-start')).toBe(total?.get('margin-inline-start'))
+    // No box geometry leaks onto either count (the glyph draws its own ring).
+    for (const count of [total, stopped]) {
+      expect(count?.get('width')).toBeUndefined()
+      expect(count?.get('border-radius')).toBeUndefined()
+    }
+    expect(rowDeclarations('.stoppedGlyph')?.get('display')).toBe('block')
   })
 })
