@@ -118,7 +118,7 @@ describe('Workspace and Session hover handoff', () => {
     try {
       const workspace = (key: string): GroupNode => ({
         key, workspaceId: wid(key), cwd: `/projects/${key}`, createdAt: 0, label: key,
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
       })
       const session: SessionNode = {
         id: sid('session'), title: 'Session', blank: false, running: false,
@@ -186,7 +186,7 @@ describe('native row drag previews', () => {
     const view = render(kind === 'workspace'
       ? <ProjectRowItem group={{
         key: 'workspace', workspaceId: wid('workspace'), cwd: '/workspace', createdAt: 0,
-        label: 'Draggable row', sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+        label: 'Draggable row', sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
       }} onToggle={vi.fn()} onCreate={vi.fn()} drag={{ start: drag.start, end: () => { drag.end(false) } }} t={t} />
       : <SessionNodeItem node={{
         id: sid('session'), title: 'Draggable row', blank: false, running: false,
@@ -405,7 +405,7 @@ describe('workspace browser rows', () => {
     const onCreate = vi.fn()
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 1, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: true, sessions: [],
+      sessionCount: 1, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: true, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={onCreate} t={t}
       newShortcut={{ id: 'session.new' as never, label: 'New', aliases: [], binding: null,
@@ -427,7 +427,7 @@ describe('workspace browser rows', () => {
     const viewOptions = { tierFilter: new Set<AttentionTier>(), onTierToggle }
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
     }
     const view = render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} viewOptions={viewOptions} />)
     const row = screen.getByRole('treeitem')
@@ -447,68 +447,68 @@ describe('workspace browser rows', () => {
     expect(screen.queryByRole('button', { name: '视图选项' })).toBeNull()
   })
 
-  it('shows the group attention badge red-first with dot-marked counts, hidden at zero (queue-zone-1113)', () => {
-    const group = (queuedRed: number, queuedYellow: number): GroupNode => ({
+  it('shows the stopped count beside the total as plain grey statistics, definition spelled (header-count-1213)', () => {
+    const group = (sessionCount: number, stoppedCount: number): GroupNode => ({
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 5, queuedRed, queuedYellow, expanded: true, containsCurrent: false, sessions: [],
+      sessionCount, queuedRed: 0, queuedYellow: 0, stoppedCount, expanded: true, containsCurrent: false, sessions: [],
     })
-    const view = render(<ProjectRowItem group={group(2, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    const badge = screen.getByRole('img', { name: '待裁决 2 · 待回话 3' })
-    // Red leads; both counts ride the solid dot in their tier colour, sized
-    // with the title, and a space separates the pair — the accessible name
-    // spells out the tiers, so colour is not the only channel.
-    expect([...badge.querySelectorAll('[data-attention]')].map(part => part.getAttribute('data-attention')))
-      .toEqual(['failed', 'pending'])
-    expect(badge.querySelector('[data-attention="failed"]')?.textContent).toBe('2')
-    expect(badge.querySelector('[data-attention="pending"]')?.textContent).toBe('3')
-    expect(badge.querySelector('[data-attention="failed"] [class*="attentionDot"]')).toBeTruthy()
-    expect(badge.querySelector('[data-attention="pending"] [class*="attentionDot"]')).toBeTruthy()
-    // A zero colour inside a live pair renders no part of its own…
-    view.rerender(<ProjectRowItem group={group(0, 1)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.getByRole('img', { name: '待裁决 0 · 待回话 1' })).toBeTruthy()
-    expect(view.container.querySelector('[data-attention="failed"]')).toBeNull()
-    // …and zero overall removes the badge entirely.
-    view.rerender(<ProjectRowItem group={group(0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.queryByRole('img', { name: /待裁决/ })).toBeNull()
+    const view = render(<ProjectRowItem group={group(5, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const stopped = screen.getByRole('img', { name: /已停轮 3/ })
+    // 消歧判据 1: accessible name and hover title come from ONE key and spell
+    // the full-set definition — including the "not the yellow lamps" denial —
+    // so the number has exactly one reading.
+    expect(stopped.getAttribute('title')).toBe(stopped.getAttribute('aria-label'))
+    expect(stopped.getAttribute('aria-label')).toContain('含完成、失败、空闲、等人')
+    expect(stopped.getAttribute('aria-label')).toContain('运行中 = 全部 − 已停轮')
+    // 全灰 + 退役自证: the red/yellow channel is gone from the header entirely
+    // (统计位零颜色), and the glyph is the circled pause — circle + double bar,
+    // never the bare bars that read as "11".
+    expect(view.container.querySelector('[data-attention]')).toBeNull()
+    expect(stopped.className).toContain('stoppedCount')
+    expect(stopped.querySelector('svg circle')).toBeTruthy()
+    expect(stopped.querySelectorAll('svg line')).toHaveLength(2)
+    // Zero stays on show — a group with nothing waiting says so, like the total.
+    view.rerender(<ProjectRowItem group={group(5, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    expect(screen.getByRole('img', { name: /已停轮 0/ })).toBeTruthy()
+    // The total keeps its own reading, led by the flat-list glyph.
+    const total = screen.getByRole('img', { name: '5 个会话' })
+    expect(total.querySelector('svg')).toBeTruthy()
   })
 
-  it('A 会话红黄徽标全量数字（fmtN 不截断、v+h 双显，abcd-1206 分期3）', () => {
-    // 设计 §十一#5: A 档（注意力热）的红/黄计数徽标全量恒显 —— 大数逐位落地，
-    // 无 99+ / 1.2k 式截断；红黄双段同徽标并立（双显），不折叠不淡出。
+  it('A 组头已停轮计数全量数字（fmtN 不截断，header-count-1213 取代红黄徽标）', () => {
+    // 全量恒显口径由总数继承到已停轮：大数逐位落地，无 99+ / 1.2k 式截断；
+    // 红黄徽标随 header-count-1213 退役（统计位零颜色）。
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 12345, queuedRed: 1234, queuedYellow: 5678, expanded: true, containsCurrent: false, sessions: [],
+      sessionCount: 12345, queuedRed: 1234, queuedYellow: 5678, stoppedCount: 1234, expanded: true, containsCurrent: false, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    const badge = screen.getByRole('img', { name: '待裁决 1234 · 待回话 5678' })
-    expect(badge.querySelector('[data-attention="failed"]')?.textContent).toBe('1234')
-    expect(badge.querySelector('[data-attention="pending"]')?.textContent).toBe('5678')
-    expect(badge.textContent).toContain('1234')
-    expect(badge.textContent).toContain('5678')
+    const stopped = screen.getByRole('img', { name: /已停轮 1234/ })
+    expect(stopped.textContent).toContain('1234')
     // 会话总数同口径全量（同一 fmtN 无截断约定）。
     expect(screen.getByRole('img', { name: '12345 个会话' })).toBeTruthy()
   })
 
-  it('shows the session total left of the attention counts, dot-marked, zero kept visible (session-count-badge-1122)', () => {
-    const group = (sessionCount: number, queuedRed: number, queuedYellow: number): GroupNode => ({
+  it('shows the session total left of the stopped count, glyph-led, zeros kept visible (header-count-1213)', () => {
+    const group = (sessionCount: number, stoppedCount: number): GroupNode => ({
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount, queuedRed, queuedYellow, expanded: true, containsCurrent: false, sessions: [],
+      sessionCount, queuedRed: 0, queuedYellow: 0, stoppedCount, expanded: true, containsCurrent: false, sessions: [],
     })
-    const view = render(<ProjectRowItem group={group(28, 2, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const view = render(<ProjectRowItem group={group(28, 17)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     const total = screen.getByRole('img', { name: '28 个会话' })
-    const attention = screen.getByRole('img', { name: '待裁决 2 · 待回话 3' })
-    // DOM order is visual order: the total rides left of the red/yellow pair,
+    const stopped = screen.getByRole('img', { name: /已停轮 17/ })
+    // DOM order is visual order: the total rides left of the stopped count,
     // its accessible name spelled from the existing sessions.count keys.
     const siblings = [...(total.parentElement?.children ?? [])]
     expect(siblings.indexOf(total)).toBeGreaterThan(-1)
-    expect(siblings.indexOf(total)).toBeLessThan(siblings.indexOf(attention))
-    // The dot reuses the attention pair's geometry rather than a second circle.
-    expect(total.querySelector('[class*="attentionDot"]')).toBeTruthy()
-    // Zero total stays on show — an empty group's zero is information — while
-    // the attention pair still hides at zero overall.
-    view.rerender(<ProjectRowItem group={group(0, 0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    expect(siblings.indexOf(total)).toBeLessThan(siblings.indexOf(stopped))
+    // Both counts are glyph-led (flat list / circled pause) — the 7px dot is gone.
+    expect(total.querySelector('svg')).toBeTruthy()
+    expect(stopped.querySelector('svg')).toBeTruthy()
+    // Both zeros stay on show — an empty group's zeros are information.
+    view.rerender(<ProjectRowItem group={group(0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     expect(screen.getByRole('img', { name: '0 个会话' })).toBeTruthy()
-    expect(screen.queryByRole('img', { name: /待裁决/ })).toBeNull()
+    expect(screen.getByRole('img', { name: /已停轮 0/ })).toBeTruthy()
   })
 
   it('renders and opens a selected running Session row', () => {
@@ -988,7 +988,7 @@ describe('workspace browser rows', () => {
     const onToggle = vi.fn()
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const target = { kind: 'workspace', value: { workspaceId: wid('project'), path: '/projects/project', displayTitle: 'Project' } } as const
     const view = render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()}
@@ -1007,7 +1007,7 @@ describe('workspace browser rows', () => {
   it('workspace row offers only the actions its Workspace access snapshot allows', () => {
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const allowed = new Set<string>(['workspace/rename'])
     const useWorkspaceAccess = vi.fn((_workspaceId: WorkspaceId, endpoint: string) => allowed.has(endpoint))
@@ -1038,7 +1038,7 @@ describe('workspace browser rows', () => {
   it('ungrouped bucket offers no New Session and asks no access', () => {
     const group: GroupNode = {
       key: 'ungrouped', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: '',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const useWorkspaceAccess = vi.fn(() => true)
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t}
@@ -1088,7 +1088,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1111,7 +1111,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       const row = screen.getByRole('treeitem')
@@ -1144,7 +1144,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       const row = screen.getByRole('treeitem')
@@ -1170,7 +1170,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/home/u/Documents/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1190,7 +1190,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: undefined, createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1208,7 +1208,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: 'C:\\Users\\u\\project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="C:\\Users\\u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1222,7 +1222,7 @@ describe('workspace browser rows', () => {
   it('ungrouped bucket renders no workspace menu', () => {
     const group: GroupNode = {
       key: '', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: 'Ungrouped',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     expect(screen.queryByRole('button', { name: /工作区/ })).toBeNull()

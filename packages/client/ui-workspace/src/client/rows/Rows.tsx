@@ -14,6 +14,7 @@ import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   HoverCard, IconArchiveOutlineRegular,
+  IconFlatListOutlineRegular,
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular,
   IconSleepOutlineRegular,
@@ -146,18 +147,17 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
 
 /**
  * The group's total visible session count, riding the title's line just left
- * of the attention pair (session-count-badge-1122). A plain grey fact, not an
- * attention signal: red and yellow stay reserved for 待裁决/待回话, so the
- * total takes the secondary label grey and drops a weight level (500 under
- * the pair's 600) while sharing its 12px size. The dot reuses the attention
- * pair's dot geometry (css.attentionDot, 7px round; currentColor inherits the
- * grey) rather than a second circle definition, and the number is tabular so
- * the row never jitters as sessions come and go. Zero shows: an empty group's
- * zero is information — the opposite of the attention pair's hide-at-zero.
- * The count is read from GroupNode.sessionCount as given; the tree's
- * sessionVisible already applies the per-workspace / unarchived / non-subagent
- * filters, so this row never recounts. The accessible name (role="img") spells
- * the count from the existing sessions.count plural keys — no new key.
+ * of the stopped count (session-count-badge-1122; dot → flat-list glyph by
+ * header-count-1213). A plain grey fact, not an attention signal: red/yellow
+ * left the header entirely, so the total keeps the secondary label grey, the
+ * weight-500 / 12px size, and now leads with the list glyph instead of the 7px
+ * dot (that geometry retired with the attention pair). The number is tabular
+ * so the row never jitters as sessions come and go. Zero shows: an empty
+ * group's zero is information. The count is read from GroupNode.sessionCount
+ * as given; the tree's sessionVisible already applies the per-workspace /
+ * unarchived / non-subagent filters, so this row never recounts. The
+ * accessible name (role="img") spells the count from the existing
+ * sessions.count plural keys — no new key.
  */
 function SessionCount({ count, t }: { count: number; t: RowTranslate }) {
   return (
@@ -166,46 +166,62 @@ function SessionCount({ count, t }: { count: number; t: RowTranslate }) {
       role="img"
       aria-label={t(count === 1 ? 'sessions.count.one' : 'sessions.count.other', { n: count })}
     >
-      <span className={css.attentionDot} aria-hidden="true" />
+      <IconFlatListOutlineRegular size={14} />
       {count}
     </span>
   )
 }
 
 /**
- * Group-header attention counts (queue-zone-1113, 2026-11-13 ruling): the
- * cross-workspace counts that used to live in the removed global segment's
- * count bar now ride the group header — red = queued tier p1 rows (unread
- * failed stops awaiting a ruling), yellow = queued tier p0 rows (awaiting the
- * user's reply). Red always leads. Both counts ride the solid state dot in
- * their tier colour, set a notch under the workspace title's size but on the
- * title's line — a full-size pair outgrew a lowercase name — with a wider
- * inset keeping the pair apart from the name, and a plain space between the
- * two counts; the accessible name (role="img")
- * spells out both tier words, so the tiers stay distinguishable without
- * colour. Hidden entirely while no member is queued (N+M = 0), and a zero
- * colour inside a non-empty pair renders no part at all.
+ * The group's stopped count (header-count-1213, 2026-12-13 全灰裁定): the
+ * second plain-grey statistic beside the total — 已停轮 = every visible member
+ * whose main turn is stopped (completed / failed / idle / awaiting reply
+ * alike), so running = total − stopped and never renders its own number.
+ * Statistics carry no colour: the row lights keep the attention anchors
+ * (统计本身吸引注意力没用，问题本身有注意力锚点就够了); colour returns only if a
+ * count ever gains a warning threshold. The glyph is a circled pause — the
+ * universal media pause key — because a bare double bar reads as "11" at 12px.
+ * Accessible name and hover title come from ONE key (消歧判据 1：一个数字只有
+ * 一种读法), spelling the full-set definition and explicitly denying the
+ * "count of yellow lamps" misreading. Zero shows, like the total.
+ * @param props.count - the group's stopped member count (GroupNode.stoppedCount).
+ * @param props.t - the browser root's locale seat.
+ * @returns the count element.
  */
-function AttentionBadges({ red, yellow, t }: { red: number; yellow: number; t: RowTranslate }) {
-  if (red + yellow === 0) return null
+function StoppedCount({ count, t }: { count: number; t: RowTranslate }) {
+  const label = t('group.stopped', { n: count })
   return (
-    <span className={css.attentionBadges} role="img" aria-label={t('group.attention', { red, yellow })}>
-      {red > 0 && (
-        <span className={css.attentionCount} data-attention="failed">
-          <span className={css.attentionDot} aria-hidden="true" />
-          {red}
-        </span>
-      )}
-      {red > 0 && yellow > 0 && (
-        <span className={css.attentionSeparator} aria-hidden="true">{'\u00A0'}</span>
-      )}
-      {yellow > 0 && (
-        <span className={css.attentionCount} data-attention="pending">
-          <span className={css.attentionDot} aria-hidden="true" />
-          {yellow}
-        </span>
-      )}
+    <span className={css.stoppedCount} role="img" aria-label={label} title={label}>
+      <StoppedGlyph />
+      {count}
     </span>
+  )
+}
+
+/**
+ * Circle-bounded double bar (媒体暂停键共识字形), drawn inline so the 1.3px
+ * ring and the bars keep the approved preview geometry at 14px — the sprite's
+ * bare pause outline is exactly the "11" shape this glyph exists to
+ * disambiguate. currentColor keeps it on the same grey as the number.
+ * @returns the glyph svg (aria-hidden; the label rows carry the meaning).
+ */
+function StoppedGlyph() {
+  return (
+    <svg
+      className={css.stoppedGlyph}
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6.1" />
+      <line x1="6.7" y1="5.7" x2="6.7" y2="10.3" strokeWidth="1.5" />
+      <line x1="9.3" y1="5.7" x2="9.3" y2="10.3" strokeWidth="1.5" />
+    </svg>
   )
 }
 
@@ -448,7 +464,7 @@ function ProjectRow({
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
         <SessionCount count={row.sessionCount} t={t} />
-        <AttentionBadges red={row.queuedRed} yellow={row.queuedYellow} t={t} />
+        <StoppedCount count={row.stoppedCount} t={t} />
       </span>
       <span className={css.rowActions}>
         {workspaceMenuTarget !== undefined && (

@@ -745,68 +745,49 @@
   filter: brightness(1.15);
 }
 
-/* Group-header attention counts (queue-zone-1113): the removed global queue
-   segment's cross-workspace counts, now a badge beside the group title. Red
-   (failed stops awaiting a ruling) leads, yellow (rows awaiting the user's
-   reply) follows; both counts ride the solid state dot in their tier colour,
-   a notch under the title's own size but on the title's line — a full-size
-   pair outgrew a lowercase name — and the wider inset keeps the pair reading
-   as status instead of as part of the name; a plain space separates the two
-   counts. */
-.attentionBadges {
+/* Group-header stopped count (header-count-1213, 2026-12-13 全灰裁定): the
+   second plain-grey statistic beside the total — 已停轮 = every visible member
+   whose main turn is stopped (completed / failed / idle / awaiting reply
+   alike); running = total − stopped and never renders its own number.
+   Statistics carry no colour (统计本身吸引注意力没用，问题本身的注意力锚点留在
+   行灯), so the count takes the same secondary label grey / weight-500 / 12px
+   as the total it follows; the circled-pause glyph rides its own inline svg
+   (14px, currentColor — the ring IS the svg circle, no box rule). Tabular
+   figures keep the number from jittering; zero stays on show like the total. */
+.stoppedCount {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-inline-start: 14px;
+  color: var(--dsw-alias-label-secondary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 20px;
   vertical-align: middle;
+  font-variant-numeric: tabular-nums;
 }
 
-.attentionCount {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+/* The glyph pins its own 14px geometry on the 20px line; no border/radius
+   rules exist for it — the circle is drawn in the svg (消歧判据 2: 形状主通道). */
+.stoppedGlyph {
+  display: block;
+  flex: none;
 }
 
-.attentionCount[data-attention='failed'] {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.attentionCount[data-attention='pending'] {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.attentionDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  /* Full-round corners state their arc back to the universal superellipse
-     (ui-theme corner-shape contract), like every other dot in these rows. */
-  corner-shape: round;
-  background: currentColor;
-}
-
-.attentionSeparator {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* Group-header session total (session-count-badge-1122): the count of this
-   group's visible sessions, riding the title's line left of the attention
-   pair. A plain fact rather than an attention signal — red/yellow stay
-   reserved for 待裁决/待回话 — so it takes the secondary label grey at a
-   notch under the pair's weight (500 vs 600) while sharing the 12px size.
-   The dot reuses .attentionDot's geometry (currentColor inherits the grey);
-   tabular figures keep the number from jittering as sessions come and go.
-   Zero stays on show: an empty group's zero is information, the opposite of
-   the attention pair's hide-at-zero. */
+/* Group-header session total (session-count-badge-1122; dot → flat-list glyph
+   by header-count-1213): the count of this group's visible sessions, riding
+   the title's line left of the stopped count. A plain fact rather than an
+   attention signal, so it takes the secondary label grey at weight 500 and the
+   shared 12px size; the flat-list glyph leads the number (the 7px dot retired
+   with the attention pair). Tabular figures keep the number from jittering as
+   sessions come and go. Zero stays on show: an empty group's zero is
+   information. */
 .sessionCount {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-inline-start: 14px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
