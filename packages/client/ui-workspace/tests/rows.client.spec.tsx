@@ -889,6 +889,22 @@ describe('workspace browser rows', () => {
     pendingFailed.unmount()
   })
 
+  it('shows a clean completed row carrying a live background job as work, never as error (假红·行面腿 statusdot-falsered-1214)', () => {
+    // The 2026-12-14 incident shape at the row face: durable clean + job
+    // alive must read as the ongoing gear with its count, and the ✕ stays
+    // out. The falseness itself is refuted upstream in ui-session (its
+    // fixtures live in ui-session.client.spec.ts); this pins the half the
+    // user actually saw — 红灯 must not appear over running background work
+    // when no failure fact exists.
+    const clean = renderStatusRow({ completed: true, activeJobCount: 1 })
+    const cell = screen.getByRole('treeitem').firstElementChild
+    expect(cell?.querySelector('[data-state="error"]')).toBeNull()
+    expect(cell?.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    expect(cell?.querySelector('[data-busy-count="1"]')).not.toBeNull()
+    expect(screen.getByText('1 个后台任务运行中')).toBeTruthy()
+    clean.unmount()
+  })
+
   it('labels the completed reminder New completion in English', () => {
     const view = renderStatusRow({ completed: true }, tEn)
     expect(screen.getByText('New completion')).toBeTruthy()

@@ -1612,29 +1612,46 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     jobsBench.setRows(id, [])
     expect(status()?.completionOutcome).toBe('failed')
     expect(status()?.completionInterrupted).toBe(true)
+
+    // The job re-registers under the same deterministic id after the Host
+    // restart: the fresh framed roster falsifies the kill verdict and the red
+    // retracts (job再现即清, 验收判据③ 腿②负例) — the row reads as the live
+    // work it is.
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    expect(status()?.completionOutcome).toBe('completed')
+    expect(status()?.completionInterrupted).toBeUndefined()
+    expect(status()?.activeJobCount).toBe(1)
     release()
   })
 
-  it('lets a durable clean end refute a remembered failed stop (假红·记忆腿)', () => {
+  it('lets a durable clean end refute a remembered failed stop while the job still runs (假红·记忆腿)', () => {
     const ctx = new Context()
     const bench = createSessionsBench(ctx)
     const id = sessionId('refute-stop')
     bench.binding(id)
-    const service = createUiSession(ctx, bench)
+    const jobsBench = createJobsBench()
+    const connection = createConnectionBench()
+    ctx.provide('slots', { bindStoreScope: vi.fn() } as never)
+    const service = new UiSession(ctx, bench.sessions, jobsBench.jobs, connection.source)
     const status = () => service.sessionStatus.getSnapshot().get(id)
+    const release = service.watchSessionJobs(id)
 
-    // The failure report rides the stop the live observation read.
+    // The incident shape (验收判据① 假红夹具): a live background job rides
+    // the roster while the stop is read as failed — red over running work.
+    jobsBench.setRows(id, [statusJob({ owner: id })])
     bench.emitStatus(id, true)
     bench.emitError(id, 'transient read before the turn/end landed')
     bench.emitStatus(id, false)
     expect(status()?.completionOutcome).toBe('failed')
-    expect(status()?.completionUnread).toBe(true)
+    expect(status()?.activeJobCount).toBe(1)
 
-    // The durable projection folds the same turn clean: the fresher fact is
-    // green, so the stale in-memory mark cannot hold the red (statusdot-
-    // falsered-1214). Crash red survives the same gate — an error /
+    // The durable projection then folds the same turn clean: the fresher fact
+    // is green, so the stale red goes with it and the row reads as live work
+    // (ongoing), never error. Crash red survives the same gate — an error /
     // interrupted durable end never folds to `completed`, so `durableFailed`
-    // keeps its own verdict underneath (asserted by the rerun tests above).
+    // keeps its verdict; the live-verdict rank stays pinned by the
+    // durable-green assertion above (stop recorded with the projection
+    // already clean keeps its red).
     bench.list.update((draft) => {
       const row = draft.byId[id]
       if (row === undefined) throw new Error(`unknown test Session ${id}`)
@@ -1648,6 +1665,8 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     // for the durable green, it does not acknowledge it.
     expect(status()?.completionUnread).toBe(true)
     expect(status()?.completionInterrupted).toBeUndefined()
+    expect(status()?.activeJobCount).toBe(1)
+    release()
   })
 })
 

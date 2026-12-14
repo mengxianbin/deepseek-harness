@@ -549,11 +549,16 @@ export class UiSession extends Service {
   /**
    * Sessions whose pinned jobs vanished without a settlement after an outage —
    * the 停机打断 half of the aggregate red (green = turn + subagents + jobs all
-   * clean). Cleared when the Session runs again (a rerun is the legal channel,
-   * same as `unreadStops`) and when the row leaves the catalog. In-memory by
-   * design: the roster that proves the kill lives only while this page does.
+   * clean). The value holds the convicted job ids so a fresh framed roster
+   * carrying one back retracts exactly that verdict (job再现即清,
+   * statusdot-falsered-1214): a deterministic job id re-registering after the
+   * Host restart falsifies「killed with the Host」for that job, while a
+   * co-convicted job still missing keeps the red. Cleared when the Session
+   * runs again (a rerun is the legal channel, same as `unreadStops`) and when
+   * the row leaves the catalog. In-memory by design: the roster that proves
+   * the kill lives only while this page does.
    */
-  private readonly interruptedJobs = new Set<SessionId>()
+  private readonly interruptedJobs = new Map<SessionId, Set<JobView['id']>>()
   /**
    * Row-held roster watches per Session (reference-counted through
    * {@link UiSession.watchSessionJobs}): a roster gap only reads as a killed
@@ -746,12 +751,13 @@ export class UiSession extends Service {
     if (this.jobs === jobs) return
     this.jobs = jobs
     this.disposeJobsState?.()
-    this.disposeJobsState = jobs.state.subscribe(() => { this.resolveOutageJobs(); this.publishStatus() })
+    this.disposeJobsState = jobs.state.subscribe(() => { this.resolveOutageJobs(); this.reconcileInterruptedJobs(); this.publishStatus() })
     for (const pending of [...this.pendingRowWatches]) {
       this.pendingRowWatches.delete(pending)
       if (pending.active) pending.release = jobs.watchRows(pending.sessionId)
     }
     this.resolveOutageJobs()
+    this.reconcileInterruptedJobs()
     this.publishStatus()
   }
 
@@ -841,10 +847,16 @@ export class UiSession extends Service {
       // absence may adjudicate; everything else keeps the pin, fail-open.
       if (roster === undefined && !snapshot.framed.has(String(id))) continue
       const remaining = new Set<JobView['id']>()
+      const missing = new Set<JobView['id']>()
       for (const jobId of pin.jobs) {
         const view = roster?.find(job => job.id === jobId)
-        if (view === undefined) this.interruptedJobs.add(id)
+        if (view === undefined) missing.add(jobId)
         else if (view.status === 'running' || view.status === 'stopping') remaining.add(jobId)
+      }
+      if (missing.size > 0) {
+        const convicted = this.interruptedJobs.get(id) ?? new Set<JobView['id']>()
+        for (const jobId of missing) convicted.add(jobId)
+        this.interruptedJobs.set(id, convicted)
       }
       // A frame whose roster key is gone proves the same thing as one that
       // dropped every pinned job (the loop above found no view for any of
@@ -852,6 +864,32 @@ export class UiSession extends Service {
       // the stored roster type honest: `rows[...]` reads `… | undefined`.
       if (roster === undefined || remaining.size === 0) this.outageJobs.delete(id)
       else this.outageJobs.set(id, { roster, jobs: remaining })
+    }
+  }
+
+  /**
+   * Retract a 停机打断 verdict whose job shows up alive in a fresh framed
+   * roster (job再现即清, statusdot-falsered-1214): a deterministic job id
+   * re-registering after the Host restart falsifies「killed with the Host」for
+   * that job, so the aggregate red must not outlive its own evidence. Only a
+   * framed roster adjudicates — a transitional absence proves nothing in
+   * either direction — and only the reappeared ids retract; a co-convicted
+   * job still missing keeps the verdict. Fail-open by construction: this only
+   * ever removes red, never adds it.
+   */
+  private reconcileInterruptedJobs(): void {
+    if (this.interruptedJobs.size === 0) return
+    const snapshot = this.jobs?.state.getSnapshot()
+    if (snapshot === undefined) return
+    for (const [id, convicted] of [...this.interruptedJobs]) {
+      const key = String(id)
+      if (!snapshot.framed.has(key)) continue
+      const roster = snapshot.rows[key]
+      if (roster === undefined) continue
+      for (const jobId of [...convicted]) {
+        if (roster.some(job => job.id === jobId)) convicted.delete(jobId)
+      }
+      if (convicted.size === 0) this.interruptedJobs.delete(id)
     }
   }
 
