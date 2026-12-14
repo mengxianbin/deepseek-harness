@@ -19,8 +19,8 @@ interface Harness {
 }
 
 /**
- * A scrollport with two mocked rows: `above` sits off-screen, `reading` is the row under the reading
- * line at 40px from the top, and the reader is 500px into a 2000px document.
+ * A scrollport with two mocked rows: `above` sits off-screen, `reading` is the row straddling the 120px reading
+ * line (top at 100px), and the reader is 500px into a 2000px document.
  * @param sampled - whether rows exist when `attach` samples the first reading line.
  */
 function harness(sampled = true): Harness {
@@ -70,7 +70,7 @@ function harness(sampled = true): Harness {
     return element
   }
 
-  if (sampled) { row('above', 400); row('reading', 540) }
+  if (sampled) { row('above', 400); row('reading', 600) }
   scroller.scrollTop = 500
   viewport.attach(scroller, scroller)
 
@@ -91,20 +91,20 @@ function harness(sampled = true): Harness {
 it('carries the reading line through a transcript width change', () => {
   const h = harness()
   // The column narrows and the rows above the reader grow by 60px, so the reading line would slide.
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.setWidth(300)
   h.notify()
-  // The row is back at the 40px offset it held before the reflow, at the cost of 60px of scrollTop.
+  // The row is back at the 100px offset it held before the reflow, at the cost of 60px of scrollTop.
   expect(h.scroller.scrollTop).toBe(560)
-  expect(h.rows.reading!.getBoundingClientRect().top).toBe(40)
+  expect(h.rows.reading!.getBoundingClientRect().top).toBe(100)
 })
 
 it('leaves the reading line alone when the width did not change', () => {
   const h = harness()
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.notify()
   expect(h.scroller.scrollTop).toBe(500)
-  expect(h.rows.reading!.getBoundingClientRect().top).toBe(100)
+  expect(h.rows.reading!.getBoundingClientRect().top).toBe(160)
 })
 
 it('leaves the reading line alone before a position has been sampled', () => {
@@ -114,7 +114,7 @@ it('leaves the reading line alone before a position has been sampled', () => {
   h.rows.above.dataset.chatFlowKey = 'above'
   h.rows.above.textContent = 'above'
   h.scroller.append(h.rows.above)
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.setWidth(300)
   h.notify()
   expect(h.scroller.scrollTop).toBe(500)
@@ -124,7 +124,7 @@ it('defers to paging that already owns the correction', () => {
   const h = harness()
   h.viewport.beginPreserving()
   expect(h.viewport.preserving).toBe(true)
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.setWidth(300)
   h.notify()
   expect(h.scroller.scrollTop).toBe(500)
@@ -133,7 +133,7 @@ it('defers to paging that already owns the correction', () => {
 it('defers to a fold that is still in flight', () => {
   const h = harness()
   vi.spyOn(h.viewport.motion, 'foldActive').mockReturnValue(true)
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.setWidth(300)
   h.notify()
   expect(h.scroller.scrollTop).toBe(500)
@@ -147,14 +147,14 @@ it('re-samples on scrollend so the next width change restores the newer position
   h.setTop('reading', 680)
   h.setWidth(300)
   h.notify()
-  // The attach-time sample (40px) would have landed at 640; the scrollend sample lands at 560.
+  // The attach-time sample (100px) would have landed at 680; the scrollend sample lands at 560.
   expect(h.scroller.scrollTop).toBe(560)
   expect(h.rows.reading!.getBoundingClientRect().top).toBe(120)
 })
 
 it('writes nothing from a size observation that outlives detach', () => {
   const h = harness()
-  h.setTop('reading', 600)
+  h.setTop('reading', 660)
   h.setWidth(300)
   h.viewport.detach()
   h.notify()
