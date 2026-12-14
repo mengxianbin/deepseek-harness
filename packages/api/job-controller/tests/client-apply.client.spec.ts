@@ -75,7 +75,7 @@ describe('Job Controller Client apply', () => {
     stopRows()
     stopObserve()
     await flush()
-    expect(ctx.jobs.state.getSnapshot()).toEqual({ rows: {}, observed: {} })
+    expect(ctx.jobs.state.getSnapshot()).toEqual({ rows: {}, observed: {}, framed: new Set() })
   })
 
   it('forwards a kill to the job namespace with the row\'s session', async () => {

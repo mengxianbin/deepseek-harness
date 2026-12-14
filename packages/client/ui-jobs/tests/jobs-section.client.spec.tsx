@@ -97,7 +97,7 @@ function props(
   store: SectionStore = createJobsSectionStore().create(),
   mayKill = true,
 ): JobsSectionProps {
-  const jobsState: JobsSnapshot = { rows: jobs.length > 0 ? { [SESSION]: jobs } : {}, observed }
+  const jobsState: JobsSnapshot = { rows: jobs.length > 0 ? { [SESSION]: jobs } : {}, observed, framed: new Set() }
   function useJobs<T>(select: (value: JobsSnapshot) => T): T {
     return select(jobsState)
   }

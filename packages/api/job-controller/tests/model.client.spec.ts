@@ -52,6 +52,33 @@ describe('ClientJobsModel rows', () => {
     model.rowsDropped(S2)
     expect(notified).toBe(5)
   })
+
+  it('marks a session framed so an authoritative empty set reads apart from a dropped generation', () => {
+    // statusdot-falsered-1214: an outage pin must tell "the Host authoritatively
+    // reports zero jobs" from "no frame exists because the generation died".
+    const model = new ClientJobsModel()
+    let notified = 0
+    model.subscribe(() => { notified += 1 })
+    expect(model.getSnapshot().framed.has(S1)).toBe(false)
+
+    // A first empty frame is a fact: it notifies, unlike the repeat below.
+    model.rowsReplaced(S1, [])
+    expect(model.getSnapshot().framed.has(S1)).toBe(true)
+    expect(S1 in model.getSnapshot().rows).toBe(false)
+    expect(notified).toBe(1)
+    model.rowsReplaced(S1, [])
+    expect(notified).toBe(1)
+
+    // Dropping the generation clears the mark with the key: the next absence
+    // is transitional again and must not adjudicate.
+    model.rowsDropped(S1)
+    expect(model.getSnapshot().framed.has(S1)).toBe(false)
+    expect(notified).toBe(2)
+
+    model.rowsReplaced(S1, [view()])
+    expect(model.getSnapshot().framed.has(S1)).toBe(true)
+    expect(notified).toBe(3)
+  })
 })
 
 describe('ClientJobsModel observation', () => {
