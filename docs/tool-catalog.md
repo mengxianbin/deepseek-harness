@@ -48,7 +48,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`, `job_list`, `job_output` | `ctx.tools`, `ctx.jobs`, `ctx.systemPrompt` | `tool/call`, `tool/result`, `user/message via agent.inject() for background completion notices` | - | The kind-agnostic background-job controller: background bash commands and PTY sends are read, listed, and killed through the same three tools. Loading the plugin attaches the controller that arms producers' `ctx.jobs.start()`. |
 | `@deepseek-ai/dsh-tool-agent-team` | `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `tool/result` | - | Four task-board tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
-| `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain. |
+| `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree`, `tree_create`, `tree_switch` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain. |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-workspace-dependencies` | `load_workspace_dependencies` | `ctx.tools` | `tool/call`, `tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`, `web_search` | `ctx.tools`, `ctx.web`, `ctx.systemPrompt` | `tool/call`, `tool/result` | - | web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps. |
@@ -538,7 +538,7 @@ Source: [`packages/experimental/browser-use-stagehand-native/src/index.ts`](../p
 
 ### `ask_user_question`
 
-Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission. Keep every question field brief — the card renders question, detail, and option text inline; put long reports in a file and reference its path instead. The question field itself must fit on one line — at most 36 CJK characters (or 72 half-width units). Put background or long context into a regular conversation message sent before calling this tool, not into the card. The answer may also carry a top-level note: a card-level remark the user typed that belongs to no single question.
+Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission. Keep every question field brief — the answer surface shows a one-line hint; put long reports in a file and reference its path instead. The question field itself must fit on one line — at most 36 CJK characters (or 72 half-width units). Put background or long context into a regular conversation message sent before calling this tool, not into the question. Any pending decision the user must rule on (a decision brief, a confirmation) must be asked through this tool: the pending state is read structurally from this registration, never from conversation prose. The answer may also carry a top-level note: a card-level remark the user typed that belongs to no single question.
 
 ```json
 {
@@ -2749,6 +2749,57 @@ Change this session's working directory from the worktree it is in back to the c
 {
   "type": "object",
   "properties": {}
+}
+```
+
+Source: [`packages/experimental/tool-worktree/src/index.ts`](../packages/experimental/tool-worktree/src/index.ts)
+
+### `tree_create`
+
+Create a new Git worktree in the worktree pool of the checkout this session works in, move this session into it, and register the session's binding in the workspace tree occupancy account. The name is a plain worktree name, never a path; a path-shaped name is refused. Fails closed when the workspace has no tree occupancy registrar, so writes in a worktree whose binding is not registered stay refused by the tree binding gate.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Worktree to create and enter, also the branch name and checkout directory: a few lowercase words joined by hyphens that describe the task, such as fix-login-retry."
+    },
+    "taskRef": {
+      "type": "string",
+      "description": "Task this worktree serves, recorded as the occupancy topic. Defaults to the worktree name."
+    }
+  },
+  "required": [
+    "name"
+  ]
+}
+```
+
+Source: [`packages/experimental/tool-worktree/src/index.ts`](../packages/experimental/tool-worktree/src/index.ts)
+
+### `tree_switch`
+
+Move this session into an existing Git worktree of the checkout it works in, by name, and register the session's binding in the workspace tree occupancy account. Names the pool does not hold are refused: no worktree is created implicitly. Fails closed when the workspace has no tree occupancy registrar. taskRef is required and recorded as the occupancy topic.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Registered worktree of the current pool to enter: a few lowercase words joined by hyphens, such as fix-login-retry."
+    },
+    "taskRef": {
+      "type": "string",
+      "description": "Task this worktree serves, recorded as the occupancy topic for traceability."
+    }
+  },
+  "required": [
+    "name",
+    "taskRef"
+  ]
 }
 ```
 

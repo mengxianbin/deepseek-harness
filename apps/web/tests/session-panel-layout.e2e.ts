@@ -23,8 +23,6 @@ import { saveFailureShot } from './support.ts'
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/session.v3.jsonl', import.meta.url))
 const MODE = webSnapshotMode()
 const SEED_ID = brandString<SessionId>('session-panel-layout-web-e2e')
-/** The frame width these cases build from; the column itself follows the body now. */
-const TRANSCRIPT = 880
 /** The gutter that holds the docked panel: 40px clear of the transcript, its 300px minimum width, and the 8px edge inset. */
 const DOCK_GUTTER = 348
 /** What the column gives back while a Session panel holds the end: that gutter plus the start lane. */
@@ -33,6 +31,13 @@ const PANEL_ROOM = DOCK_GUTTER + 64
 const SIDE_CLEARANCE = 112
 /** The body width at which the column starts yielding the panel's room instead of filling; below it the probe reads no room. */
 const YIELD_AT = 1092
+/**
+ * A frame the docked panel sits in with room to spare. The column no longer
+ * has a width of its own to back-solve from, so the old `TRANSCRIPT + 2 * gutter`
+ * sizing is gone: the frame is chosen directly, and the docked column takes
+ * whatever the body leaves after {@link PANEL_ROOM}.
+ */
+const WIDE_FRAME = 1600
 
 /**
  * A page at the lane's baseline size whose origin stores no docking choice.
@@ -57,12 +62,29 @@ function docking(page: Page) {
     const flow = column.getBoundingClientRect()
     const panel = document.querySelector<HTMLElement>('[data-session-panel]')
     const box = panel?.getBoundingClientRect()
+    const body = document.querySelector<HTMLElement>('[data-conversation-content]')
+    const scroll = document.querySelector<HTMLElement>('[data-conversation-scroll]')
+    const style = body === null ? null : getComputedStyle(body)
+    const read = (name: string): string => style?.getPropertyValue(name).trim() ?? ''
     return {
       gutter: (frame.width - flow.width) / 2,
       probe: probe.getBoundingClientRect().width,
       presentation: panel?.dataset['sessionPanel'] ?? null,
       expanded: toggle.getAttribute('aria-expanded'),
       panel: box === undefined ? null : { width: box.width, clear: box.left - flow.right, edge: frame.right - box.right },
+      // The lengths a docking failure is about, so one dump names the cause:
+      // the axis the body publishes, the boxes measured around it, the column
+      // it stands at, the largest reserve the start gutter can give, the
+      // reserve the panel asks for (empty while no `:has()` rule asks), and
+      // the room step the probe reads.
+      axis: read('--dsh-conversation-column-width'),
+      frame: frame.width,
+      flow: flow.width,
+      scroll: scroll?.clientWidth ?? -1,
+      content: read('--dsh-chat-content-width'),
+      reserveMax: read('--dsh-chat-end-reserve-max'),
+      reserve: read('--dsh-chat-end-reserve'),
+      room: read('--dsh-session-panel-reserve-room'),
     }
   })
 }
@@ -116,7 +138,13 @@ function layout(page: Page) {
 
 /** Wait until the panel shows this way (null: not at all) and its entrance has finished. */
 async function shows(page: Page, presentation: 'docked' | 'overlay' | null): Promise<void> {
-  await expect.poll(async () => (await docking(page)).presentation, { timeout: 10_000 }).toBe(presentation)
+  try {
+    await expect.poll(async () => (await docking(page)).presentation, { timeout: 10_000 }).toBe(presentation)
+  } catch (error) {
+    // The reading that never reached `presentation`: the whole docking state,
+    // so a failure names the gutter, probe, and panel instead of one field.
+    throw new Error(`panel never showed ${String(presentation)}: ${JSON.stringify(await docking(page))}`, { cause: error })
+  }
   if (presentation === null) return
   await page.locator('[data-session-panel]').evaluate(async (element) => {
     await Promise.all(element.getAnimations().map(animation => animation.finished))
@@ -180,11 +208,6 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     }), { timeout: 10_000 }).toBe(width)
   }
 
-  /** Resize the window to a frame that comfortably holds the docked panel. */
-  function setGutter(gutter: number): Promise<void> {
-    return setFrame(TRANSCRIPT + 2 * gutter)
-  }
-
   beforeAll(async () => {
     scaffold = await launchWebScaffold()
     await seedSession(scaffold, await readFile(FIXTURE, 'utf8'), SEED_ID)
@@ -238,11 +261,15 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     expect(narrow.before).toBeGreaterThanOrEqual(40)
 
     // The toggle hides the panel, which hands the whole width back: the
-    // column fills the body less its side clearance, centered both ways.
+    // column fills the body less its side clearance, centered both ways. The
+    // probe keeps reading room while the body can still give it — it reports
+    // whether the docked panel would fit, not whether this reader asked for
+    // it — so it stays at 1 here and only falls to 0 where the yield step
+    // takes the room away.
     await toggle.click()
     await shows(page, null)
     const alone = await layout(page)
-    expect(alone).toMatchObject({ inset: '0px', probe: 0, presentation: null, expanded: 'false', panel: null })
+    expect(alone).toMatchObject({ inset: '0px', probe: 1, presentation: null, expanded: 'false', panel: null })
     expect(alone.column).toBeCloseTo(alone.axis - SIDE_CLEARANCE, 0)
     expect(Math.abs(alone.before - alone.after)).toBeLessThanOrEqual(2)
     expect(alone.before).toBeGreaterThanOrEqual(40)
@@ -407,7 +434,7 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
   it('reorders sections by dragging a title row, keeps Environment first, and keeps the order across a reload', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-panel-order'))
     await openSession()
-    await setGutter(DOCK_GUTTER + 100)
+    await setFrame(WIDE_FRAME)
     await shows(page, 'docked')
     // Give the Session a subagent and a running background job, so the panel shows three sections.
     const agent = scaffold.ctx.agents.get(SEED_ID)
@@ -537,7 +564,7 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
   it('lays the working folder row out by its marks, with no room or highlight for a menu that renders nothing', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-panel-row'))
     await openSession()
-    await setGutter(DOCK_GUTTER + 100)
+    await setFrame(WIDE_FRAME)
     await shows(page, 'docked')
     const row = page.locator('[data-session-panel] [data-session-panel-project]')
     await row.waitFor()

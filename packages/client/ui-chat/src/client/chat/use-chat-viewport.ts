@@ -94,6 +94,10 @@ export class ChatViewport {
   private closingFrame: number | null = null
   /** Content height without fold room at the latest size observation: the content that frame painted. */
   private settledContent = 0
+  /** Reading line sampled before the transcript's width changed; see {@link realignWidth}. */
+  private widthAnchor: ChatScrollPosition | null = null
+  /** Content width {@link widthAnchor} was sampled at; -1 until the first sample. */
+  private widthAnchorWidth = -1
   /** The pending or running fold batch lands at the tail. */
   private tailRequested = false
   /** The tail request came from the reader's own input rather than from a content change. */
@@ -121,6 +125,8 @@ export class ChatViewport {
     const spacer = list.querySelector<HTMLElement>('[data-chat-turn-spacer]')
     const elements = { list, column, scroller, composer, spacer }
     this.elements = elements
+    this.widthAnchor = this.capturePosition()
+    this.widthAnchorWidth = scroller.clientWidth
     if (spacer !== null) spacer.style.height = ''
     scroller.addEventListener('scroll', this.onHistoryScroll, { passive: true, capture: true })
     scroller.addEventListener('pointerdown', this.onHistoryPointerDown, { passive: true, capture: true })
@@ -141,6 +147,7 @@ export class ChatViewport {
         this.keepAboveClosing()
         this.reclaimBelow()
         this.invalidate()
+        this.realignWidth(elements)
         this.pruneHistoryScrolling()
         this.events?.resize()
       })
@@ -154,6 +161,8 @@ export class ChatViewport {
   detach(): void {
     this.historyPrepend = null
     this.stopPreserving()
+    this.widthAnchor = null
+    this.widthAnchorWidth = -1
     this.motion.clear()
     if (this.elements !== null) this.elements.scroller.style.overflowAnchor = ''
     this.dropClosing()
@@ -624,6 +633,33 @@ export class ChatViewport {
     if (scroll === null || scroll.movedByReader) return
     const floorWithoutSpacer = scroll.metrics.floor - current
     this.setSpacer(Math.min(current, Math.max(0, scroll.metrics.top - floorWithoutSpacer)))
+  }
+
+  /**
+   * Carry the reader through a transcript width change.
+   *
+   * Toggling the sidebar or resizing the window reflows the whole column, and native scroll anchoring
+   * does not follow it: a measured 224px sidebar toggle left `scrollTop` byte-identical while the row
+   * under the reading line moved 8-22px (2026-12-13), so the reader's place quietly slid and had to be
+   * found again. The position sampled before the layout change is therefore written back with the same
+   * correction paging and history prepends already use.
+   *
+   * @param elements - bound scrollport whose content width just changed.
+   */
+  private realignWidth(elements: ViewportElements): void {
+    const width = elements.scroller.clientWidth
+    const previous = this.widthAnchorWidth
+    this.widthAnchorWidth = width
+    const position = this.widthAnchor
+    // No width change, no sample yet, or paging already owns the correction.
+    if (previous < 0 || previous === width || position === null) return
+    if (this.preserving || this.motion.foldActive()) return
+    const row = this.anchor(position.anchorKey)
+    if (row === null) return
+    const paging = this.measurePaging(row, position)
+    if (paging === null) return
+    this.applyPaging(paging)
+    this.widthAnchor = this.capturePosition()
   }
 
   /**
@@ -1147,6 +1183,9 @@ export class ChatViewport {
     if (event.target === this.elements?.scroller) {
       this.events?.scrollEnd(true)
       this.reclaimBelow()
+      // The reading line the next width change restores: sampled once scrolling settles so a
+      // resize never costs a hit test per frame.
+      this.widthAnchor = this.capturePosition()
     } else if (event.target instanceof HTMLElement && event.target.hasAttribute('data-step-process-body')) this.events?.scrollEnd(false)
   }
 

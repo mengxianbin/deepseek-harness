@@ -56,6 +56,8 @@ native/system/test/bin/
 /undefined/
 /.wt/
 /.wt-meta.yaml
+# Worktree 占用登记（occupancy v2，本地不提交；镜像 m-note D1 规则 = 其 .gitignore「.wt-occupancy.json*」）
+.wt-occupancy.json*
 packages/api/workspace-files/src/client/watch-status.d.ts*
 packages/api/workspace-files/src/client/watch-status.js*
 # 本地临时与运行态（规则 = m-note content/tech/ai/dsh/temp-file-directory-rules.md，2026-11-01）

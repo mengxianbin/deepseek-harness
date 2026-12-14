@@ -24,6 +24,9 @@ import { MockAdapter, textResponse } from './mock-adapter.ts'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'tool-bash': { kind: 'tool-bash' } & ContextFormed
+    // Same shape the bridge itself declares (hooks-claude-code/src/index.ts):
+    // the empty-session fixtures park a hook-context message in the queue.
+    'hooks-claude-code': { kind: 'hooks-claude-code' } & ContextFormed
   }
 }
 
@@ -1558,6 +1561,75 @@ describe('resume wake: a queue a restart left behind opens its own turn', () => 
     await new Promise(resolve => setTimeout(resolve, RESUME_WAKE_STAGGER_MS + 1_000))
     expect(adapter.requests).toHaveLength(0)
     expect(handle.agent.status).toBe('idle')
+
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  }, RESUME_WAKE_STAGGER_MS + 10_000)
+
+  it('an EMPTY session with only hook context queued opens no turn (empty-session-wake-1213)', async () => {
+    const sessionId = brandString<SessionId>('resume-wake-hook-only')
+    // The c91b3732 shape: a balanced log whose only durable input is a
+    // hooks-claude-code splice — zero kind:'user' history anywhere. The queue
+    // itself is intact (the projection folds it), but a session that was never
+    // talked to owes no turn: opening one on restart would run the model over
+    // the injected date boilerplate with zero human input.
+    const hookContext = createUserMessage({
+      content: [{ type: 'text', text: 'today is 2026-12-13' }],
+      source: { kind: 'hooks-claude-code' },
+    })
+    const seed: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'agent/inbox/spliced', seq: SessionSeq(2), time: 3, data: { target: 'next-step', start: 0, inserted: [hookContext] } },
+    ]
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, seed)
+    await seedCtx.fiber.dispose()
+
+    const adapter = new MockAdapter([textResponse('never called')])
+    const ctx = await mountPersistentHarness(root, adapter)
+    const handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })
+    // The durable queue survived the restart…
+    expect(handle.agent.inbox.nextStep).toHaveLength(1)
+    expect(handle.agent.inbox.nextStep[0]!.source.kind).toBe('hooks-claude-code')
+
+    // …but no wake is scheduled: ride out the whole ramp with zero turns.
+    await new Promise(resolve => setTimeout(resolve, RESUME_WAKE_STAGGER_MS + 1_000))
+    expect(adapter.requests).toHaveLength(0)
+    expect(handle.agent.inbox.nextStep).toHaveLength(1)
+    expect(handle.agent.status).toBe('idle')
+
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  }, RESUME_WAKE_STAGGER_MS + 10_000)
+
+  it('a session WITH real user history still wakes a context message left queued', async () => {
+    const sessionId = brandString<SessionId>('resume-wake-history-wake')
+    // The other side of the gate: history carries a committed kind:'user'
+    // message, the queue carries hook context (the pre-leg-A residue shape).
+    // Non-empty session → the mother task's ramp applies unchanged: the
+    // queued message opens its turn.
+    const hookContext = createUserMessage({
+      content: [{ type: 'text', text: 'stale context' }],
+      source: { kind: 'hooks-claude-code' },
+    })
+    const seed: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: SessionSeq(1), time: 2, surfaceOp: 'append', data: createUserMessage({ content: [{ type: 'text', text: 'real earlier input' }], source: { kind: 'user' } }) },
+      { type: 'turn/end', seq: SessionSeq(2), time: 3, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'agent/inbox/spliced', seq: SessionSeq(3), time: 4, data: { target: 'next-step', start: 0, inserted: [hookContext] } },
+    ]
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, seed)
+    await seedCtx.fiber.dispose()
+
+    const adapter = new MockAdapter([textResponse('woke')])
+    const ctx = await mountPersistentHarness(root, adapter)
+    const handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })
+    expect(handle.agent.inbox.nextStep).toHaveLength(1)
+
+    await until(() => adapter.requests.length > 0, 'open a turn for the queued context', RESUME_WAKE_STAGGER_MS + 5_000)
+    expect(handle.agent.inbox.nextStep).toEqual([])
 
     await handle.dispose()
     await ctx.fiber.dispose()
