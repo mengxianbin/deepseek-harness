@@ -123,7 +123,7 @@ export function EventLoopFramePill({ t, wide }: EventLoopFramePillProps) {
         t('eventLoop.pill.label', { value, light }),
         t('eventLoop.pill.p50', { p50 }),
         t('eventLoop.pill.cpu', { cpu }),
-        t('eventLoop.pill.tooltip'),
+        t('eventLoop.pill.tooltip', { n: String(loop.windowSec) }),
       ].join('\n')}
       delayMs={500}
       side={wide ? 'top' : 'right'}
