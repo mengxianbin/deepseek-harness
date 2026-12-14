@@ -513,6 +513,16 @@ export class UiSession extends Service {
    */
   private readonly lastStatusAt = new Map<SessionId, number>()
   private readonly unreadStops = new Map<SessionId, SessionCompletionOutcome>()
+  /**
+   * What the durable `lastTurnOutcome` said at the moment each remembered
+   * stop was recorded (statusdot-falsered-1214). A stop marked failed while
+   * the projection still showed something else is refutable: when the clean
+   * durable end lands afterwards, the projection is the fresher fact and the
+   * stale red goes with it. A stop marked failed with the projection already
+   * clean stays red — that is the live verdict (点名不改态 / 崩溃中断) the
+   * 2026-11-01 rank order protects.
+   */
+  private readonly stopDurableKind = new Map<SessionId, string | undefined>()
   private readonly observedFailures = new Set<SessionId>()
   /**
    * Stops remembered before the catalog baseline (幽灵停记): the frame leg
@@ -815,12 +825,21 @@ export class UiSession extends Service {
   private resolveOutageJobs(): void {
     if (this.outageJobs.size === 0) return
     if (isConnectionStale(this.connectionState?.getSnapshot())) return
-    const rows = this.jobs?.state.getSnapshot().rows
-    if (rows === undefined) return
+    const snapshot = this.jobs?.state.getSnapshot()
+    if (snapshot === undefined) return
+    const rows = snapshot.rows
     for (const [id, pin] of [...this.outageJobs]) {
       if ((this.rowJobWatches.get(id) ?? 0) <= 0) continue
       const roster = rows[String(id)]
       if (roster === pin.roster) continue
+      // An absent key means "no frame has ever arrived for this session" only
+      // when no generation has delivered one either: a dead generation drops
+      // the key wholesale (statusdot-falsered-1214), and convicting a pinned
+      // job on that transitional absence lit「停机打断」red on rows whose Host
+      // held zero failure facts. Authoritative emptiness arrives framed
+      // (empty set stored as absent key + framed mark), so only a framed
+      // absence may adjudicate; everything else keeps the pin, fail-open.
+      if (roster === undefined && !snapshot.framed.has(String(id))) continue
       const remaining = new Set<JobView['id']>()
       for (const jobId of pin.jobs) {
         const view = roster?.find(job => job.id === jobId)
@@ -1123,6 +1142,10 @@ export class UiSession extends Service {
       // clearer, so the acknowledgment it used to suppress now lights there too.
       if (stopped) {
         this.unreadStops.set(sessionId, failed ? 'failed' : 'completed')
+        this.stopDurableKind.set(
+          sessionId,
+          this.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.lastTurnOutcome?.kind,
+        )
         if (phantom) this.phantomStops.add(sessionId)
       }
     }
@@ -1358,7 +1381,28 @@ export class UiSession extends Service {
         || durableKind === 'aborted'
         ? undefined
         : 'completed' as const
-      const outcome = remembered ?? durableFailed ?? receiptOutcome ?? durableClean
+      // 假红否证 (statusdot-falsered-1214): the in-memory stop wins while it
+      // holds because it is the fresher fact — but only until the durable
+      // projection says otherwise *later*. A remembered `failed` whose
+      // projection was not yet clean when the stop was recorded, and which
+      // the Host has since folded to a clean `completed`, is a stale leg-①
+      // mark (the stop read a list row the current turn's `turn/end` had not
+      // landed in yet); the durable end is now the fresher fact, so the red
+      // goes with it. The 2026-11-01 rank order is untouched: a stop recorded
+      // while the projection already read clean keeps its live verdict
+      // (点名不改态, tested at the durable-green rank assertion), and crash
+      // red survives outright — an error / interrupted / aborted end or an
+      // open turn on a stopped row never folds to `completed`, so
+      // `durableFailed` and `diedMidTurn` keep their red, and a receipt
+      // exception still wins through `receiptOutcome` below.
+      const refuted = remembered === 'failed'
+        && durableKind === 'completed'
+        && this.stopDurableKind.get(id) !== 'completed'
+      if (refuted) {
+        this.unreadStops.delete(id)
+        this.stopDurableKind.delete(id)
+      }
+      const outcome = (refuted ? undefined : remembered) ?? durableFailed ?? receiptOutcome ?? durableClean
       // 整体聚合 (session-status-icon-redesign-1118 §三): green promises
       // "nothing here left to look at", so it may only stand while every
       // subagent child also ended clean — an open turn or a failed /
