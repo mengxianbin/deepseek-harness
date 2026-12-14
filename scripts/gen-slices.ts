@@ -73,6 +73,9 @@ const AUGMENTATION_SEEDS: Record<string, readonly string[]> = {
   'tsconfig.split.pkg-tests.8.json': ['packages/core/agent-loop/tests/loop.spec.ts'],
   // scripts-misc.2：`declare module '*.css'` 在 vitepress 主题 css.d.ts（website 条目细化分家）。
   'tsconfig.split.scripts-misc.2.json': ['website/.vitepress/theme/css.d.ts'],
+  // scripts-misc.12：heavy-io-gate S4 复用 detectCheckout → 跨片 import prepush-typecheck
+  // （+ 其唯一叶依赖 release/process.ts，闭包 2 文件；heavyio-admit-gate-1214，跨片重复 = 合法吸收产物）。
+  'tsconfig.split.scripts-misc.12.json': ['scripts/prepush-typecheck.ts', 'scripts/release/process.ts'],
   // ---- client：跨片注册方（按 absorb run7 残余错误逐点定位） ----
   'tsconfig.split.client.1.json': [
     'packages/client/ui-settings-account/src/client/index.ts', // 'settings.launcher.notifications' owner → active
