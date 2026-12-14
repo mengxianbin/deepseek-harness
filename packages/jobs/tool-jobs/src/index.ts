@@ -12,7 +12,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { boundContextSummary, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { boundContextSummary, createUserMessage, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, MessageId } from '@deepseek-ai/dsh-llm'
 import { TextRetainer } from '@deepseek-ai/dsh-output-retention'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
@@ -21,8 +21,10 @@ import type { JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-session-projection'
 import { publicJob, renderModelDelta, statusLine } from './render.ts'
 import type { PublicJobSnapshot } from './render.ts'
+import { openBgJobsProjection } from './projection.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -31,7 +33,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 export const name = 'tool-jobs'
-export const inject = ['tools', 'jobs', 'systemPrompt']
+export const inject = ['tools', 'jobs', 'systemPrompt', 'sessionProjections']
 
 /**
  * How an uncollected completion reaches an owner that is already idle: `wakeup`
@@ -238,7 +240,7 @@ function readBody(read: JobRead): { text: string; job: PublicJobSnapshot } {
   return { text, job: publicJob(read.job) }
 }
 
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const waitDefault = config.waitTimeoutMs ?? 30_000
   const waitCap = config.maxWaitTimeoutMs ?? 600_000
   const delivery = config.completionDelivery ?? 'wakeup'
@@ -257,6 +259,11 @@ export function apply(ctx: Context, config: Config): void {
   if (wakeBudget !== undefined && !Number.isSafeInteger(wakeBudget)) {
     throw new Error(`tool-jobs: maxConsecutiveWakes (${wakeBudget}) must be a whole number of turns`)
   }
+
+  // The transcript's background-job trail: which ids were started and never
+  // received a delivery. Registered before any agent announces, so the
+  // creation listener below always reads a live handle.
+  const openBgJobs = await ctx.sessionProjections.register(openBgJobsProjection)
 
   // Each completion notice until the model receives its output. A notice
   // whose job wrote at most `inlineOutputBytes` took the consuming read at
@@ -354,6 +361,31 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
+  // The last mile every delivery shares: an idle owner under `wakeup` gets a
+  // follow-up turn (against the wake budget when one is configured), and
+  // everyone else gets the message in the next-step inbox.
+  /**
+   * Deliver one message to its owner: open a follow-up turn for an idle owner
+   * under `wakeup`, inject into a busy one either way.
+   * @param owner - the agent the message belongs to.
+   * @param message - the message to deliver.
+   */
+  const deliverToOwner = (owner: Agent, message: UserMessage): void => {
+    if (delivery === 'wakeup' && owner.status === 'idle') {
+      if (wakeBudget === undefined) {
+        owner.followup(message)
+        return
+      }
+      const spent = spentWakes.get(owner) ?? 0
+      if (spent < wakeBudget) {
+        spentWakes.set(owner, spent + 1)
+        owner.followup(message)
+        return
+      }
+    }
+    owner.inject(message)
+  }
+
   // A busy owner is injected: the notice waits in its next-step inbox, which
   // the turn cannot close over, so jobs settling together cost one step. An
   // idle owner is woken instead, because an undelivered notice is a completion
@@ -397,19 +429,7 @@ export function apply(ctx: Context, config: Config): void {
     pending.set(event.job.id, {
       owner: event.job.owner, messageId: message.id, inline: inline !== undefined, ...held === undefined ? {} : { held },
     })
-    if (delivery === 'wakeup' && owner.status === 'idle') {
-      if (wakeBudget === undefined) {
-        owner.followup(message)
-        return
-      }
-      const spent = spentWakes.get(owner) ?? 0
-      if (spent < wakeBudget) {
-        spentWakes.set(owner, spent + 1)
-        owner.followup(message)
-        return
-      }
-    }
-    owner.inject(message)
+    deliverToOwner(owner, message)
   }
 
   ctx.jobs.events.subscribe({ owners: 'scope' }, (event) => {
@@ -429,6 +449,41 @@ export function apply(ctx: Context, config: Config): void {
       return
     }
     deliverSettlement(event)
+  })
+
+  // A restart severs every link this plugin holds: the registry, the
+  // subscription above, and the pending notices. A session that was waiting
+  // on a job would wait forever — its transcript still says the job started,
+  // and nothing will settle it again. The fold answers which ids never
+  // received a delivery; this receipt is the only one they get. It is logged
+  // as its own `tool-jobs` notice, which closes the same ids in the fold, so
+  // a later resume does not repeat it.
+  /**
+   * The only message a job that died with the previous host ever gets.
+   * @param ids - job ids whose fate never reached the model.
+   * @returns the receipt text: no result, no status, only the lost links.
+   */
+  const brokenLinkReceipt = (ids: readonly string[]): string =>
+    'background job links lost in the restart — outcome unknown, output lost:\n'
+    + `${ids.map(id => `background job ${id}`).join('\n')}\n`
+    + 'Re-run the commands or inspect the artifacts; these ids are no longer readable (job_output and job_list cannot see them).'
+  ctx.on('agent/created', ({ agent }) => {
+    let open: readonly string[]
+    try {
+      open = openBgJobs.stateOf(agent.session).open
+    } catch (error) {
+      ctx.logger.warn(`tool-jobs: cannot read open background jobs of session ${agent.session.id}; skipping the restart receipt`, error)
+      return
+    }
+    if (open.length === 0) return
+    deliverToOwner(agent, createUserMessage({
+      content: [{ type: 'text', text: brokenLinkReceipt(open) }],
+      source: {
+        kind: 'tool-jobs',
+        form: 'notice',
+        summary: boundContextSummary(`background job restart receipt: ${open.length} link(s)`),
+      },
+    }))
   })
 
   ctx.tools.register(defineTool({

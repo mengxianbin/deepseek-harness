@@ -84,7 +84,7 @@ import type { Server } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { withDirLock } from '../packages/client/ui-settings-general/src/dir-lock.ts'
-import { defaultAutoBuildJournalLine } from '../packages/client/ui-settings-general/src/auto-build-journal.ts'
+import { defaultAutoBuildJournalLine, clearAutoBuildRefusal, writeAutoBuildRefusal } from '../packages/client/ui-settings-general/src/auto-build-journal.ts'
 import { readBuildingCapture } from '../packages/client/ui-settings-general/src/build-start-liveness.ts'
 import { collectRestartSignal, type RestartSignalJudgment } from '../packages/client/ui-settings-general/src/restart-signal.ts'
 import { defaultRepositoryRoot } from '../packages/client/ui-settings-general/src/restart-stamp.ts'
@@ -265,6 +265,11 @@ export interface AutoBuildExecOptions {
   readonly currentFaceHashes?: () => FaceHashes | undefined
   /** Own build command; defaults to the gate-wrapped umbrella build. */
   readonly command?: string
+  /** Working-tree dirty probe (P2 拒建, prod-version-mgmt-1211); defaults to
+   * `git status --porcelain` in this tree (any output = dirty; ignored files
+   * never count). A throw fails open to clean — an unreadable git must not
+   * wedge the build leg; the dirty gate only ever refuses, never enables. */
+  readonly worktreeDirty?: () => boolean
   /** Linked build command (run inside the linked tree); defaults to `pnpm build`. */
   readonly linkedCommand?: string
   /** Stability window in ms (0 disables); default 15s. */
@@ -1019,6 +1024,8 @@ interface NormalizedExec extends AutoBuildExecOptions {
   readonly ownBaseline: () => boolean
   readonly failedMarkerAgeMs: () => number | undefined
   readonly currentFaceHashes: () => FaceHashes | undefined
+  /** P2 拒建 gate: true = the working tree owes a commit, not a bake. */
+  readonly worktreeDirty: () => boolean
   readonly command: string
   readonly linkedCommand: string
   readonly stableMs: number
@@ -1057,6 +1064,19 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
     readGitHead: options.readGitHead ?? defaultReadGitHead,
     acquireInstance: options.acquireInstance ?? ((): Promise<InstanceLease | undefined> => acquireSingleInstance(repositoryRoot)),
     buildingMarker: options.buildingMarker ?? ((): boolean => readBuildingCapture(repositoryRoot)),
+    worktreeDirty: options.worktreeDirty ?? ((): boolean => {
+      try {
+        const status = spawnSync('git', ['status', '--porcelain'], {
+          cwd: repositoryRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+        if (status.error !== undefined) return false
+        return status.stdout.trim() !== ''
+      } catch {
+        return false
+      }
+    }),
     ownBaseline: options.ownBaseline ?? ((): boolean => {
       try {
         const parsed: unknown = JSON.parse(readFileSync(join(stampDirectory, MANIFEST_FILE), 'utf8'))
@@ -1127,9 +1147,24 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
         say(`auto-build-exec: ${decision.line}`)
         code = 0
         break
-      case 'build':
+      case 'build': {
+        // P2 拒建 (prod-version-mgmt-1211): a dirty tree owes a commit, not a
+        // bake — baking uncommitted state would bake a hash nothing tracks,
+        // and the next commit immediately moves it again. The marker is what
+        // the judgment reads to say 被 dirty 拦 instead of guessing 失职; a
+        // dispatch clears it, so a stale refusal can never outlive a build.
+        if (o.worktreeDirty()) {
+          const line = 'defer reason=dirty-refused (working tree dirty; commit first — the machine refuses to bake uncommitted state)'
+          journal(line)
+          say(`auto-build-exec: ${line}`)
+          writeAutoBuildRefusal(o.stampDirectory, 'dirty')
+          code = 0
+          break
+        }
+        clearAutoBuildRefusal(o.stampDirectory)
         code = await runOwnBuild(decision.reason, o)
         break
+      }
       case 'linked':
         // Own face agrees; the per-tree leg decides (and journals) per repo —
         // a clean cohort legitimately ends with no new line beyond the judge say.

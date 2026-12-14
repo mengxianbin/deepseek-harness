@@ -9,6 +9,7 @@ import {
 import {
   ciTimeBudget,
   PERFORMANCE_BUDGET_HEADROOM,
+  platformBudget,
 } from '../support/calibration.ts'
 import { recordPeakMemory, recordTimings, type BenchmarkCase } from '../support/scaling-report.ts'
 import type { ConversationFoldWorkerReport, PreparingToolWorkerReport, StreamingAssistantWorkerReport } from './conversation-fold.worker.client.ts'
@@ -38,7 +39,7 @@ const WORKER_TIMEOUT_MS = 60_000
  * per-delta replay that needs hundreds of milliseconds for the same window.
  */
 const EXPECTED_LARGE_FOLD_MS = 16
-const LARGE_FOLD_BUDGET_MS = ciTimeBudget(EXPECTED_LARGE_FOLD_MS)
+const LARGE_FOLD_BUDGET_MS = platformBudget(ciTimeBudget(EXPECTED_LARGE_FOLD_MS))
 
 /**
  * Both windows contain equal event and compact-record counts. A fold over
@@ -129,7 +130,7 @@ describe('preparing tool arguments', () => {
     }
     const medianMs = samples.map(sample => sample.elapsedMs).toSorted((a, b) => a - b)[1]!
     const retainedMb = samples.map(sample => sample.retainedMb).toSorted((a, b) => a - b)[1]!
-    const budgetMs = ciTimeBudget(workload.expectedMs)
+    const budgetMs = platformBudget(ciTimeBudget(workload.expectedMs))
     const budgetMb = workload.expectedMb * PERFORMANCE_BUDGET_HEADROOM
     console.log(JSON.stringify({ benchmark: `conversation-fold/preparing-${workload.tool}`, samples, medianMs, retainedMb, budgetMs, budgetMb }))
     recordTimings({
@@ -161,7 +162,7 @@ describe('live Assistant text publication', () => {
     }
     const median = samples.toSorted((a, b) => a.elapsedMs - b.elapsedMs)[Math.floor(STREAMING_SAMPLES / 2)]!
     const retainedMb = samples.map(sample => sample.retainedMb).toSorted((a, b) => a - b)[Math.floor(STREAMING_SAMPLES / 2)]!
-    const budgetMs = ciTimeBudget(workload.expectedMs)
+    const budgetMs = platformBudget(ciTimeBudget(workload.expectedMs))
     const budgetMb = EXPECTED_STREAMING_RETAINED_MB * PERFORMANCE_BUDGET_HEADROOM
     const benchmarkCase: BenchmarkCase = {
       id: `conversation-fold/streaming-${workload.blockType}-${workload.pattern}-${String(workload.fragments)}`,

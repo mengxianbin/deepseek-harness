@@ -36,6 +36,15 @@ export interface JobsSnapshot {
    * absence rather than a sentinel.
    */
   readonly rows: Readonly<Record<string, readonly JobView[]>>
+  /**
+   * Sessions whose roster stream has delivered a frame in the current
+   * generation — an authoritative whole set, empty or not (statusdot-falsered-1214).
+   * `rows` stores an empty set as an absent key, so a missing key alone cannot
+   * tell "the Host says this session has no job" from "the stream is between
+   * generations"; consumers adjudicating a lost job must read this set to know
+   * whether an absence is a framed truth or a transitional gap.
+   */
+  readonly framed: ReadonlySet<string>
   /** Live observation state keyed by job id. */
   readonly observed: Readonly<Record<string, ObservedJob>>
 }
@@ -62,9 +71,10 @@ interface ObservedState {
 /** Owns the per-session rosters and per-job observation state. */
 export class ClientJobsModel implements JobsSource {
   private readonly rowsBySession = new Map<string, readonly JobView[]>()
+  private readonly framedSessions = new Set<string>()
   private readonly observedStates = new Map<string, ObservedState>()
   private readonly listeners = new Set<() => void>()
-  private snapshotCache: JobsSnapshot = { rows: {}, observed: {} }
+  private snapshotCache: JobsSnapshot = { rows: {}, observed: {}, framed: new Set() }
   private snapshotDirty = false
 
   getSnapshot(): JobsSnapshot {
@@ -73,7 +83,7 @@ export class ClientJobsModel implements JobsSource {
       for (const [id, jobs] of this.rowsBySession) rows[id] = jobs
       const observed: Record<string, ObservedJob> = {}
       for (const [id, state] of this.observedStates) observed[id] = state.view
-      this.snapshotCache = { rows, observed }
+      this.snapshotCache = { rows, observed, framed: new Set(this.framedSessions) }
       this.snapshotDirty = false
     }
     return this.snapshotCache
@@ -86,26 +96,36 @@ export class ClientJobsModel implements JobsSource {
 
   /**
    * Replace one session's roster with a `rows` frame's whole set. An empty
-   * set is stored as an absent key.
+   * set is stored as an absent key; the frame still marks the session framed,
+   * so a later reader can tell that authoritative emptiness from the absence
+   * a dropped generation leaves behind (statusdot-falsered-1214).
    * @param sessionId - the watched session.
    * @param jobs - the complete visible set.
    */
   rowsReplaced(sessionId: SessionId, jobs: readonly JobView[]): void {
     const key = String(sessionId)
-    if (jobs.length === 0) {
-      if (!this.rowsBySession.delete(key)) return
-    } else {
-      this.rowsBySession.set(key, jobs)
-    }
+    const framedBefore = this.framedSessions.has(key)
+    this.framedSessions.add(key)
+    const rowsChanged = jobs.length === 0
+      ? this.rowsBySession.delete(key)
+      : (this.rowsBySession.set(key, jobs), true)
+    // An empty set over an absent key still notifies on its FIRST frame: that
+    // transition is the framed truth an outage pin waits on.
+    if (!rowsChanged && framedBefore) return
     this.changed()
   }
 
   /**
    * Drop one session's roster after its last watcher stops or its stream fails.
+   * Clears the framed mark too: until the next generation's first frame the
+   * absence is transitional again.
    * @param sessionId - the no-longer-watched session.
    */
   rowsDropped(sessionId: SessionId): void {
-    if (!this.rowsBySession.delete(String(sessionId))) return
+    const key = String(sessionId)
+    const rowsGone = this.rowsBySession.delete(key)
+    const framedGone = this.framedSessions.delete(key)
+    if (!rowsGone && !framedGone) return
     this.changed()
   }
 

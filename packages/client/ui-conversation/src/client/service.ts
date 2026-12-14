@@ -323,11 +323,35 @@ export class ConversationController extends Service implements IConversation {
     }
     // An Inbox row can show the acceptance before the receipt; a receipt that fails afterwards changes
     // nothing here because the Host already holds the message.
-    const result = await Promise.race([session.prompt(content, mode, signal, submission.requestId), acceptance.promise])
+    const prompting = session.prompt(content, mode, signal, submission.requestId)
+    const result = await Promise.race([prompting, acceptance.promise])
     if (result !== undefined && !result.ok) return { kind: 'error' }
     ownership.accepted = true
     // An accepted prompt whose echo already retired unobserved, as when its queue entry was removed.
     if (ownership.retiredUnobserved) this.releaseDraftAttachments(attachments)
+    // ask-divert-restart-1213: a `parked:'user-question'` receipt proves the
+    // Host holds an unsettled ask this client has not rebuilt as a card yet
+    // (restart window — the plain-send divert declined, so this message waits
+    // in the durable inbox behind a gate no answer follows). Settle that ask
+    // with this send's text: best effort and off the submit path, because the
+    // message is already admitted and a later send retries the same
+    // receipt-driven settle. The field is read structurally — the Host sends
+    // `SessionPromptValue.parked` (session-send-park-visibility-1201) while
+    // the client face keeps the historical `{accepted:true}` shape, and
+    // widening that face would re-gate the generated cordis inspect catalog.
+    const settleBehindCard = (receipt: Awaited<ReturnType<SessionFace['prompt']>> | undefined): void => {
+      if (receipt === undefined || !receipt.ok) return
+      if ((receipt.value as { readonly parked?: 'user-question' }).parked !== 'user-question') return
+      const sink = this.ctx.get('questionAnswerSink')
+      if (sink?.settleParked === undefined) return
+      void sink.settleParked(
+        session.sessionId,
+        text,
+        content.filter(part => part.type !== 'text'),
+      ).catch((error: unknown) => { this.ctx.logger.warn(error) })
+    }
+    if (result !== undefined) settleBehindCard(result)
+    else void prompting.then(settleBehindCard, () => undefined)
     return { kind: 'success' }
   }
 

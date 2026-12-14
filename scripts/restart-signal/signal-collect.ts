@@ -47,19 +47,29 @@ import {
   type RestartSignalJudgment,
 } from '../../packages/client/ui-settings-general/src/restart-signal.ts'
 import {
+  classifyConfigParts,
   defaultRepositoryRoot,
+  movedConfigParts,
+  readConfigFile,
   readRestartStamp,
+  type RestartConfigPart,
   type RestartManifestComponent,
   type RestartStamp,
 } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
+import { readAutoBuildRefusal, readBuildOwedStatus } from '../../packages/client/ui-settings-general/src/auto-build-journal.ts'
 import { readBuildingCapture } from '../../packages/client/ui-settings-general/src/build-start-liveness.ts'
 import {
   formatVersionLabel,
   resolveVersion,
   type LinkedBuildSeat,
   type RestartBuildRelease,
+  type RestartConfigLoad,
   type RestartVersionLabel,
 } from '../../packages/client/ui-settings-general/src/restart.ts'
+// The Include dialect parser — the same one the loader reads entries and
+// patches with (P3 parse 探针: 复用 parseEntryYaml/parsePatchList 语义);
+// package-name import matches the existing `scripts/cordis-yaml.ts` precedent.
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { readStartStamp } from './manifest.ts'
 import type { CurrentStamp } from './signal-cli.ts'
 import { combineVersionHash } from './version-label.ts'
@@ -296,15 +306,43 @@ function parseRuntimeCapture(text: string, path: string): RestartStamp {
   const componentsRaw: unknown = Reflect.get(parsed, 'components')
   if (!Array.isArray(componentsRaw)) throw new Error(`runtime capture has no components array (${path})`)
   const components = componentsRaw.map((value, index) => parseComponent(value, path, index))
+  // P2 seats: optional (a pre-P2 capture lacks them — the classification then
+  // fails soft to the plain restart copy), strict when present.
+  const sCfgPartsRaw: unknown = Reflect.get(parsed, 'sCfgParts')
+  let sCfgParts: readonly RestartConfigPart[] | undefined
+  if (sCfgPartsRaw !== undefined) {
+    if (!Array.isArray(sCfgPartsRaw)) throw new Error(`runtime capture has a malformed sCfgParts (${path})`)
+    sCfgParts = sCfgPartsRaw.map((value, index) => parseConfigPart(value, path, index))
+  }
+  const sCfgAppliedAt: unknown = Reflect.get(parsed, 'sCfgAppliedAt')
+  if (sCfgAppliedAt !== undefined && (typeof sCfgAppliedAt !== 'string' || !Number.isFinite(Date.parse(sCfgAppliedAt)))) {
+    throw new Error(`runtime capture has a malformed sCfgAppliedAt (${path})`)
+  }
   return {
     state,
     reasons,
     notices,
     hostFaceHash: hostFaceHash === undefined ? undefined : hostFaceHash,
     sCfg,
+    ...(sCfgParts === undefined ? {} : { sCfgParts }),
+    ...(sCfgAppliedAt === undefined ? {} : { sCfgAppliedAt }),
     capturedAt,
     components,
   }
+}
+
+/** Validate one P2 config part from the runtime capture. */
+function parseConfigPart(value: unknown, path: string, index: number): RestartConfigPart {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`runtime capture config part #${String(index)} is not an object (${path})`)
+  }
+  const partPath: unknown = Reflect.get(value, 'path')
+  const section: unknown = Reflect.get(value, 'section')
+  const hash: unknown = Reflect.get(value, 'hash')
+  if (typeof partPath !== 'string' || partPath === '') throw new Error(`runtime capture config part #${String(index)} has no path (${path})`)
+  if (section !== undefined && typeof section !== 'string') throw new Error(`runtime capture config part #${String(index)} has a malformed section (${path})`)
+  if (typeof hash !== 'string' || hash === '') throw new Error(`runtime capture config part #${String(index)} has no hash (${path})`)
+  return { path: partPath, ...(section === undefined ? {} : { section }), hash }
 }
 
 function parseStringArray(value: unknown, path: string, seat: string): readonly string[] {
@@ -596,6 +634,17 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const failed = existsSync(join(repositoryRoot, STAMP_DIR, FAILURE_FILE))
   const configStamp = fresh.sCfg
   const nowIso = (options.now ?? ((): Date => new Date()))().toISOString()
+  // P2/P3 采集 (prod-version-mgmt-1211): the refusal marker and the journal's
+  // debt timeline 分流 被 dirty 拦 vs 失职 (both ride the INIT branch too — a
+  // bootstrap build can be refused or missed alike); the parts diff
+  // classifies the config action and scopes the parse probe to what actually
+  // moved, so a parser divergence on an unchanged file can never light the
+  // lamp (the judge gates the failure behind the config mismatch as well).
+  const buildRefused = readAutoBuildRefusal(join(repositoryRoot, STAMP_DIR)) !== undefined
+  const buildMissed = readBuildOwedStatus(join(repositoryRoot, STAMP_DIR), Date.parse(nowIso)).missed
+  const movedParts = movedConfigParts(runtime.sCfgParts, fresh.sCfgParts)
+  const configAction = movedParts.length > 0 ? classifyConfigParts(movedParts) : undefined
+  const configLoadFailed = probeMovedConfig(movedParts)
   if (fresh.state === 'INIT') {
     return {
       collectedAt: nowIso,
@@ -603,6 +652,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       judgment: attachFacts(judgeRestartSignal({
         runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
         currentHostFace: undefined, currentClientFace: undefined,
+        buildRefused, buildMissed,
       }), { currentHostFace: undefined, configStamp }),
     }
   }
@@ -666,14 +716,19 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const judgment = attachLinkedBuild(attachFacts(judgeRestartSignal({
     runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
     currentHostFace, currentClientFace, ownFaceMoved, linkedRepos,
+    buildRefused, buildMissed,
+    ...(configLoadFailed === undefined ? {} : { configLoadFailed }),
+    ...(configAction === undefined ? {} : { configAction }),
   }), { currentHostFace, configStamp, ownFaceMoved }), repositoryRoot)
   // Display seats, attached post-judge — never judgment inputs: the served
-  // build identity the browser merges against its own baked identity, and the
-  // version label. Each leg fails soft to absent on its own (不撒谎).
+  // build identity the browser merges against its own baked identity, the
+  // version label, and the configuration-load receipt. Each leg fails soft to
+  // absent on its own (不撒谎).
   const release = releaseOf(fresh)
   const version = collectVersion(fresh.components, stamps)
   const effectiveVersion = collectEffectiveVersion(runtime, repositoryRoot)
   const buildVersion = collectBuildVersion(fresh, repositoryRoot)
+  const configLoad = buildConfigLoadSeat(configStamp, runtime, movedParts, configLoadFailed)
   return {
     collectedAt: nowIso,
     repositoryRoot,
@@ -683,6 +738,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       ...(version === undefined ? {} : { version }),
       ...(effectiveVersion === undefined ? {} : { effectiveVersion }),
       ...(buildVersion === undefined ? {} : { buildVersion }),
+      configLoad,
     },
   }
 }
@@ -727,7 +783,83 @@ function attachLinkedBuild(judgment: RestartSignalJudgment, repositoryRoot: stri
 function releaseOf(fresh: RestartStamp): RestartBuildRelease | undefined {
   const harness = fresh.components.find(component => component.kind === 'harness')
   if (harness?.commit === undefined || harness.commit === null || harness.commit === '') return undefined
-  return { commit: harness.commit, dirty: harness.dirty === true }
+  // builtAt (display only — 时间只给人读): the manifest write time, for the
+  // panel's "loaded before build" note. The wire validator drops a bad time
+  // without taking the release down.
+  return { commit: harness.commit, dirty: harness.dirty === true, builtAt: harness.time }
+}
+
+/** First parse failure over the MOVED configuration files (P3 加载失败):
+ * only moved parts are probed — an unchanged file is one the host already
+ * loaded (or never will), so a parser divergence there must not light the
+ * lamp. A file that vanished between enumeration and probe is skipped (the
+ * next collect sees the deletion). */
+function probeMovedConfig(moved: readonly RestartConfigPart[]): { readonly file: string; readonly reason: string } | undefined {
+  const seen = new Set<string>()
+  for (const part of moved) {
+    if (part.path.startsWith('env:')) continue
+    if (seen.has(part.path)) continue
+    seen.add(part.path)
+    const content = readConfigFile(part.path)
+    if (content === undefined) continue
+    const failure = probeConfigFile(part.path, content.toString('utf8'))
+    if (failure !== undefined) return failure
+  }
+  return undefined
+}
+
+/**
+ * Parse one configuration file the way its loader reads it (P3 parse 探针,
+ * 复用 parseEntryYaml/parsePatchList 语义): JSON files as JSON; patch lists
+ * through the Include dialect with the patch-list shape (a top-level array
+ * of mappings — the parseLoadList contract); every other file — entry lists,
+ * settings documents, the lockfile — through the Include dialect parser
+ * itself. The boot loader remains the deep per-field validator; this probe
+ * only answers "can this file be parsed at all", which is the question
+ * behind the `config-invalid` reason (照灯重启 = 拒启宿主死亡).
+ * @param path - Normalized file path.
+ * @param content - File text.
+ * @returns The first failure, or `undefined` when the file parses.
+ */
+function probeConfigFile(path: string, content: string): { readonly file: string; readonly reason: string } | undefined {
+  try {
+    if (path.endsWith('.json')) {
+      JSON.parse(content)
+      return undefined
+    }
+    const parsed = parseEntryYaml(content)
+    if (path.endsWith('cordis.patch.yml')) {
+      if (!Array.isArray(parsed)) {
+        return { file: path, reason: 'patch list must be a top-level YAML array of loader patch entries' }
+      }
+      if (!parsed.every(entry => typeof entry === 'object' && entry !== null && !Array.isArray(entry))) {
+        return { file: path, reason: 'every patch entry must be a mapping (a loader patch entry)' }
+      }
+    }
+    return undefined
+  } catch (error) {
+    return { file: path, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * The configuration-load receipt (P3 配置加载结果上 wire): `failed` only
+ * when the config stamp actually moved (the same gate the judge applies —
+ * and with only moved parts probed, an absent failure here is structural),
+ * `pending-*` from the classifier, `applied` with R's restamp instant when
+ * the comparison agrees. Always present on a BASELINE collect.
+ */
+function buildConfigLoadSeat(
+  configStamp: string,
+  runtime: RestartStamp,
+  moved: readonly RestartConfigPart[],
+  loadFailure: { readonly file: string; readonly reason: string } | undefined,
+): RestartConfigLoad {
+  if (configStamp !== runtime.sCfg) {
+    if (loadFailure !== undefined) return { status: 'failed', file: loadFailure.file, reason: loadFailure.reason }
+    return { status: classifyConfigParts(moved) === 'refresh' ? 'pending-refresh' : 'pending-restart' }
+  }
+  return { status: 'applied', ...(runtime.sCfgAppliedAt === undefined ? {} : { at: runtime.sCfgAppliedAt }) }
 }
 
 /** One component's validated version-gather row. */

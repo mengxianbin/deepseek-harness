@@ -479,17 +479,25 @@
      centered transcript column and the composer toward the start edge at
      their own widths until the space after the column equals the reserve.
      --dsh-chat-end-reserve-max is the largest reserve the start gutter can
-     give while the column keeps its width and its side inset; a larger one
-     gets no inset at all, so the surface reads the maximum before it relies
-     on the room. The maximum varies with every resize and is not inherited:
-     a stylesheet derives what it needs on this element, as a registered
-     length that changes only when its own value does. Every length derives from the scrollport's measured width,
-     so the same values hold where a percentage would resolve against
+     give: the column gives up at most the clearance it fills with — the 112px
+     it keeps at either edge, plus the 0.3 of the yield step the panel's room
+     takes — and keeps the 32px of side inset in that clearance, so the
+     reserve tops out there: 80px below 1092px of body, 380px at and above
+     it, where the panel asks for 348. A larger one gets no inset at all, so
+     the surface reads the maximum before it relies on the room. Deriving it
+     from the column's current width instead would be circular: the column
+     fills every pixel it is not giving back, so with no reserve set the
+     maximum reads the fill's own 80px and a surface asking for 348px never
+     starts. The maximum varies with every resize and is not inherited: a
+     stylesheet derives what it needs on this element, as a registered length
+     that changes only when its own value does. Every length derives from a
+     measured width — the body's for the clearance, the scrollport's for the
+     inset — so the same values hold where a percentage would resolve against
      another box. The inset applies at once unless the stylesheet also sets
      --dsh-chat-end-reserve-transition, a duration and an easing, for as long
      as it wants a change of the inset animated. */
   --dsh-chat-end-reserve-max: calc(
-    var(--dsh-conversation-viewport-width) - var(--dsh-chat-content-width-resolved) - var(--dsh-composer-side-clearance) - 16px
+    112px + var(--dsh-chat-yield-step) * 0.3 - var(--dsh-composer-side-clearance) - 16px
   );
   /* The first term is 0 for a reserve above the maximum and at least 1000px, above any inset, otherwise: a
      step at the maximum, within a ten-thousandth of a pixel. */

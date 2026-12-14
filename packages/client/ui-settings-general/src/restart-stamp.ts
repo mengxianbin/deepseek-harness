@@ -16,13 +16,23 @@
  * and reads only, it renders no UI and triggers no rebuild or
  * restart.
  *
- * S_cfg enumeration (design §二): the fixed set of setx environment variables
- * under `HKCU\Environment`, each profile's `cordis.yml`,
- * `cordis.patch.yml`, and `settings.yaml` (the profile-home settings file the
- * settings package loads), plus the program-root `data-root.local.json` /
- * `data-root.json` contents (F' 配置插层，dsh-home-configfile-1113 —— 改数据根
- * 配置必须触发重启提示，否则运行中的进程仍读旧根). The key list is explicit:
- * a newly setx'd variable must be added here.
+ * S_cfg enumeration (design §二 + P2 扩充, prod-version-mgmt-1211): the fixed
+ * set of setx environment variables under `HKCU\Environment`, the HOME-level
+ * three-piece (`cordis.yml`, `cordis.patch.yml`, `settings.yaml` at the DSH
+ * home root), each profile's `cordis.yml`, `cordis.patch.yml`, `settings.yaml`
+ * (the profile-home settings file the settings package loads) and
+ * `pnpm-lock.yaml` (P2: a dependency change must demand the restart that
+ * picks it up; `package.json` stays OUT by design), plus the program-root
+ * `data-root.local.json` / `data-root.json` contents (F' 配置插层,
+ * dsh-home-configfile-1113 —— 改数据根配置必须触发重启提示，否则运行中的进程仍读旧根).
+ * The key list is explicit: a newly setx'd variable must be added here.
+ *
+ * Since P2 the enumeration is PARTED ({@link RestartConfigPart}): every unit
+ * carries its own path + hash, and `settings.yaml` splits per top-level
+ * section so the activation classifier can tell a hot `ui-*` section move
+ * (page refresh finishes it) from a cold file move (the host must restart) —
+ * 刷新粗分. `sCfg` stays one combined hash over the same parts, so the
+ * judgment's comparison is unchanged in shape.
  * @module @deepseek-ai/dsh-client-ui-settings-general/restart-stamp
  */
 
@@ -32,7 +42,8 @@ import { existsSync, readFileSync, readlinkSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshHome, findProgramRoot, DATA_ROOT_CONFIG_FILES } from '@deepseek-ai/dsh-home-paths'
-import { resolveVersion, type RestartVersionLabel } from './restart.ts'
+import { parseYaml } from '@deepseek-ai/dsh-settings'
+import { resolveVersion, type ConfigActivationAction, type RestartVersionLabel } from './restart.ts'
 
 /** Directory holding the per-tree build stamp, in both repositories. */
 const STAMP_DIR = '.dsh-build'
@@ -57,8 +68,15 @@ const CONFIG_ENV_KEYS: readonly string[] = [
   'DSH_COVERAGE_MAX_WORKERS',
 ]
 
-/** Per-profile files whose content enters the S_cfg snapshot. */
-const PROFILE_CONFIG_FILES: readonly string[] = ['cordis.yml', 'cordis.patch.yml', 'settings.yaml']
+/** Per-profile files whose content enters the S_cfg snapshot (P2 扩充:
+ * `pnpm-lock.yaml` joins — a dependency change must demand the restart that
+ * picks it up; `package.json` stays out by the row's own spec). */
+const PROFILE_CONFIG_FILES: readonly string[] = ['cordis.yml', 'cordis.patch.yml', 'settings.yaml', 'pnpm-lock.yaml']
+
+/** Home-level (DSH-home root) files whose content enters the S_cfg snapshot
+ * (P2 扩充: the home three-piece — the same names a profile carries, at the
+ * home root, where the loader reads them before any profile resolves). */
+const HOME_CONFIG_FILES: readonly string[] = ['cordis.yml', 'cordis.patch.yml', 'settings.yaml']
 
 /** One repository's build manifest, as the host reads it. */
 export interface RestartManifestComponent {
@@ -110,12 +128,32 @@ export interface RestartStamp {
   readonly notices: readonly string[]
   /** Combined host face hash of all in-scope components; absent at `INIT`. */
   readonly hostFaceHash: string | undefined
-  /** S_cfg snapshot taken with this read. */
+  /** S_cfg snapshot taken with this read (combined over {@link sCfgParts}). */
   readonly sCfg: string
+  /** The parted S_cfg enumeration behind `sCfg` (P2): every unit's path +
+   * hash, `settings.yaml` split per top-level section. Absent on a runtime
+   * capture written before P2 — consumers treat that as "no parts" and fall
+   * back to the whole-stamp comparison and the plain restart copy. */
+  readonly sCfgParts?: readonly RestartConfigPart[]
+  /** When the S_cfg segment was last re-photographed by the hot write path
+   * (P2 热写后重拍): ISO 8601, display data behind the `applied` receipt.
+   * Absent when the capture was never restamped. */
+  readonly sCfgAppliedAt?: string
   /** Capture time (ISO 8601). */
   readonly capturedAt: string
   /** Raw per-repository manifest reads behind the combined hash. */
   readonly components: readonly RestartManifestComponent[]
+}
+
+/** One enumerated configuration unit of the S_cfg snapshot (P2): a whole
+ * file's content hash, or — for `settings.yaml` — one top-level section's
+ * hash (刷新粗分 needs to tell a hot `ui-*` section move from a cold file
+ * move). `path` is `/`-normalized absolute; env keys ride as `env:<KEY>`
+ * paths and never carry a section. */
+export interface RestartConfigPart {
+  readonly path: string
+  readonly section?: string
+  readonly hash: string
 }
 
 /** Injection seam for one capture; production defaults come from this process. */
@@ -292,44 +330,113 @@ function registryValues(query: string): Map<string, string> {
 }
 
 /**
- * The S_cfg snapshot: fixed HKCU environment keys, every profile's
- * `cordis.yml`, `cordis.patch.yml`, and `settings.yaml` contents, plus the
- * program-root `data-root*.json` contents (F' 配置插层，dsh-home-configfile-1113
- * —— 只加不减：data-root 配置变更必须移动 S_cfg 才会触发重启提示).
+ * The parted S_cfg enumeration (P2): fixed HKCU environment keys, the home
+ * three-piece, every profile's `cordis.yml`, `cordis.patch.yml`,
+ * `settings.yaml` (split per top-level section) and `pnpm-lock.yaml`, plus
+ * the program-root `data-root*.json` contents (F' 配置插层,
+ * dsh-home-configfile-1113 —— 只加不减：data-root 配置变更必须移动 S_cfg
+ * 才会触发重启提示). A file that cannot be read contributes no part — the
+ * same absence rule the combined stamp always had; a `settings.yaml` that
+ * does not parse falls back to ONE whole-file part (the parse probe reports
+ * the failure as the `config-invalid` reason — the stamp never throws).
  * @param dshHome - DSH home holding the profiles.
  * @param registryQuery - HKCU\\Environment query result.
  * @param programRoot - Program root holding `data-root*.json`; defaults to the discovered root
  *   (undefined skips the layer, e.g. npm-packaged form).
- * @returns sha256 hex over the sorted enumeration lines.
+ * @returns The configuration parts, in enumeration order.
  */
-export function computeConfigStamp(dshHome: string, registryQuery: string, programRoot?: string): string {
-  const lines: string[] = []
+export function computeConfigParts(dshHome: string, registryQuery: string, programRoot?: string): RestartConfigPart[] {
+  const parts: RestartConfigPart[] = []
   const env = registryValues(registryQuery)
   for (const key of CONFIG_ENV_KEYS) {
     const value = env.get(key)
-    if (value !== undefined) lines.push(`env:${key}=${value}`)
+    if (value !== undefined) parts.push({ path: `env:${key}`, hash: sha256(value) })
   }
   const root = programRoot ?? findProgramRoot()
   if (root !== undefined) {
     for (const file of DATA_ROOT_CONFIG_FILES) {
-      const path = join(root, file)
+      // `/`-normalized part paths (the isHotSettingsSurface contract): native
+      // `\` separators would never match `/profiles/` on Windows and every
+      // hot write would misclassify as restart.
+      const path = join(root, file).replace(/\\/gu, '/')
       const content = readConfigFile(path)
-      if (content !== undefined) {
-        lines.push(`file:${path.replace(/\\/g, '/')}=${createHash('sha256').update(content).digest('hex')}`)
-      }
+      if (content !== undefined) parts.push(...configFileParts(path, content))
     }
+  }
+  for (const file of HOME_CONFIG_FILES) {
+    const path = join(dshHome, file).replace(/\\/gu, '/')
+    const content = readConfigFile(path)
+    if (content !== undefined) parts.push(...configFileParts(path, content))
   }
   for (const profileDir of profileDirectories(dshHome)) {
     for (const file of PROFILE_CONFIG_FILES) {
-      const path = join(profileDir, file)
+      const path = join(profileDir, file).replace(/\\/gu, '/')
       const content = readConfigFile(path)
-      if (content !== undefined) {
-        lines.push(`file:${path.replace(/\\/g, '/')}=${createHash('sha256').update(content).digest('hex')}`)
-      }
+      if (content !== undefined) parts.push(...configFileParts(path, content))
     }
   }
-  lines.sort()
-  return sha256(lines.join('\n'))
+  return parts
+}
+
+/** The S_cfg snapshot: the combined hash over {@link computeConfigParts}
+ * (P2: one format over the parted enumeration; the judgment compares this
+ * string exactly as before). */
+export function computeConfigStamp(dshHome: string, registryQuery: string, programRoot?: string): string {
+  return combineConfigParts(computeConfigParts(dshHome, registryQuery, programRoot))
+}
+
+/** `/`-normalized part identity: path plus section, so a section split can
+ * never collide with a whole-file part of the same path. */
+function configPartKey(part: RestartConfigPart): string {
+  return `${part.path}#${part.section ?? ''}`
+}
+
+/** One part's contribution to the combined stamp's line set. */
+function configPartLine(part: RestartConfigPart): string {
+  return part.section === undefined ? `${part.path}=${part.hash}` : `${part.path}#${part.section}=${part.hash}`
+}
+
+/** Combine parts into the S_cfg string: sha256 over the sorted line set. */
+function combineConfigParts(parts: readonly RestartConfigPart[]): string {
+  return sha256(parts.map(configPartLine).sort().join('\n'))
+}
+
+/** Whole-file parts for one configuration file; `path` normalized on the way in. */
+function configFileParts(path: string, content: Buffer): RestartConfigPart[] {
+  const normalized = path.replace(/\\/g, '/')
+  if (path.endsWith('settings.yaml')) return settingsSectionParts(normalized, content)
+  return [{ path: normalized, hash: createHash('sha256').update(content).digest('hex') }]
+}
+
+/**
+ * Split one `settings.yaml` into per-top-level-section parts (P2 刷新粗分):
+ * each top-level key hashes its own subtree, so a `ui-*` section move is
+ * distinguishable from a cold section or file move. Any parse failure,
+ * non-object document, or empty document falls back to ONE whole-file part —
+ * the stamp never throws, and the collector's parse probe reports the
+ * breakage as `config-invalid` on its own.
+ * @param path - Already-normalized file path.
+ * @param content - File bytes.
+ * @returns Section parts, or a single whole-file part.
+ */
+function settingsSectionParts(path: string, content: Buffer): RestartConfigPart[] {
+  const wholeFile = (): RestartConfigPart[] => [{ path, hash: createHash('sha256').update(content).digest('hex') }]
+  let parsed: unknown
+  try {
+    parsed = parseYaml(content.toString('utf8'))
+  } catch {
+    return wholeFile()
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return wholeFile()
+  const entries = Object.entries(parsed as Record<string, unknown>)
+  if (entries.length === 0) return wholeFile()
+  try {
+    return entries.map(([section, value]) => ({ path, section, hash: sha256(JSON.stringify(value)) }))
+  } catch {
+    // A structure JSON.stringify cannot walk (a circular anchor edge): the
+    // whole-file part keeps the stamp honest without the section split.
+    return wholeFile()
+  }
 }
 
 /**
@@ -342,7 +449,7 @@ export function computeConfigStamp(dshHome: string, registryQuery: string, progr
  * @param path - Runtime position of the configuration file.
  * @returns The file bytes, or `undefined` when neither the path nor one link hop opens.
  */
-function readConfigFile(path: string): Buffer | undefined {
+export function readConfigFile(path: string): Buffer | undefined {
   try {
     return readFileSync(path)
   } catch {
@@ -395,15 +502,16 @@ export function readRestartStamp(options: RestartStampOptions = {}): RestartStam
     else components.push(component)
   }
 
-  const sCfg = computeConfigStamp(dshHome, query)
+  const sCfgParts = computeConfigParts(dshHome, query)
+  const sCfg = combineConfigParts(sCfgParts)
   const capturedAt = new Date().toISOString()
   if (reasons.length > 0) {
-    return { state: 'INIT', reasons, notices, hostFaceHash: undefined, sCfg, capturedAt, components }
+    return { state: 'INIT', reasons, notices, hostFaceHash: undefined, sCfg, sCfgParts, capturedAt, components }
   }
   const combined = components
     .map(component => `${component.repository.replace(/\\/g, '/')}=${component.hostFaceHash ?? 'ABSENT'}`)
     .join('\n')
-  return { state: 'BASELINE', reasons: [], notices, hostFaceHash: sha256(combined), sCfg, capturedAt, components }
+  return { state: 'BASELINE', reasons: [], notices, hostFaceHash: sha256(combined), sCfg, sCfgParts, capturedAt, components }
 }
 
 /**
@@ -420,4 +528,113 @@ export function restartStamp(options: RestartStampOptions = {}): RestartStamp {
 /** Drop the cached R; tests only. */
 export function resetRestartStampForTest(): void {
   cached = undefined
+}
+
+/**
+ * The hot write surface (P2 热写后重拍): the profile settings documents the
+ * settings write path owns and hot-applies — `settings/document-updated`
+ * fires after the write lands, so re-photographing these parts marks them
+ * 已生效 (R's S_cfg segment semantics: what this process has applied).
+ * Everything else stays COLD: the home three-piece, profile `cordis.yml`,
+ * `pnpm-lock.yaml`, `data-root*`, env — only a restart applies those, so R
+ * keeps its capture-time value and the lamp keeps demanding one. Hand edits
+ * fire no event and are never restamped, which is exactly why they keep
+ * lighting the lamp (待核② 误亮缺口的反面).
+ * @param path - `/`-normalized part path.
+ * @returns true when a settings write may have hot-applied this file.
+ */
+function isHotSettingsSurface(path: string): boolean {
+  return path.includes('/profiles/') && (path.endsWith('/cordis.patch.yml') || path.endsWith('/settings.yaml'))
+}
+
+/**
+ * Re-photograph R's S_cfg segment after the hot write path applied its own
+ * documents (P2 热写后重拍): hot-surface parts adopt the fresh read (the
+ * write is 已生效), cold parts keep R's capture-time values (their change
+ * still owes a restart), a cold file that appeared after capture stays out of
+ * R entirely (fresh has it, R doesn't → the comparison keeps mismatching →
+ * restart demanded), and a hot file deleted by the write is applied as
+ * deleted. `sCfgAppliedAt` stamps the instant for the `applied` receipt.
+ *
+ * No-op (returns the cached stamp unchanged) before the first capture or on
+ * a pre-P2 capture without parts — nothing selective to merge, so the
+ * conservative lamp state stands.
+ * @param options - Injection seams forwarded to the fresh parts read.
+ * @returns The restamped cached R, or `undefined` when no capture exists yet.
+ */
+export function restampRuntimeConfig(options: RestartStampOptions = {}): RestartStamp | undefined {
+  if (cached === undefined) return undefined
+  const previous = cached.sCfgParts
+  if (previous === undefined) return cached
+  const dshHome = options.dshHome ?? resolveDshHome()
+  const query = (options.registryQuery ?? defaultRegistryQuery)()
+  const fresh = computeConfigParts(dshHome, query)
+  const freshByKey = new Map(fresh.map(part => [configPartKey(part), part]))
+  const merged = new Map<string, RestartConfigPart>()
+  for (const prior of previous) {
+    const key = configPartKey(prior)
+    if (isHotSettingsSurface(prior.path)) {
+      const current = freshByKey.get(key)
+      if (current !== undefined) merged.set(key, current)
+      // A hot file the write deleted: absent from the merge, applied as deleted.
+    } else {
+      merged.set(key, prior)
+    }
+  }
+  for (const [key, current] of freshByKey) {
+    if (isHotSettingsSurface(current.path) && !merged.has(key)) merged.set(key, current)
+  }
+  const sCfgParts = [...merged.values()]
+  cached = {
+    ...cached,
+    sCfg: combineConfigParts(sCfgParts),
+    sCfgParts,
+    sCfgAppliedAt: new Date().toISOString(),
+  }
+  return cached
+}
+
+/**
+ * The parts that moved between two enumerations (P2 刷新粗分 input): a part
+ * present on one side only, or present on both with a different hash. The
+ * removed side's part is reported (its absence IS the move, and the
+ * classifier needs its path/section to classify a deletion).
+ * @param previous - R's parts (`undefined` on a pre-P2 capture → no classification).
+ * @param current - The fresh enumeration.
+ * @returns The moved parts; empty when either side is unavailable.
+ */
+export function movedConfigParts(
+  previous: readonly RestartConfigPart[] | undefined,
+  current: readonly RestartConfigPart[] | undefined,
+): RestartConfigPart[] {
+  if (previous === undefined || current === undefined) return []
+  const prevByKey = new Map(previous.map(part => [configPartKey(part), part]))
+  const curByKey = new Map(current.map(part => [configPartKey(part), part]))
+  const moved: RestartConfigPart[] = []
+  for (const [key, prior] of prevByKey) {
+    const now = curByKey.get(key)
+    if (now === undefined || now.hash !== prior.hash) moved.push(now ?? prior)
+  }
+  for (const [key, now] of curByKey) {
+    if (!prevByKey.has(key)) moved.push(now)
+  }
+  return moved
+}
+
+/**
+ * Classify moved config parts into the activation action (P2 刷新粗分):
+ * `refresh` only when EVERY moved part is a hot-surface `ui-*` settings
+ * section — the host applied (or watches) those, so a page refresh finishes
+ * the change; anything else (a cold file, a non-`ui` section, an unsectioned
+ * whole-file part, an empty move defensively) wants `restart`. The same
+ * hot-surface predicate guards the restamp, so the two legs can never
+ * disagree about what a write applied.
+ * @param moved - The parts {@link movedConfigParts} reported.
+ * @returns The activation action for the copy.
+ */
+export function classifyConfigParts(moved: readonly RestartConfigPart[]): ConfigActivationAction {
+  if (moved.length === 0) return 'restart'
+  return moved.every(part => isHotSettingsSurface(part.path) && (part.section ?? '').startsWith('ui-'))
+    ? 'refresh'
+    : 'restart'
 }

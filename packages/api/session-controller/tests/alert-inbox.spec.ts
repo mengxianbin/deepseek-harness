@@ -22,6 +22,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PROBE_RED_CAUSE,
   REAPER_FAIL_CAUSE,
+  SHIELD_PUSH_SHADOW_FILE,
+  SHIELD_PUSH_SHADOW_SCHEMA,
+  SHIELD_RED_CAUSE,
   acknowledgeAlert,
   foldAlertInbox,
   linkInvestigationSession,
@@ -782,5 +785,131 @@ describe('reaper 信源接线 (reaper-retry-inbox-1207): reaper-alert-source →
     writeFileSync(join(home, 'reaper-alert-source.json'), 'not-json{{', 'utf8')
     expect(syncAlertInbox(NOW + 60_000)).toBeDefined()
     expect(readInbox().entries[0]?.cause).toBe('worktree-reaper-fail')
+  })
+})
+
+describe('红灯推送腿信源接线 (shield-push-leg-1213): shield-alert-source → 影子期门控', () => {
+  const NOW = 1_700_000_000_000
+  const FIRST_SEEN_AT = NOW - 510 * 60_000
+
+  /** The m-note writer's document shape over the given episode facts. */
+  const shieldDoc = (
+    facts: Record<string, Record<string, unknown>>,
+    mode: string | undefined = 'shadow',
+  ) => ({
+    at: NOW,
+    schema: 'shield-alert-source/1',
+    ...(mode === undefined ? {} : { push: { mode, thresholdMin: null } }),
+    facts,
+  })
+
+  /** One red episode fact (first-seen age, 母单简报 §五). */
+  const episodeFact = (lastAt = FIRST_SEEN_AT, ageMin = 510) => ({
+    firstSeen: '2026-12-13 13:40:00',
+    lastAt,
+    ageMin,
+    kind: 'main-dirty',
+    target: 'm-note',
+    entries: 1,
+  })
+
+  const redFact = { 'main-dirty-episode:m-note': episodeFact() }
+
+  it('影子期（mode=shadow）读到事实但零投递——推送计数恒 0', () => {
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined,
+      shieldDoc(redFact))
+    expect(result).toBeDefined()
+    expect(result?.doc.entries).toHaveLength(0)
+    expect(result?.changed).toBe(false)
+  })
+
+  it('信源缺席 → 不产 shield-red 条目；七输入全缺席仍 undefined（静默契约不破）', () => {
+    const withState = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: NOW, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 } }),
+      undefined,
+      NOW,
+    )
+    expect(withState?.doc.entries).toHaveLength(1)
+    expect(withState?.doc.entries.some(entry => entry.cause === SHIELD_RED_CAUSE)).toBe(false)
+    expect(foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined, undefined))
+      .toBeUndefined()
+  })
+
+  it('mode=full → 恰 1 条 shield-red 聚合条目（attempts=records、lastAt=最新首见、出生即未读）', () => {
+    const source = shieldDoc({
+      'main-dirty-episode:m-note': episodeFact(FIRST_SEEN_AT, 510),
+      'tmp-episode:m-note': episodeFact(NOW - 60_000, 60),
+    }, 'full')
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined, source)
+    expect(result?.doc.entries).toHaveLength(1)
+    const entry = result?.doc.entries[0]
+    expect(entry?.cause).toBe(SHIELD_RED_CAUSE)
+    expect(entry?.attempts).toBe(2)
+    expect(entry?.lastAt).toBe(NOW - 60_000)
+    expect(entry?.sessionIds).toEqual([])
+    expect(entry?.unread).toBe(true)
+    expect(entry?.archived).toBe(false)
+  })
+
+  it('fail-closed: 缺 push / 坏 mode / facts 空 → 一律零投递', () => {
+    // 缺 push 键（不是 mode=undefined：helper 的默认参数会把它填回 'shadow'）
+    const noPush = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined,
+      { at: NOW, schema: 'shield-alert-source/1', facts: redFact })
+    expect(noPush?.doc.entries).toHaveLength(0)
+    const badMode = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined,
+      shieldDoc(redFact, 'yes-please'))
+    expect(badMode?.doc.entries).toHaveLength(0)
+    const emptyFacts = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, undefined,
+      shieldDoc({}, 'full'))
+    expect(emptyFacts?.doc.entries).toHaveLength(0)
+  })
+
+  it('同步腿·影子期: 读源 → shield-push-shadow.json 落 records/pushes/mode（双端读数），箱不动', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-shield-'))
+    vi.stubEnv('DSH_HOME', home)
+    writeFileSync(join(home, 'shield-alert-source.json'),
+      JSON.stringify(shieldDoc(redFact)), 'utf8')
+    const report = syncAlertInbox(NOW)
+    expect(report?.unread).toBe(0)
+    const shadow = JSON.parse(readFileSync(join(home, SHIELD_PUSH_SHADOW_FILE), 'utf8')) as {
+      schema: string
+      records: number
+      pushes: number
+      mode: string
+    }
+    expect(shadow).toMatchObject({
+      schema: SHIELD_PUSH_SHADOW_SCHEMA,
+      records: 1,
+      pushes: 0,
+      mode: 'shadow',
+    })
+    // 影子期零投递 → 箱从未被创建（changed=false），也就没有 shield-red 条目.
+    expect(existsSync(inboxPathOf())).toBe(false)
+    // 同读数复跑 → change-only：shadow 的 at 不被时钟刷写.
+    syncAlertInbox(NOW + 60_000)
+    const again = JSON.parse(readFileSync(join(home, SHIELD_PUSH_SHADOW_FILE), 'utf8')) as { at: number }
+    expect(again.at).toBe(NOW)
+    // 损坏的信源 → 安静缺席：不 throw、箱仍不建（推送恒 0）；面消失 ≠ 面变坏，
+    // 无其他输入时整条 fold 安静 undefined.
+    writeFileSync(join(home, 'shield-alert-source.json'), 'not-json{{', 'utf8')
+    expect(syncAlertInbox(NOW + 120_000)).toBeUndefined()
+    expect(existsSync(inboxPathOf())).toBe(false)
+  })
+
+  it('同步腿·全量（夹具，仅证开关有效）: mode=full → 条目投递且 shadow pushes=1', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-shield-full-'))
+    vi.stubEnv('DSH_HOME', home)
+    writeFileSync(join(home, 'shield-alert-source.json'),
+      JSON.stringify(shieldDoc(redFact, 'full')), 'utf8')
+    const report = syncAlertInbox(NOW)
+    expect(report?.unread).toBe(1)
+    const doc = readInbox()
+    expect(doc.entries.some(entry => entry.cause === SHIELD_RED_CAUSE)).toBe(true)
+    const shadow = JSON.parse(readFileSync(join(home, SHIELD_PUSH_SHADOW_FILE), 'utf8')) as {
+      records: number
+      pushes: number
+      mode: string
+    }
+    expect(shadow).toMatchObject({ records: 1, pushes: 1, mode: 'full' })
   })
 })
