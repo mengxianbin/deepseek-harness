@@ -56,8 +56,20 @@ export type RestartSignalAxis = 'host' | 'client'
  * - `config` — `NEED_ACTIVATE` (host): configuration changed since R.
  * - `built` — `NEED_ACTIVATE`: a newer build awaits activation (host restart,
  *   client refresh).
+ * - `refused` — `NEED_BUILD` (host): the auto-build executor refused to bake
+ *   this tree because its working tree is dirty (P2 拒建, prod-version-mgmt-1211):
+ *   the copy names 被 dirty 拦 — commit first — instead of the machine's 失职.
+ * - `missed` — `NEED_BUILD` (host): a build has been owed (watchdog debt line)
+ *   for longer than the grace window with no executor response on the journal
+ *   (P2 失职分流): the auto-build leg is not answering, not merely queued.
+ * - `config-invalid` — `NEED_ACTIVATE` (host): a changed configuration FILE
+ *   fails its parse probe (P3 加载失败) — the independent reason that压住 the
+ *   restart suggestion until the file is fixed: restarting a host onto a
+ *   broken config is the documented death path.
  */
-export type RestartSignalReason = 'init' | 'source' | 'unavailable' | 'config' | 'built'
+export type RestartSignalReason =
+  | 'init' | 'source' | 'unavailable' | 'config' | 'built'
+  | 'refused' | 'missed' | 'config-invalid'
 
 /** Every legal signal state, for response validation. */
 export const RESTART_SIGNAL_STATES: readonly RestartSignalState[] = [
@@ -67,6 +79,7 @@ export const RESTART_SIGNAL_STATES: readonly RestartSignalState[] = [
 /** Every legal reason, for response validation. */
 export const RESTART_SIGNAL_REASONS: readonly RestartSignalReason[] = [
   'init', 'source', 'unavailable', 'config', 'built',
+  'refused', 'missed', 'config-invalid',
 ]
 
 /** One axis's seat on the wire: state plus the display seats that hang off it. */
@@ -95,7 +108,19 @@ export interface RestartSignalAxisView {
    * count the copy names. The pair is sanitized as one seat: `failed` without
    * a readable count drops `linkedBuild` too. */
   readonly linkedBuildFailures?: number
+  /** Present only on a host `NEED_ACTIVATE` whose `reasons` carry `config`
+   * (P2 刷新粗分, prod-version-mgmt-1211): how the changed configuration
+   * wants to take effect — `refresh` = every moved part is a hot-loaded
+   * `ui-*` settings section (a page refresh finishes it), `restart` = at
+   * least one moved part needs the host process restarted. The copy picks the
+   * action from this seat instead of assuming restart; absent when the
+   * judgment could not classify (old runtime capture) or `config` is not
+   * among the reasons — the copy then falls back to the plain restart line. */
+  readonly configAction?: ConfigActivationAction
 }
+
+/** How a configuration change wants to take effect (P2 刷新粗分). */
+export type ConfigActivationAction = 'restart' | 'refresh'
 
 /** A data-confirmed machine build state for the linked tree the lamp names. */
 export type LinkedBuildState = 'building' | 'failed'
@@ -112,6 +137,11 @@ export interface RestartBuildRelease {
   readonly commit: string
   /** Whether that build ran on a dirty tree. */
   readonly dirty: boolean
+  /** Manifest write time of that build (ISO 8601) — display only
+   * (时间只给人读): the panel's "loaded before build" note compares the
+   * page's load instant against it; no judgment ever reads it. Absent on a
+   * manifest that predates the field. */
+  readonly builtAt?: string
 }
 
 /**
@@ -181,12 +211,46 @@ export interface RestartSignalView {
    * manifest or a malformed block — the row hides rather than guesses
    * (不撒谎, fail-soft). */
   readonly buildVersion?: string
+  /** Configuration load outcome (P3, attached post-judge by the collector);
+   * absent when the collector could not compute it (an INIT run or an old
+   * runtime capture without config parts) — the receipt row hides. */
+  readonly configLoad?: RestartConfigLoad
 }
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
 export interface LinkedBuildSeat {
   readonly linkedBuild: LinkedBuildState
   readonly linkedBuildFailures?: number
+}
+
+/**
+ * The configuration load's outcome, attached post-judge by the collector
+ * (P3 配置加载结果上 wire, prod-version-mgmt-1211) — machine facts only:
+ *
+ * - `applied` — the fresh S_cfg agrees with R's (restamped on the hot write
+ *   path or unchanged since capture); `at` is the restamp instant when one
+ *   happened (display).
+ * - `pending-restart` — the configuration moved and at least one moved part
+ *   is not on the hot write surface: the host process must restart.
+ * - `pending-refresh` — every moved part is a hot-loaded `ui-*` settings
+ *   section the host applied (or watches): the page refresh finishes it.
+ * - `failed` — a changed configuration file failed its parse probe; `file`
+ *   and `reason` name it, and the judgment swaps the `config` reason for
+ *   `config-invalid` so the restart suggestion stays压住 until the file is
+ *   fixed.
+ *
+ * The pair `failed`+`file`+`reason` sanitizes as one seat (a `failed`
+ * without both halves rides neither — the copy falls back to the plain
+ * config line, never a half-named file).
+ */
+export interface RestartConfigLoad {
+  readonly status: 'applied' | 'pending-restart' | 'pending-refresh' | 'failed'
+  /** The failing configuration file (only beside `status: 'failed'`). */
+  readonly file?: string
+  /** The parse failure's reason (only beside `status: 'failed'`). */
+  readonly reason?: string
+  /** Restamp instant (ISO 8601) behind an `applied` seat; display only. */
+  readonly at?: string
 }
 
 /**
@@ -237,12 +301,19 @@ export function resolveRestartSignalAxis(value: unknown): RestartSignalAxisView 
   // The linked-build pair is display data: a missing or malformed half fails
   // open to no new state (the plain linked line keeps the lamp honest).
   const linkedBuild = resolveLinkedBuildSeat(Reflect.get(value, 'linkedBuild'), Reflect.get(value, 'linkedBuildFailures'))
+  // The config-activation action (P2 刷新粗分): copy data on a config-carrying
+  // NEED_ACTIVATE — a present-but-unknown value fails the axis loud (the
+  // badge keeps its previous state), an absent value is the fail-soft leg
+  // every pre-P2 collector sends.
+  const configAction: unknown = Reflect.get(value, 'configAction')
+  if (configAction !== undefined && configAction !== 'restart' && configAction !== 'refresh') return 'invalid'
   return {
     state: state as RestartSignalState,
     ...(reasons === undefined ? {} : { reasons }),
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(linkedRepo === undefined ? {} : { linkedRepo }),
     ...(linkedBuild === undefined ? {} : linkedBuild),
+    ...(configAction === undefined ? {} : { configAction }),
   }
 }
 
@@ -253,7 +324,36 @@ function resolveRelease(value: unknown): RestartBuildRelease | undefined {
   if (typeof commit !== 'string' || commit === '') return undefined
   const dirty: unknown = Reflect.get(value, 'dirty')
   if (typeof dirty !== 'boolean') return undefined
-  return { commit, dirty }
+  // builtAt (display only): an unreadable time drops just the seat — the
+  // release (and its hash comparison) stands without the clock leg.
+  const builtAt: unknown = Reflect.get(value, 'builtAt')
+  return {
+    commit,
+    dirty,
+    ...(typeof builtAt === 'string' && Number.isFinite(Date.parse(builtAt)) ? { builtAt } : {}),
+  }
+}
+
+/** Shape-check the configuration-load receipt (P3); `undefined` = absent or
+ * malformed (fail-soft — the receipt row hides, the judgment's own reason
+ * still carries the config state). The `failed` trio sanitizes as one seat:
+ * without both a file and a reason the whole seat drops. */
+export function resolveConfigLoadSeat(value: unknown): RestartConfigLoad | undefined {
+  if (value === undefined || typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const status: unknown = Reflect.get(value, 'status')
+  if (status !== 'applied' && status !== 'pending-restart' && status !== 'pending-refresh' && status !== 'failed') return undefined
+  const file: unknown = Reflect.get(value, 'file')
+  const reason: unknown = Reflect.get(value, 'reason')
+  const at: unknown = Reflect.get(value, 'at')
+  if (status === 'failed') {
+    if (typeof file !== 'string' || file === '' || typeof reason !== 'string' || reason === '') return undefined
+    return { status, file, reason }
+  }
+  if (file !== undefined || reason !== undefined) return undefined
+  return {
+    status,
+    ...(typeof at === 'string' && Number.isFinite(Date.parse(at)) ? { at } : {}),
+  }
 }
 
 /** Shape-check the version seat; malformed = absent (the label simply hides).
@@ -294,6 +394,8 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
   // row further down the panel — an absent or unusable build number hides the
   // `Build` row, never a guessed one.
   const buildVersion: unknown = Reflect.get(value, 'buildVersion')
+  // Configuration-load receipt (P3): fail-soft to absent, same leg as release.
+  const configLoad = resolveConfigLoadSeat(Reflect.get(value, 'configLoad'))
   return {
     host,
     client,
@@ -301,6 +403,7 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
     ...(version === undefined ? {} : { version }),
     ...(typeof effectiveVersion === 'string' && effectiveVersion !== '' ? { effectiveVersion } : {}),
     ...(typeof buildVersion === 'string' && buildVersion !== '' ? { buildVersion } : {}),
+    ...(configLoad === undefined ? {} : { configLoad }),
   }
 }
 

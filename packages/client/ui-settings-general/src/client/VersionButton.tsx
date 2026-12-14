@@ -23,6 +23,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   RESTART_PATH,
   formatVersionLabel,
+  type RestartConfigLoad,
   type RestartSignalAxisView,
   type RestartSignalView,
 } from '../restart.ts'
@@ -108,6 +109,12 @@ function buildingCopy(t: PropsLocale<'settings'>['t'], axis: RestartSignalAxisVi
  */
 function needBuildCopy(t: PropsLocale<'settings'>['t'], axis: RestartSignalAxisView): string {
   const reasons = axis.reasons ?? []
+  // P2 分流 (拒建 vs 失职): either explanation leads — it names WHY no build
+  // happened and what to do about it (commit / run a build), which beats the
+  // generic gap lines underneath. Both ride only the own-tree branches, so
+  // the linked lines below can never be shadowed by them.
+  if (reasons.includes('refused')) return t('restart.signal.needBuild.refused')
+  if (reasons.includes('missed')) return t('restart.signal.needBuild.missed')
   if (reasons.includes('init')) return t('restart.signal.init')
   if (reasons.includes('unavailable')) return t('restart.signal.needBuild.unavailable')
   if (axis.linkedRepo !== undefined) {
@@ -141,8 +148,15 @@ export function axisSignalCopy(
     case 'BUILDING': return buildingCopy(t, axis, now)
     case 'BUILD_FAILED': return t('restart.signal.buildFailed')
     case 'NEED_BUILD': return needBuildCopy(t, axis)
-    case 'NEED_ACTIVATE':
-      return axisName === 'host' ? t('restart.signal.needActivate.host') : t('restart.signal.needActivate.client')
+    case 'NEED_ACTIVATE': {
+      if (axisName === 'client') return t('restart.signal.needActivate.client')
+      // P3: a broken config file 压住 the restart suggestion until it is
+      // fixed — restarting onto it is the documented death path.
+      if (axis.reasons?.includes('config-invalid')) return t('restart.signal.needActivate.configInvalid')
+      // P2 刷新粗分: a hot `ui-*`-only change finishes with a page refresh.
+      if (axis.reasons?.includes('config') && axis.configAction === 'refresh') return t('restart.signal.needActivate.refresh')
+      return t('restart.signal.needActivate.host')
+    }
   }
 }
 
@@ -159,11 +173,12 @@ export function restartSignalCopy(t: PropsLocale<'settings'>['t'], signal: Resta
   return axisSignalCopy(t, 'host', signal.host, now)
 }
 
-/** The activation-detail chips for one axis (待激活明细): `新构建` / `配置文件`, wire order (config first). */
+/** The activation-detail chips for one axis (待激活明细): `新构建` / `配置文件` / `配置无效`, wire order (config first). */
 function activationChips(t: PropsLocale<'settings'>['t'], axis: RestartSignalAxisView): readonly string[] {
   return (axis.reasons ?? []).flatMap((reason) => {
     if (reason === 'built') return [t('version.detail.built')]
     if (reason === 'config') return [t('version.detail.config')]
+    if (reason === 'config-invalid') return [t('version.detail.configInvalid')]
     return []
   })
 }
@@ -178,6 +193,58 @@ function startedSeat(t: PropsLocale<'settings'>['t'], startedAt: string | undefi
   const full = `${String(date.getFullYear())}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
     + ` ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
   return t('serverStart.detail', { full, elapsed: restartBuildElapsed(t, Math.max(Date.now() - started, 0)) })
+}
+
+/** One instant as a local `YYYY-MM-DD HH:MM:SS` stamp (receipt rows). */
+function clockStamp(epochMs: number): string {
+  const date = new Date(epochMs)
+  return `${String(date.getFullYear())}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+    + ` ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+}
+
+/** This page's load instant (epoch ms): navigation start when available —
+ * the P3-4 client load stamp, DISPLAY ONLY (同 commit 双脏错配的可见事实 a
+ * human reads; never a judgment input — the row's 反例 版本比对走时间不走哈希
+ * forbids time ever judging). Falls back to first-render time without
+ * `performance.timeOrigin` (a partial test env). */
+const PAGE_LOADED_AT = typeof performance !== 'undefined' && Number.isFinite(performance.timeOrigin)
+  ? performance.timeOrigin
+  : Date.now()
+
+/** The host row's configuration-load receipt (P3 配置加载结果上 wire), or
+ * `undefined` when the seat is absent (an INIT collect or an old collector). */
+function configLoadSeat(t: PropsLocale<'settings'>['t'], load: RestartConfigLoad | undefined): string | undefined {
+  if (load === undefined) return undefined
+  switch (load.status) {
+    case 'applied':
+      return load.at === undefined
+        ? t('config.load.applied')
+        : t('config.load.applied.at', { time: clockStamp(Date.parse(load.at)) })
+    case 'pending-restart': return t('config.load.pendingRestart')
+    case 'pending-refresh': return t('config.load.pendingRefresh')
+    case 'failed': {
+      // The seat's spec is 文件:原因 — without a file there is nothing honest
+      // to print (only an old/hand-written state gets here), so hide it.
+      if (load.file === undefined) return undefined
+      const segments = load.file.split(/[\\/]/u)
+      return t('config.load.failed', { file: segments[segments.length - 1] ?? load.file, reason: load.reason })
+    }
+  }
+}
+
+/** The client row's load-stamp receipt (P3-4): this page's load instant
+ * against the served build's manifest time — display only, the fact behind
+ * the known same-commit blindspot. Absent without a readable `builtAt`
+ * (a manifest predating the field hides the row — 不撒谎). */
+function pageLoadedSeat(t: PropsLocale<'settings'>['t'], builtAt: string | undefined): string | undefined {
+  if (builtAt === undefined) return undefined
+  const built = Date.parse(builtAt)
+  if (!Number.isFinite(built)) return undefined
+  const page = clockStamp(PAGE_LOADED_AT)
+  const build = clockStamp(built)
+  return PAGE_LOADED_AT < built
+    ? t('version.pageLoaded.beforeBuild', { page, build })
+    : t('version.pageLoaded.afterBuild', { page, build })
 }
 
 /** One displayed version row: the localized label and the number it prints. */
@@ -231,8 +298,10 @@ function PanelRow(props: {
   action: 'restart' | 'refresh' | undefined
   onAction: () => void
   seat?: string | undefined
+  /** Second seat line under the row (P3 receipts: config load / page load). */
+  receipt?: string | undefined
 }) {
-  const { t, axisName, axis, action, onAction, seat } = props
+  const { t, axisName, axis, action, onAction, seat, receipt } = props
   const chips = axis === undefined || axis.state !== 'NEED_ACTIVATE' ? [] : activationChips(t, axis)
   return (
     <div className={css.row} data-axis={axisName}>
@@ -247,6 +316,7 @@ function PanelRow(props: {
         )}
       </div>
       {seat !== undefined && <div className={css.rowSeat}>{seat}</div>}
+      {receipt !== undefined && <div className={css.rowSeat}>{receipt}</div>}
       {chips.length > 0 && (
         <div className={css.chips}>
           {chips.map(chip => <span key={chip} className={css.chip}>{chip}</span>)}
@@ -397,10 +467,12 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
             t={t} axisName="host" axis={host}
             action={configured ? 'restart' : undefined} onAction={openConfirm}
             seat={startedSeat(t, startedAt)}
+            receipt={configLoadSeat(t, signal?.configLoad)}
           />
           <PanelRow
             t={t} axisName="client" axis={client}
             action="refresh" onAction={() => { window.location.reload() }}
+            receipt={pageLoadedSeat(t, signal?.release?.builtAt)}
           />
         </div>,
         document.body,

@@ -24,7 +24,12 @@ import {
   AUTO_BUILD_JOURNAL_FALLBACK_FILE,
   AUTO_BUILD_JOURNAL_LOCK_DIR,
   AUTO_BUILD_JOURNAL_SEQ_FILE,
+  AUTO_BUILD_REFUSAL_FILE,
+  clearAutoBuildRefusal,
   defaultAutoBuildJournalLine,
+  readAutoBuildRefusal,
+  readBuildOwedStatus,
+  writeAutoBuildRefusal,
 } from '../src/auto-build-journal.ts'
 
 const JOURNAL_FILE = 'auto-build.log'
@@ -190,4 +195,56 @@ describe('auto-build journal cross-process fan-out (① real concurrency)', () =
     expect(dirname(journalPath(root))).toBe(join(root, '.dsh-build'))
     expect(AUTO_BUILD_JOURNAL_FALLBACK_FILE).toBe('auto-build-fallback.log')
   }, 60_000)
+})
+
+describe('P2 refusal marker + owed-status readers (拒建/失职分流)', () => {
+  it('writes, reads, and clears the refusal marker; a malformed body reads as not refused', () => {
+    const root = tempTree()
+    const dir = join(root, '.dsh-build')
+    expect(readAutoBuildRefusal(dir)).toBeUndefined()
+    writeAutoBuildRefusal(dir, 'dirty')
+    expect(existsSync(join(dir, AUTO_BUILD_REFUSAL_FILE))).toBe(true)
+    const refusal = readAutoBuildRefusal(dir)
+    expect(refusal?.reason).toBe('dirty')
+    expect(Number.isFinite(Date.parse(refusal?.at ?? ''))).toBe(true)
+    clearAutoBuildRefusal(dir)
+    expect(readAutoBuildRefusal(dir)).toBeUndefined()
+    clearAutoBuildRefusal(dir) // idempotent — absence is the normal state
+    writeFileSync(join(dir, AUTO_BUILD_REFUSAL_FILE), '{broken')
+    expect(readAutoBuildRefusal(dir)).toBeUndefined()
+  })
+
+  it('reports missed only when a debt line went unanswered past the grace window', () => {
+    const root = tempTree()
+    const dir = join(root, '.dsh-build')
+    mkdirSync(dir, { recursive: true })
+    const log = join(dir, 'auto-build.log')
+    const now = Date.parse('2026-12-13T12:00:00.000Z')
+    const line = (iso: string, writer: string, text: string): string => `${iso} [${writer}] ${text} seq=1\n`
+    // No journal at all → not missed (the executor's loud lines carry that failure).
+    expect(readBuildOwedStatus(dir, now)).toEqual({ missed: false })
+    // A debt inside the grace window → queued, not yet silence.
+    writeFileSync(log, line('2026-12-13T11:55:00.000Z', 'watchdog', 'need-build reason=source'))
+    expect(readBuildOwedStatus(dir, now)).toEqual({ missed: false })
+    // Past grace but answered by an exec defer → the leg is alive (refused elsewhere).
+    writeFileSync(log,
+      line('2026-12-13T11:40:00.000Z', 'watchdog', 'kick auto-build reason=source')
+      + line('2026-12-13T11:41:00.000Z', 'exec', 'defer reason=dirty-refused (working tree dirty)'))
+    expect(readBuildOwedStatus(dir, now)).toEqual({ missed: false })
+    // Past grace with only heartbeats after it → missed (a heartbeat is not an answer).
+    writeFileSync(log,
+      line('2026-12-13T11:40:00.000Z', 'watchdog', 'need-build reason=source')
+      + line('2026-12-13T11:45:00.000Z', 'exec', 'heartbeat elapsedSec=5 execution=period'))
+    const missed = readBuildOwedStatus(dir, now)
+    expect(missed.missed).toBe(true)
+    expect(missed.debtAt).toBe('2026-12-13T11:40:00.000Z')
+    // A dispatch after the newest debt clears it again.
+    writeFileSync(log,
+      line('2026-12-13T11:40:00.000Z', 'watchdog', 'need-build reason=source')
+      + line('2026-12-13T11:41:00.000Z', 'exec', 'dispatch reason=need-build cmd=build'))
+    expect(readBuildOwedStatus(dir, now)).toEqual({ missed: false })
+    // The host's own kick counts as a debt line too.
+    writeFileSync(log, line('2026-12-13T11:30:00.000Z', 'host', 'kick auto-build reason=source'))
+    expect(readBuildOwedStatus(dir, now).missed).toBe(true)
+  })
 })

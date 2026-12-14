@@ -78,8 +78,10 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { restartStamp, type RestartStamp } from './restart-stamp.ts'
 import {
   resolveRestartSignal,
+  type ConfigActivationAction,
   type LinkedBuildState,
   type RestartBuildRelease,
+  type RestartConfigLoad,
   type RestartSignalAxisView,
   type RestartSignalReason,
   type RestartSignalState,
@@ -105,12 +107,15 @@ export const RESTART_SIGNAL_STATE_FILE = 'restart-signal-state.json'
 export const RESTART_SIGNAL_RUNTIME_FILE = 'restart-signal-runtime.json'
 
 /** Schema id pinning the collector-written file's shape; a mismatch reads as a
- * hard failure (loud) instead of a silently wrong judgment. `/2` = the
- * five-state-per-axis judgment (prod-version-mgmt-1211 P1): a pre-v2 reader
- * refuses the file (its route 500s and every browser keeps its last badge —
- * the documented wire-mismatch degradation), and a v2 reader refuses a
- * pre-v2 file the same way. */
-export const RESTART_SIGNAL_STATE_SCHEMA = 'restart-signal-state/2'
+ * hard failure (loud) instead of a silently wrong judgment. `/3` = the P2/P3
+ * seats on top of the five-state-per-axis judgment
+ * (prod-version-mgmt-1211): `refused`/`missed` NEED_BUILD reasons, the
+ * `config-invalid` NEED_ACTIVATE reason, the `configAction` axis seat, and
+ * the `configLoad` receipt — a pre-v3 reader refuses the file (its route 500s
+ * and every browser keeps its last badge — the documented wire-mismatch
+ * degradation), and a v3 reader refuses a pre-v3 file the same way. `/2` was
+ * the P1 five-state wire. */
+export const RESTART_SIGNAL_STATE_SCHEMA = 'restart-signal-state/3'
 
 /** Schema id of the host runtime capture (mirrors the collector-side constant). */
 export const RESTART_SIGNAL_RUNTIME_SCHEMA = 'restart-signal-runtime/1'
@@ -173,6 +178,30 @@ export interface RestartSignalInputs {
    * tree that owes a build. `undefined` on judgment paths that do not collect it
    * (the detail then keeps its pre-A wording). */
   readonly linkedRepos?: readonly string[] | undefined
+  /** True while the auto-build executor's refusal marker sits in the stamp
+   * directory: the tree is dirty and the executor refused to bake it
+   * (P2 拒建, prod-version-mgmt-1211). The NEED_BUILD axis appends the
+   * `refused` reason so the copy names 被 dirty 拦 instead of the machine's
+   * 失职. `undefined` = not collected (pre-P2 paths keep their wording). */
+  readonly buildRefused?: boolean | undefined
+  /** True while a build has been owed on the journal longer than the grace
+   * window with no executor response (P2 失职分流): the NEED_BUILD axis
+   * appends `missed`. Only meaningful when `buildRefused` is not true — a
+   * refusal IS the executor answering. `undefined` = not collected. */
+  readonly buildMissed?: boolean | undefined
+  /** The parse probe's first failure over the changed configuration files
+   * (P3 加载失败): `{file, reason}`. Consulted ONLY when the config stamp
+   * moved — an unchanged file is one the host already loaded, so a probe
+   * divergence there is the probe's problem, not the lamp's. Swaps the
+   * `config` reason for `config-invalid`, 压住 the restart suggestion until
+   * the file is fixed. `undefined` = probe clean or not collected. */
+  readonly configLoadFailed?: { readonly file: string; readonly reason: string } | undefined
+  /** How the moved configuration parts want to take effect (P2 刷新粗分):
+   * `refresh` when every moved part is a hot-loaded `ui-*` settings section,
+   * `restart` otherwise. Absent when the runtime capture carries no config
+   * parts (pre-P2 R) — the axis then omits the `configAction` seat and the
+   * copy falls back to the plain restart line. */
+  readonly configAction?: ConfigActivationAction | undefined
 }
 
 /** The machine facts a judgment was computed from (P3 observation seam: change-sensitive
@@ -213,6 +242,11 @@ export interface RestartSignalAxisJudgment {
    * Pair-sanitized by {@link resolveLinkedBuildSeat} (a `failed` without a
    * readable count rides neither half). */
   readonly linkedBuildFailures?: number
+  /** Present only on a host `NEED_ACTIVATE` whose reasons carry `config`
+   * (P2 刷新粗分): the classified activation action — the collector computes
+   * it from the moved config parts, the judge only copies it across, so the
+   * pure judgment keeps consuming machine facts alone. */
+  readonly configAction?: ConfigActivationAction
   /** Human-readable facts behind this axis's judgment; log and test surface, never copy text. */
   readonly detail: string
 }
@@ -241,6 +275,11 @@ export interface RestartSignalJudgment {
    * Absent when the block is missing or malformed — the row hides rather than
    * guesses (不撒谎, fail-soft). */
   readonly buildVersion?: string
+  /** Configuration load receipt (P3 配置加载结果上 wire): attached post-judge
+   * by the collector from the parse probe + the parts diff — machine facts
+   * only. Absent on an INIT run (no config judgment there) or a runtime
+   * capture without config parts. */
+  readonly configLoad?: RestartConfigLoad
   /** Human-readable facts behind the judgment (both axes + linked notices);
    * log and test surface, never copy text. */
   readonly detail: string
@@ -315,9 +354,14 @@ function coversFace(inputs: RestartSignalInputs, face: JudgmentFace): boolean {
 function judgeHostAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
   if (coversFace(inputs, 'host')) return buildingAxis(inputs, 'host')
   if (inputs.fresh.state === 'INIT') {
+    // P2 分流 rides the bootstrap branch too: an executor refusal (dirty
+    // tree) or a journal silence both explain why no baseline ever landed.
+    const initReasons: RestartSignalReason[] = ['init']
+    if (inputs.buildRefused === true) initReasons.push('refused')
+    else if (inputs.buildMissed === true) initReasons.push('missed')
     return {
       state: 'NEED_BUILD',
-      reasons: ['init'],
+      reasons: initReasons,
       detail: `baseline manifest missing: ${inputs.fresh.reasons.join('; ')}`,
     }
   }
@@ -350,7 +394,14 @@ function judgeHostAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
         detail: 'linked repository source moved past its build baseline while this tree agrees with its own; no build of this tree can clear it (build trigger scope: this tree only)'.concat(named),
       }
     }
-    return { state: 'NEED_BUILD', reasons: ['source'], detail: 'host-face source moved past the last build baseline' }
+    // P2 分流 (拒建 vs 失职): the refusal marker names the executor's own
+    // answer (dirty tree — commit first), the journal silence names its
+    // absence (owed too long, no response). Either appends after `source`
+    // (双因都列), so the base gap stays visible under the explanation.
+    const ownReasons: RestartSignalReason[] = ['source']
+    if (inputs.buildRefused === true) ownReasons.push('refused')
+    else if (inputs.buildMissed === true) ownReasons.push('missed')
+    return { state: 'NEED_BUILD', reasons: ownReasons, detail: 'host-face source moved past the last build baseline' }
   }
   // NEED_ACTIVATE: collect every cause instead of returning on the first, so a
   // configuration change and a newer build light the same lamp together
@@ -359,8 +410,18 @@ function judgeHostAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
   const reasons: RestartSignalReason[] = []
   const causes: string[] = []
   if (inputs.configStamp !== inputs.runtime.sCfg) {
-    reasons.push('config')
-    causes.push('configured sources changed since the process captured its runtime stamp')
+    if (inputs.configLoadFailed !== undefined) {
+      // P3 加载失败: the changed file does not parse — the independent reason
+      // replaces `config` so the restart suggestion stays 压住 until the file
+      // is fixed (restarting a host onto a broken config is the documented
+      // death path). The configAction seat stays absent: there is nothing
+      // classified to activate.
+      reasons.push('config-invalid')
+      causes.push(`configuration file failed to load (${inputs.configLoadFailed.file}: ${inputs.configLoadFailed.reason}); fix the file before restarting`)
+    } else {
+      reasons.push('config')
+      causes.push('configured sources changed since the process captured its runtime stamp')
+    }
   }
   if (inputs.runtime.state === 'INIT' || inputs.runtime.hostFaceHash !== inputs.fresh.hostFaceHash) {
     reasons.push('built')
@@ -368,7 +429,17 @@ function judgeHostAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment {
       ? 'the process started before any baseline existed; a build has since established one'
       : 'the build baseline moved past what this process loaded')
   }
-  if (reasons.length > 0) return { state: 'NEED_ACTIVATE', reasons, detail: causes.join('; ') }
+  if (reasons.length > 0) {
+    return {
+      state: 'NEED_ACTIVATE',
+      reasons,
+      // P2 刷新粗分: the classified action rides only beside a plain `config`
+      // reason — a config-invalid lamp has nothing to activate, and a
+      // built-only lamp's activation is the build's, not the config's.
+      ...(reasons.includes('config') && inputs.configAction !== undefined ? { configAction: inputs.configAction } : {}),
+      detail: causes.join('; '),
+    }
+  }
   return { state: 'OK', detail: 'source, build baseline, runtime stamp, and configuration all agree' }
 }
 
@@ -526,6 +597,8 @@ function parseStateJudgment(value: unknown): RestartSignalJudgment | undefined {
     ...(view.effectiveVersion === undefined ? {} : { effectiveVersion: view.effectiveVersion }),
     // Build-version seat: the same shared validator, one row further down.
     ...(view.buildVersion === undefined ? {} : { buildVersion: view.buildVersion }),
+    // Configuration-load receipt (P3): shared validator, fail-soft to absent.
+    ...(view.configLoad === undefined ? {} : { configLoad: view.configLoad }),
     detail,
     ...(facts === undefined ? {} : { facts }),
   }
@@ -572,6 +645,9 @@ function judgmentKey(judgment: RestartSignalJudgment): string {
     // push bell rings on the transition.
     seat.linkedBuild ?? null,
     seat.linkedBuildFailures ?? null,
+    // P2 刷新粗分: a reclassified activation action changes the host copy
+    // (restart → refresh), so it keys the change detection like the rest.
+    seat.configAction ?? null,
     seat.detail,
   ]
   return JSON.stringify([
@@ -587,6 +663,9 @@ function judgmentKey(judgment: RestartSignalJudgment): string {
     // (right after it, the rest of the order untouched — a new number is a
     // new push either way).
     judgment.buildVersion ?? null,
+    // P3 配置加载回执: a receipt transition (pending → applied, or a newly
+    // named failure) is a new state a listener's mind must change on.
+    judgment.configLoad ?? null,
     judgment.detail,
     judgment.facts === undefined
       ? null
