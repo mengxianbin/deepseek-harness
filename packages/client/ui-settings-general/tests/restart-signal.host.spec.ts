@@ -274,6 +274,70 @@ describe('judgeRestartSignal', () => {
     expect(judgment.client.state).toBe('OK')
     expect(judgment.detail).toContain('agree')
   })
+
+  it('appends refused after source when the executor refused the dirty tree (P2 拒建分流)', () => {
+    const judgment = judgeRestartSignal(inputs({ currentHostFace: 'z'.repeat(64), buildRefused: true }))
+    expect(judgment.host.state).toBe('NEED_BUILD')
+    expect(judgment.host.reasons).toEqual(['source', 'refused'])
+  })
+
+  it('appends missed after source when the journal debt went unanswered (P2 失职分流)', () => {
+    const judgment = judgeRestartSignal(inputs({ currentHostFace: 'z'.repeat(64), buildMissed: true }))
+    expect(judgment.host.reasons).toEqual(['source', 'missed'])
+  })
+
+  it('prefers refused over missed — a refusal IS the executor answering', () => {
+    const judgment = judgeRestartSignal(inputs({
+      currentHostFace: 'z'.repeat(64), buildRefused: true, buildMissed: true,
+    }))
+    expect(judgment.host.reasons).toEqual(['source', 'refused'])
+  })
+
+  it('rides the分流 on the INIT branch too (a bootstrap build can be refused)', () => {
+    const judgment = judgeRestartSignal(inputs({
+      fresh: { ...inputs().fresh, state: 'INIT', reasons: ['harness manifest missing'], hostFaceHash: undefined },
+      buildRefused: true,
+    }))
+    expect(judgment.host.reasons).toEqual(['init', 'refused'])
+  })
+
+  it('swaps config for config-invalid when the changed file fails its parse probe (P3 压住重启建议)', () => {
+    const judgment = judgeRestartSignal(inputs({
+      configStamp: 'cfg-2',
+      configLoadFailed: { file: 'C:/home/cordis.yml', reason: 'bad yaml' },
+    }))
+    expect(judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(judgment.host.reasons).toEqual(['config-invalid'])
+    expect(judgment.host.detail).toContain('C:/home/cordis.yml')
+    expect(judgment.host.detail).toContain('bad yaml')
+    expect(judgment.host.configAction).toBeUndefined()
+  })
+
+  it('keeps built beside config-invalid (双因都列) but still no configAction seat', () => {
+    const judgment = judgeRestartSignal(inputs({
+      configStamp: 'cfg-2',
+      configLoadFailed: { file: 'f.yml', reason: 'r' },
+      runtime: { ...inputs().runtime, hostFaceHash: 'd'.repeat(64) },
+    }))
+    expect(judgment.host.reasons).toEqual(['config-invalid', 'built'])
+    expect(judgment.host.configAction).toBeUndefined()
+  })
+
+  it('carries the classified configAction beside a plain config reason (P2 刷新粗分)', () => {
+    const refresh = judgeRestartSignal(inputs({ configStamp: 'cfg-2', configAction: 'refresh' }))
+    expect(refresh.host.reasons).toEqual(['config'])
+    expect(refresh.host.configAction).toBe('refresh')
+    const restart = judgeRestartSignal(inputs({ configStamp: 'cfg-2', configAction: 'restart' }))
+    expect(restart.host.configAction).toBe('restart')
+    const unclassified = judgeRestartSignal(inputs({ configStamp: 'cfg-2' }))
+    expect(unclassified.host.configAction).toBeUndefined()
+  })
+
+  it('never lights configAction on a built-only activation', () => {
+    const judgment = judgeRestartSignal(inputs({ runtime: { ...inputs().runtime, hostFaceHash: 'd'.repeat(64) }, configAction: 'refresh' }))
+    expect(judgment.host.reasons).toEqual(['built'])
+    expect(judgment.host.configAction).toBeUndefined()
+  })
 })
 
 describe('combineHostFace', () => {
@@ -361,6 +425,49 @@ describe('collectRestartSignal over the collector state file', () => {
     expect(lastRestartSignalJudgment()?.host.state).toBe('BUILDING')
   })
 
+  it('carries the P2/P3 seats through the state-file reader (configLoad, configAction, new reasons)', async () => {
+    const dshHome = fixtureHome()
+    writeState(dshHome, {
+      host: { state: 'NEED_ACTIVATE', reasons: ['config'], configAction: 'refresh' },
+      client: { state: 'OK' },
+      detail: 'config moved',
+      configLoad: { status: 'pending-refresh' },
+      facts: { currentHostFace: HOST_HASH, configStamp: 'cfg-2', ownFaceMoved: false },
+    })
+    const judgment = await collectRestartSignal({ dshHome })
+    expect(judgment.host.configAction).toBe('refresh')
+    expect(judgment.configLoad).toEqual({ status: 'pending-refresh' })
+
+    // The `failed` receipt rides with its file/reason trio…
+    const failedHome = fixtureHome()
+    writeState(failedHome, {
+      host: { state: 'NEED_ACTIVATE', reasons: ['config-invalid'], detail: 'probe failed' },
+      client: { state: 'OK' },
+      configLoad: { status: 'failed', file: 'C:/home/cordis.yml', reason: 'bad yaml' },
+      facts: { currentHostFace: HOST_HASH, configStamp: 'cfg-2', ownFaceMoved: false },
+    })
+    const failed = await collectRestartSignal({ dshHome: failedHome })
+    expect(failed.host.reasons).toEqual(['config-invalid'])
+    expect(failed.configLoad).toEqual({ status: 'failed', file: 'C:/home/cordis.yml', reason: 'bad yaml' })
+
+    // …while a present-but-bogus configAction fails the file loud (the badge
+    // keeps its previous state — never a half-classified lamp).
+    const brokenHome = fixtureHome()
+    writeState(brokenHome, { host: { state: 'OK' }, client: { state: 'OK' } }, {
+      raw: JSON.stringify({
+        schema: RESTART_SIGNAL_STATE_SCHEMA,
+        collectedAt: new Date().toISOString(),
+        repositoryRoot: 'C:\\repo',
+        judgment: {
+          detail: 'bogus action',
+          host: { state: 'NEED_ACTIVATE', reasons: ['config'], configAction: 'sideways', detail: 'x' },
+          client: { state: 'OK', detail: 'x' },
+        },
+      }),
+    })
+    await expect(collectRestartSignal({ dshHome: brokenHome })).rejects.toThrow('malformed judgment')
+  })
+
   it('coalesces concurrent collects into one state read', async () => {
     const dshHome = fixtureHome()
     writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' } })
@@ -419,17 +526,19 @@ describe('collectRestartSignal over the collector state file', () => {
     await expect(attempt).rejects.not.toBeInstanceOf(RestartSignalStateUnavailableError)
   })
 
-  it('refuses a pre-v2 state file loudly (schema mismatch, never a silently wrong judgment)', async () => {
-    // `/2` = the five-state-per-axis judgment: a v1 file's flat `state` seat
-    // has no axes to judge, so both readers fail closed on the id alone.
+  it('refuses a pre-v3 state file loudly (schema mismatch, never a silently wrong judgment)', async () => {
+    // `/3` = the P2/P3 seats on the five-state wire (refused/missed/
+    // config-invalid reasons, configAction, configLoad): an older file's
+    // vocabulary cannot answer for the new one, so both readers fail closed
+    // on the id alone.
     const dshHome = fixtureHome()
-    expect(RESTART_SIGNAL_STATE_SCHEMA).toBe('restart-signal-state/2')
+    expect(RESTART_SIGNAL_STATE_SCHEMA).toBe('restart-signal-state/3')
     writeState(dshHome, { host: { state: 'OK' }, client: { state: 'OK' } }, {
       raw: JSON.stringify({
         schema: 'restart-signal-state/1',
         collectedAt: new Date().toISOString(),
         repositoryRoot: 'C:\\repo',
-        judgment: { state: 'OK', detail: 'a pre-v2 flat judgment' },
+        judgment: { state: 'OK', detail: 'a pre-v3 flat judgment' },
       }),
     })
     await expect(collectRestartSignal({ dshHome })).rejects.toThrow('schema mismatch')

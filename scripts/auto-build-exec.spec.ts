@@ -430,6 +430,49 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
   })
 })
 
+describe('auto-build exec: dirty refusal gate (P2 拒建, prod-version-mgmt-1211)', () => {
+  it('refuses to bake a dirty tree: defer line + refusal marker, zero dispatch', async () => {
+    const h = harness({ collect: async () => judgment('NEED_BUILD', 'h1'), worktreeDirty: () => true })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.lines.some(line => line.includes('defer reason=dirty-refused'))).toBe(true)
+    expect(h.lines.some(line => line.includes('dispatch'))).toBe(false)
+    const marker = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.refused'), 'utf8')) as Record<string, unknown>
+    expect(marker.reason).toBe('dirty')
+    expect(Number.isFinite(Date.parse(String(marker.at)))).toBe(true)
+  })
+
+  it('the gate holds for every own-build reason — a client-face gap refuses alike', async () => {
+    const h = harness({ collect: async () => clientGap('h1'), worktreeDirty: () => true })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.lines.some(line => line.includes('dirty-refused'))).toBe(true)
+  })
+
+  it('a clean tree dispatches and clears a stale refusal marker', async () => {
+    const h = harness({ collect: async () => judgment('NEED_BUILD', 'h1'), worktreeDirty: () => false })
+    mkdirSync(join(h.root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(h.root, '.dsh-build', 'auto-build.refused'), JSON.stringify({ at: '2026-12-13T00:00:00.000Z', reason: 'dirty' }))
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    expect(existsSync(join(h.root, '.dsh-build', 'auto-build.refused'))).toBe(false)
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    expect(h.lines[0]).toContain('dispatch reason=need-build')
+  })
+
+  it('the linked leg is never gated — only own builds consult the working tree', async () => {
+    const h = harness({
+      collect: async () => ({ ...judgment('NEED_BUILD', 'h1'), facts: facts('h1', 'cfg', false) }),
+      worktreeDirty: () => true,
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.listCohort).toHaveBeenCalledTimes(1)
+    expect(h.lines.some(line => line.includes('dirty-refused'))).toBe(false)
+  })
+})
+
 /* ── build-fail-version-anchor-1209: the failed branch reads the version anchor ── */
 
 /** The failure record's `sStart` fixture (FaceHashes = repo/host/client). */
