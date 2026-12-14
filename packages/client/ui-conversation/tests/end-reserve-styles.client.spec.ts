@@ -24,24 +24,31 @@ function declarationsOf(selector: string): Record<string, string> {
 describe('Conversation body end reserve', () => {
   const body = declarationsOf('.body')
 
-  /** The declarations of `.body`, evaluated for a scrollport `viewport` wide and a transcript `content` wide. */
+  /** The declarations of `.body`, evaluated for a body `width` wide and a transcript `content` wide. */
   const side = 32
-  const reserveMax = (viewport: number, content: number): number => viewport - content - side
-  const inset = (viewport: number, content: number, reserve: number): number => Math.min(
-    Math.max(0, (reserveMax(viewport, content) - reserve) * 10000000 + 1000),
-    2 * Math.max(0, reserve - (viewport - content) / 2),
+  /** The step the column takes its clearance from: 0px under 1092px of body, 1000px at and above it. */
+  const yieldStep = (width: number): number => (width >= 1092 ? 1000 : 0)
+  /** The clearance the column may give up: the fill's 112px, plus 0.3 of the yield step. */
+  const clearanceMax = (width: number): number => 112 + yieldStep(width) * 0.3
+  /** The largest reserve the start gutter can give: the clearance it may give up, less the side inset it keeps. */
+  const reserveMax = (width: number): number => clearanceMax(width) - side
+  /** The column the fill stands at for a body `width` and a requested `reserve`. */
+  const fill = (width: number, reserve = 0): number => width - Math.max(112, Math.min(reserve + 64, clearanceMax(width)))
+  const inset = (width: number, content: number, reserve: number): number => Math.min(
+    Math.max(0, (reserveMax(width) - reserve) * 10000000 + 1000),
+    2 * Math.max(0, reserve - (width - content) / 2),
   )
   /** The space before and after the column once the scrollport pads its end. */
-  const gutters = (viewport: number, content: number, reserve: number): [number, number] => {
-    const frame = viewport - inset(viewport, content, reserve)
+  const gutters = (width: number, content: number, reserve: number): [number, number] => {
+    const frame = width - inset(width, content, reserve)
     const column = Math.min(content, frame - 2 * side)
-    return [(frame - column) / 2, viewport - (frame + column) / 2]
+    return [(frame - column) / 2, width - (frame + column) / 2]
   }
 
-  it('derives the largest reserve and the inset from the scrollport width, the content width, and the side inset', () => {
+  it('derives the largest reserve from the yield step and the side inset, and the inset from that maximum', () => {
     expect(body['--dsh-composer-side-clearance']).toBe('16px')
     expect(body['--dsh-chat-end-reserve-max']).toBe(
-      'calc(var(--dsh-conversation-viewport-width) - var(--dsh-chat-content-width-resolved) - var(--dsh-composer-side-clearance) - 16px)',
+      'calc(112px + var(--dsh-chat-yield-step) * 0.3 - var(--dsh-composer-side-clearance) - 16px)',
     )
     expect(body['--dsh-chat-end-inset-resolved']).toBe(
       'min(max(0px, calc((var(--dsh-chat-end-reserve-max) - var(--dsh-chat-end-reserve, 0px)) * 10000000 + 1000px)),'
@@ -77,21 +84,41 @@ describe('Conversation body end reserve', () => {
   })
 
   it('moves the column aside by twice the missing gutter at its own width, and makes no room once the start gutter is at the side inset', () => {
-    // Evaluated for a scrollport `viewport` wide and a transcript `content` wide.
-    // No reserve, or a gutter that already holds it: no inset.
-    expect([inset(1153, 742, 0), inset(1576, 880, 348), inset(2013, 880, 348)]).toEqual([0, 0, 0])
-    // A gutter one pixel short: the column moves by that pixel.
-    expect([inset(1574, 880, 348), gutters(1574, 880, 348)]).toEqual([2, [346, 348]])
-    expect([inset(1400, 880, 348), gutters(1400, 880, 348)]).toEqual([176, [172, 348]])
-    // The narrowest scrollport that makes room leaves the column its side inset before it.
-    expect([reserveMax(1260, 880), inset(1260, 880, 348), gutters(1260, 880, 348)]).toEqual([348, 316, [32, 348]])
-    // One pixel less makes none: the column stays centered at its width.
-    expect([inset(1259, 880, 348), gutters(1259, 880, 348)]).toEqual([0, [189.5, 189.5]])
-    // A fraction of a pixel short makes none either: the inset is all or nothing.
-    expect(inset(1259.96, 880, 348)).toBe(0)
-    expect(inset(1260.04, 880, 348)).toBeCloseTo(315.96, 6)
-    // A scrollport narrower than the content width has no reserve to give, with or without a request.
-    expect([inset(600, 680, 348), inset(600, 680, 0)]).toEqual([0, 0])
+    // Evaluated for a body `width` wide, with the transcript at the column the
+    // fill stands at for the reserve it asks for.
+    // No reserve: the column fills every pixel but the side inset, centred both ways.
+    expect([inset(1153, fill(1153, 0), 0), gutters(1153, fill(1153, 0), 0)]).toEqual([0, [56, 56]])
+    expect([inset(640, fill(640, 0), 0), gutters(640, fill(640, 0), 0)]).toEqual([0, [56, 56]])
+    // A panel asking for its 348px: the end gutter holds exactly the reserve
+    // and the start gutter keeps its lane, at every width that yields the room.
+    for (const width of [1092, 1200, 1600, 2013]) {
+      expect([inset(width, fill(width, 348), 348), gutters(width, fill(width, 348), 348)])
+        .toEqual([284, [64, 348]])
+    }
+    // Under 1092px the maximum covers none of it: no inset, and the column
+    // fills instead of moving aside.
+    for (const width of [1091, 800, 640]) {
+      expect([reserveMax(width), inset(width, fill(width, 348), 348), gutters(width, fill(width, 348), 348)])
+        .toEqual([80, 0, [56, 56]])
+    }
+    // The maximum is what the start gutter can give: the column keeps its
+    // side inset and the end takes everything over it, so a reserve at the
+    // maximum leaves 32px before the column and the reserve after it.
+    expect([reserveMax(1091), reserveMax(1092), reserveMax(1600)]).toEqual([80, 380, 380])
+    expect([inset(1600, fill(1600, 380), 380), gutters(1600, fill(1600, 380), 380)]).toEqual([348, [32, 380]])
+    // One pixel above the maximum gets no inset at all, one just inside it
+    // still gets the gutter it asked for: the gate is all or nothing, to a
+    // ten-thousandth of a pixel.
+    expect(inset(1600, fill(1600, 381), 381)).toBe(0)
+    expect(inset(1600, fill(1600, 379.96), 379.96)).toBeCloseTo(347.92, 6)
+    // A body too narrow for the panel's room gets none of it: the maximum
+    // gates the inset before the missing gutter is even measured.
+    expect([reserveMax(600), inset(600, fill(600, 348), 348)]).toEqual([80, 0])
+    // And the fill never stands wider than the body it fills — its clearance
+    // is at least the side inset — so the content-wider-than-body case the
+    // old maximum used to gate out cannot arise any more.
+    expect(fill(600, 348)).toBeLessThan(600)
+    expect(fill(600)).toBeLessThan(600)
   })
 
   it('pads the scrollport end by the inset and makes no room in an embedded occurrence', () => {
@@ -103,12 +130,6 @@ describe('Conversation body end reserve', () => {
   })
 
   it('fills the body to its side inset, keeps the Session panel\u2019s room, and leaves the turn rail its lane', () => {
-    /** The declarations above evaluated for a body `width` wide and a requested `reserve`. */
-    const yieldStep = (width: number): number => (width >= 1092 ? 1000 : 0)
-    const fill = (width: number, reserve = 0): number => width - Math.max(
-      112,
-      Math.min(reserve + 64, 112 + yieldStep(width) * 0.3),
-    )
     // No panel: the column takes every pixel but the inset on each edge.
     expect(fill(1600)).toBe(1488)
     expect(gutters(1600, fill(1600), 0)).toEqual([56, 56])
@@ -124,10 +145,11 @@ describe('Conversation body end reserve', () => {
     // hides and the column keeps every pixel but the 48px side inset.
     expect([fill(1091, 348), fill(900, 348), fill(700, 348), fill(500, 348)]).toEqual([979, 788, 588, 388])
     // At 1092px the column still stands at the 680px it always had, and the
-    // panel's probe first reads its room there: the step and the dock agree
-    // for any scrollport offset (its scrollbar and 2px) up to 32px.
+    // panel's probe first reads its room there: the probe, the maximum, and
+    // the clearance all take their value from the same width, so the dock
+    // decision and the inset flip together with nothing left to disagree.
     expect(fill(1092, 348)).toBe(680)
-    expect(reserveMax(1092 - 17, fill(1092, 348))).toBeGreaterThanOrEqual(348)
-    expect(reserveMax(1091 - 17, fill(1091, 348))).toBeLessThan(348)
+    expect(reserveMax(1092)).toBeGreaterThanOrEqual(348)
+    expect(reserveMax(1091)).toBeLessThan(348)
   })
 })
