@@ -31,7 +31,8 @@ import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/projection.ts'
 import { AskQuestionRow, askQuestionToolview } from '../src/client/tool/toolviews/ask-question-row.tsx'
 import { toolRowModel } from '../src/client/tool/models/tool-call-model.ts'
 import type { UserQuestionPanels } from '../src/client/contract/slots.ts'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import type { TurnOutlineEntry } from '@deepseek-ai/dsh-session-turn-outline/client'
 import { zh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 
@@ -69,6 +70,8 @@ interface RowEnvironment {
   settled?: Readonly<Record<string, readonly unknown[]>>
   /** Pending steers mirrored by the durable Inbox projection. */
   inbox?: { readonly 'next-turn': readonly unknown[]; readonly 'next-step': readonly unknown[] }
+  /** Whole-log outline entries the `turnOutline` projection serves; absent = no record of the call. */
+  turnOutline?: readonly TurnOutlineEntry[]
   /** The injected reopen verb; absent = a panel is always there to show. */
   revealPanel?: (callId: string) => boolean
 }
@@ -79,7 +82,7 @@ function rowProps(block: ToolCallBlock, env: RowEnvironment = {}): Parameters<ty
     settled: Object.entries(env.settled ?? {}).map(([callId, answers]) => ({ callId, answers })),
   }
   const useProjection = (key: string, select: (value: unknown) => unknown) =>
-    select(key === 'inbox' ? env.inbox : view)
+    select(key === 'inbox' ? env.inbox : key === 'turnOutline' ? env.turnOutline : view)
   const props = {
     useDisclosure, callId: 'c1', toolName: 'ask_user_question', t,
     ...('kind' in block ? { phase: 'result', block } : { phase: block.phase, block }),
@@ -874,5 +877,27 @@ describe('AskQuestionRow', () => {
       expect(view.container.textContent).not.toContain('"pending"')
       expect(view.container.textContent).not.toContain('"answers"')
     }
+  })
+
+  it('prints the within-Turn card number ahead of the row title (ask-card-number-1214)', () => {
+    const outline: readonly TurnOutlineEntry[] = [{
+      turn: 8, seq: SessionSeq(3), prompt: 'pick a lane', response: '', interventions: [],
+      issuedAsks: [{ callId: 'c2' }, { callId: 'c1' }],
+    }]
+    render(<AskQuestionRow {...rowProps(
+      resultNode(READABLE_ARGS, PENDING_RESULT),
+      { answerable: ['c1'], turnOutline: outline },
+    )} />)
+    // The card's number follows issue order, not answer order: c1 was issued
+    // second in turn 8, so its card reads 问 2 — and the aria-label the
+    // toggle button carries is the same string.
+    expect(screen.getByText('第 8 轮 · 问 2 · 提问')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '第 8 轮 · 问 2 · 提问' })).toBeTruthy()
+  })
+
+  it('leaves the row title alone when the outline has no record of the call', () => {
+    render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, PENDING_RESULT), { answerable: ['c1'] })} />)
+    expect(screen.getByText('提问')).toBeTruthy()
+    expect(screen.queryByText(/· 提问/)).toBeNull()
   })
 })

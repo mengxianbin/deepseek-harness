@@ -7,9 +7,11 @@
  * buffers as a draft and commits at `turn/end`, and a decision request
  * records only once a result that answered lands — an errored result records
  * nothing and a late answer marks its own message — so the identity-gated
- * change feed pushes when — and only when — a served value changes. Narrow
- * fold paths with fabricated envelopes (non-human sources, regressive turn
- * numbers, outlived results) run against the exported definition directly.
+ * change feed pushes when — and only when — a served value changes. The asks
+ * a Turn issued are numbered at issue time (ask-card-number-1214), so the card
+ * ordinal never moves with the answers. Narrow fold paths with fabricated
+ * envelopes (non-human sources, regressive turn numbers, outlived results,
+ * out-of-Turn and over-cap asks) run against the exported definition directly.
  */
 
 import { describe, expect, expectTypeOf, it } from 'vitest'
@@ -20,6 +22,7 @@ import SessionStore, { type SessionId, SessionLogOffset, SessionSeq } from '@dee
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as SessionTurnOutlinePlugin from '@deepseek-ai/dsh-session-turn-outline'
+import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
 import { turnOutlineProjectionDefinition } from '@deepseek-ai/dsh-session-turn-outline/src/projection.ts'
 import type { TurnOutlineEntry, TurnOutlineState } from '@deepseek-ai/dsh-session-turn-outline/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -120,7 +123,7 @@ describe('turn outline projection unit', () => {
     const { ctx, session } = await harness(true)
     expect(outlineOf(ctx, session)).toEqual([])
     expect(ctx.sessionProjections.checkpoint(session).turnOutline)
-      .toEqual({ ver: 4, seq: -1, val: { turns: [], draft: '', pendingAsks: [] } })
+      .toEqual({ ver: 5, seq: -1, val: { turns: [], draft: '', pendingAsks: [] } })
   })
 
   it('folds each turn with its boundary seq, first prompt, turn-end response, and later inputs', async () => {
@@ -140,8 +143,9 @@ describe('turn outline projection unit', () => {
         prompt: 'hello world',
         response: 'final answer of turn one',
         interventions: [{ seq: steerSeq, kind: 'input', preview: 'a later steer must not replace the prompt' }],
+        issuedAsks: [],
       },
-      { turn: 2, seq: secondBoundary, prompt: 'second prompt', response: '', interventions: [] },
+      { turn: 2, seq: secondBoundary, prompt: 'second prompt', response: '', interventions: [], issuedAsks: [] },
     ])
   })
 
@@ -200,7 +204,7 @@ describe('turn outline projection unit', () => {
       source: { kind: 'test-injector', form: 'relay' },
     }), { surfaceOp: 'append' })
     expect(outlineOf(ctx, session)).toEqual([
-      { turn: 1, seq: 1, prompt: '', response: '', interventions: [] },
+      { turn: 1, seq: 1, prompt: '', response: '', interventions: [], issuedAsks: [] },
     ])
   })
 
@@ -230,7 +234,7 @@ describe('turn outline projection unit', () => {
     // Whitespace-only prompt text normalizes to nothing: the entry stays unlabeled.
     appendPrompt(session, ' \t  ')
     endTurn(session, 1)
-    expect(outlineOf(ctx, session)).toEqual([{ turn: 1, seq: 0, prompt: '', response: '', interventions: [] }])
+    expect(outlineOf(ctx, session)).toEqual([{ turn: 1, seq: 0, prompt: '', response: '', interventions: [], issuedAsks: [] }])
   })
 
   it('bounds preview reading and keeps repeated or empty drafts quiet (fabricated envelopes)', () => {
@@ -242,7 +246,7 @@ describe('turn outline projection unit', () => {
       data: { message: { content: blocks } },
     }) as unknown as SessionEvent
     const base: TurnOutlineState = {
-      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [] }],
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: [] }],
       draft: '',
       pendingAsks: [],
     }
@@ -268,7 +272,7 @@ describe('turn outline projection unit', () => {
       .toEqual({ turns: [], draft: '', pendingAsks: [] })
     // …and a re-settled identical response keeps the entries' identity.
     const settled: TurnOutlineState = {
-      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: 'done', interventions: [] }],
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: 'done', interventions: [], issuedAsks: [] }],
       draft: 'done',
       pendingAsks: [],
     }
@@ -279,7 +283,7 @@ describe('turn outline projection unit', () => {
 
   it('skips a boundary that does not advance the turn number (fabricated envelope)', () => {
     const state: TurnOutlineState = {
-      turns: [{ turn: 2, seq: SessionSeq(5), prompt: 'kept', response: '', interventions: [] }],
+      turns: [{ turn: 2, seq: SessionSeq(5), prompt: 'kept', response: '', interventions: [], issuedAsks: [] }],
       draft: '',
       pendingAsks: [],
     }
@@ -297,7 +301,7 @@ describe('turn outline projection unit', () => {
     session.append('turn/start', { turn: 1 })
     appendPrompt(session, 'pre-mount prompt')
     await ctx.plugin(SessionTurnOutlinePlugin)
-    expect(outlineOf(ctx, session)).toEqual([{ turn: 1, seq: 0, prompt: 'pre-mount prompt', response: '', interventions: [] }])
+    expect(outlineOf(ctx, session)).toEqual([{ turn: 1, seq: 0, prompt: 'pre-mount prompt', response: '', interventions: [], issuedAsks: [] }])
   })
 
   it('has no key without the plugin and drops it when the plugin unloads (HMR safety)', async () => {
@@ -321,8 +325,8 @@ describe('turn outline projection unit', () => {
         ...row!,
         val: {
           turns: [
-            { turn: 2, seq: 1, prompt: '', response: '', interventions: [] },
-            { turn: 2, seq: 4, prompt: '', response: '', interventions: [] },
+            { turn: 2, seq: 1, prompt: '', response: '', interventions: [], issuedAsks: [] },
+            { turn: 2, seq: 4, prompt: '', response: '', interventions: [], issuedAsks: [] },
           ],
           draft: '',
           pendingAsks: [],
@@ -335,8 +339,8 @@ describe('turn outline projection unit', () => {
         ...row!,
         val: {
           turns: [
-            { turn: 1, seq: 1, prompt: 'ok', response: 'done', interventions: [] },
-            { turn: 2, seq: 4, prompt: '', response: '', interventions: [] },
+            { turn: 1, seq: 1, prompt: 'ok', response: 'done', interventions: [], issuedAsks: [] },
+            { turn: 2, seq: 4, prompt: '', response: '', interventions: [], issuedAsks: [] },
           ],
           draft: '',
           pendingAsks: [],
@@ -356,7 +360,7 @@ describe('turn outline projection unit', () => {
     ])
   })
 
-  it('pushes nothing while a decision request waits for its result', async () => {
+  it('pushes the issue itself while a decision request waits for its result — and no mark yet', async () => {
     const { ctx, session } = await harness(true)
     const changes: SessionSeq[] = []
     ctx.sessionProjections.onChanged((_session, key, _value, seq) => {
@@ -365,9 +369,13 @@ describe('turn outline projection unit', () => {
     })
     const boundarySeq = session.append('turn/start', { turn: 1 }).seq
     const promptSeq = appendPrompt(session, 'choose')
-    appendAsk(session, 1, 'call-open', '{"questions":[{"id":"q0","question":"Still deciding?"}]}')
-    expect(changes).toEqual([boundarySeq, promptSeq])
+    // The issue IS a served change now — it is where the card's number is
+    // assigned (ask-card-number-1214) — while the answer mark still waits for
+    // the result.
+    const askSeq = appendAsk(session, 1, 'call-open', '{"questions":[{"id":"q0","question":"Still deciding?"}]}')
+    expect(changes).toEqual([boundarySeq, promptSeq, askSeq])
     expect(outlineOf(ctx, session)[0]?.interventions).toEqual([])
+    expect(outlineOf(ctx, session)[0]?.issuedAsks).toEqual([{ callId: 'call-open' }])
   })
 
   it('marks no result that was never a decision request', async () => {
@@ -424,6 +432,7 @@ describe('turn outline projection unit', () => {
         prompt: '',
         response: '',
         interventions: [{ seq: replySeq, kind: 'question', preview: '' }],
+        issuedAsks: [],
       },
     ])
   })
@@ -440,6 +449,7 @@ describe('turn outline projection unit', () => {
         prompt: 'and also check the width',
         response: '',
         interventions: [{ seq: replySeq, kind: 'question', preview: '' }],
+        issuedAsks: [],
       },
     ])
   })
@@ -447,7 +457,7 @@ describe('turn outline projection unit', () => {
   it('records nothing for a result that outlived its turn (fabricated envelope)', () => {
     const def = turnOutlineProjectionDefinition
     const base: TurnOutlineState = {
-      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [] }],
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: [] }],
       draft: '',
       pendingAsks: [{ callId: 'call-stale', preview: '' }],
     }
@@ -460,5 +470,99 @@ describe('turn outline projection unit', () => {
     const applied = def.apply(base, stale)
     expect(applied.turns[0]?.interventions).toEqual([])
     expect(applied.pendingAsks).toEqual([])
+  })
+
+  it('numbers the asks a Turn issued, in call order, resetting each Turn', async () => {
+    const { ctx, session } = await harness(true)
+    session.append('turn/start', { turn: 1 })
+    appendPrompt(session, 'first')
+    appendAsk(session, 1, 'call-a', '{"questions":[{"id":"q0","question":"A?"}]}')
+    appendAsk(session, 1, 'call-b', '{"questions":[{"id":"q0","question":"B?"}]}')
+    appendResult(session, 1, 'call-a')
+    endTurn(session, 1)
+    session.append('turn/start', { turn: 2 })
+    appendPrompt(session, 'second')
+    appendAsk(session, 2, 'call-c', '{"questions":[{"id":"q0","question":"C?"}]}')
+    const entries = outlineOf(ctx, session)
+    expect(entries[0]?.issuedAsks).toEqual([{ callId: 'call-a' }, { callId: 'call-b' }])
+    expect(entries[1]?.issuedAsks).toEqual([{ callId: 'call-c' }])
+    expect(askCardOrdinal(entries, 'call-a')).toEqual({ turn: 1, ordinal: 1 })
+    expect(askCardOrdinal(entries, 'call-b')).toEqual({ turn: 1, ordinal: 2 })
+    expect(askCardOrdinal(entries, 'call-c')).toEqual({ turn: 2, ordinal: 1 })
+    expect(askCardOrdinal(entries, 'call-never-issued')).toBeUndefined()
+    expect(askCardOrdinal([], 'call-a')).toBeUndefined()
+  })
+
+  it('numbers a call at issue: an unanswered or interrupted ask keeps its place', async () => {
+    const { ctx, session } = await harness(true)
+    session.append('turn/start', { turn: 1 })
+    appendPrompt(session, 'choose')
+    appendAsk(session, 1, 'call-open', '{"questions":[{"id":"q0","question":"Still deciding?"}]}')
+    appendAsk(session, 1, 'call-cut', '{"questions":[{"id":"q0","question":"Keep going?"}]}')
+    appendErrorResult(session, 1, 'call-cut')
+    appendAsk(session, 1, 'call-after', '{"questions":[{"id":"q0","question":"After the cut?"}]}')
+    const entries = outlineOf(ctx, session)
+    // The unanswered call and the interrupted one each consumed a number, and
+    // the later call's number follows issue order — never the answer order.
+    expect(entries[0]?.issuedAsks).toEqual([
+      { callId: 'call-open' }, { callId: 'call-cut' }, { callId: 'call-after' },
+    ])
+    expect(askCardOrdinal(entries, 'call-after')).toEqual({ turn: 1, ordinal: 3 })
+    expect(entries[0]?.interventions).toEqual([])
+  })
+
+  it('numbers no tool call that was not an ask', async () => {
+    const { ctx, session } = await harness(true)
+    session.append('turn/start', { turn: 1 })
+    appendPrompt(session, 'run something')
+    session.append('tool/call', {
+      turn: 1, step: 1, callId: ToolCallId('call-shell'), name: 'bash', arguments: '{"command":"ls"}',
+    })
+    appendResult(session, 1, 'call-shell')
+    expect(outlineOf(ctx, session)[0]?.issuedAsks).toEqual([])
+  })
+
+  it('stops the per-Turn ask ladder at its cap and numbers the same call once (fabricated envelope)', () => {
+    const def = turnOutlineProjectionDefinition
+    const ladder = Array.from({ length: 64 }, (_, at) => ({ callId: `call-${at}` }))
+    const base: TurnOutlineState = {
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: ladder }],
+      draft: '',
+      pendingAsks: [],
+    }
+    const call = (callId: string) => ({
+      type: 'tool/call',
+      seq: SessionSeq(1),
+      time: 0,
+      data: { turn: 1, step: 1, callId, name: 'ask_user_question', arguments: '{}' },
+    }) as unknown as SessionEvent
+    const overflow = def.apply(base, call('call-one-too-many'))
+    expect(overflow.turns[0]?.issuedAsks).toBe(ladder)
+    const standing: TurnOutlineState = {
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: [{ callId: 'call-0' }] }],
+      draft: '',
+      pendingAsks: [],
+    }
+    const repeat = def.apply(standing, call('call-0'))
+    expect(repeat.turns[0]?.issuedAsks).toBe(standing.turns[0]?.issuedAsks)
+    expect(repeat.turns[0]?.issuedAsks).toEqual([{ callId: 'call-0' }])
+  })
+
+  it('numbers no ask issued outside the newest Turn (fabricated envelope)', () => {
+    const def = turnOutlineProjectionDefinition
+    const base: TurnOutlineState = {
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: [] }],
+      draft: '',
+      pendingAsks: [],
+    }
+    const call = {
+      type: 'tool/call',
+      seq: SessionSeq(9),
+      time: 0,
+      data: { turn: 4, step: 1, callId: 'call-stray', name: 'ask_user_question', arguments: '{}' },
+    } as unknown as SessionEvent
+    const applied = def.apply(base, call)
+    expect(applied.turns[0]?.issuedAsks).toEqual([])
+    expect(applied.turns).toBe(base.turns)
   })
 })

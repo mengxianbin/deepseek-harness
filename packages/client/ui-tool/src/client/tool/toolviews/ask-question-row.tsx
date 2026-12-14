@@ -7,6 +7,9 @@ import type { AskUserQuestionAnswerItem, AskUserQuestionItem } from '@deepseek-a
 // The recorded-argument reader, in its own leaf so this browser view can re-read
 // a settled call's questions without inheriting the host fold's imports.
 import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/questions-parse.ts'
+// The whole-log outline's ask reader (and its turnOutline key merge): the row's
+// printed number is derived from the log, never from a surface this card owns.
+import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -121,6 +124,18 @@ export function AskQuestionRow({
   callId, toolName, block, inspect, useDisclosure, useProjection, t,
 }: AskQuestionRowProps) {
   const model = toolRowModel(toolName, block)
+  // The number this card prints: which Turn issued the call, and its place
+  // among that Turn's asks (ask-card-number-1214). Read from the whole-log
+  // outline, so compaction — a surface replace — cannot renumber a card the
+  // reader has already matched to its question. The selection is an object,
+  // so it carries its own equality: ui-renderer re-binds the selector hook
+  // per render, and Object.is over a freshly built object would re-render
+  // forever.
+  const ordinal = useProjection(
+    'turnOutline',
+    view => (view === undefined ? undefined : askCardOrdinal(view, callId)),
+    (a, b) => a?.turn === b?.turn && a?.ordinal === b?.ordinal,
+  )
   // The `userQuestions` projection lists exactly the timed calls that can still
   // take an answer — the running ones and the ones the agent continued past —
   // so it, not the recorded result, decides whether an answer is still on
@@ -237,7 +252,7 @@ export function AskQuestionRow({
   // or absent argument record leaves only the raw record itself to fall back on.
   if (questionRow && questions.length > 0) return (
     <QuestionToolRow t={t} summary={summary} state={state} inspect={inspect}
-      questions={questions} hint={hint} />
+      questions={questions} hint={hint} ordinal={ordinal} />
   )
   return (
     <ToolRow

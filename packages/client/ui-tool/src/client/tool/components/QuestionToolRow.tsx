@@ -4,6 +4,7 @@ import {
   DisclosureRow, IconInspectOutlineRegular, IconQuestionOutlineRegular, MarkdownText, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
 import type { ToolRowProps } from './ToolRow.tsx'
 import { markdownLabels } from '../models/primitive-labels.ts'
 import css from './ToolRow.module.css'
@@ -14,6 +15,8 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
   readonly questions: readonly AskUserQuestionItem[]
   /** How the call ended and where its answer lives: the single line under the options. */
   readonly hint: string
+  /** Where this call sits in its Turn, when the outline knows it: printed before the row title. */
+  readonly ordinal: AskCardOrdinal | undefined
 }
 
 /**
@@ -38,7 +41,7 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
  * @returns The question's summary, readable question area, and record jump.
  */
 export function QuestionToolRow({
-  t, summary, state, inspect, questions, hint,
+  t, summary, state, inspect, questions, hint, ordinal,
 }: QuestionToolRowProps) {
   const [open, setOpen] = useState(true)
   const toggle = useCallback(() => {
@@ -47,12 +50,19 @@ export function QuestionToolRow({
   const labels = useMemo(() => markdownLabels(t), [t])
   const expandable = questions.length > 0
   const shown = open && expandable
+  // ask-card-number-1214: several asks look alike (the row title is always the
+  // same words), so the card carries its within-Turn number ahead of the title —
+  // the number the reader matches an answer against. No outline record of the
+  // call (an older log) leaves the title exactly as it was.
+  const title = ordinal === undefined
+    ? t('ask.rowTitle')
+    : `${t('ask.cardOrdinal', { turn: ordinal.turn, ordinal: ordinal.ordinal })} · ${t('ask.rowTitle')}`
   return (
     <div className={css.root} data-variant="others" data-tool="ask_user_question" data-state={state}>
       {state === 'running' && <span className={css.visuallyHidden}>{t('row.running')}</span>}
       <DisclosureRow
         rowClassName={css.row} leadingClassName={css.leading} titleClassName={css.title}
-        chevronClassName={css.chevron} icon={<IconQuestionOutlineRegular />} title={t('ask.rowTitle')}
+        chevronClassName={css.chevron} icon={<IconQuestionOutlineRegular />} title={title}
         running={state === 'running'} open={shown} expandable={expandable}
         keepContentWhenOpen onToggle={toggle}
         collapsedContent={summary !== '' && <>
