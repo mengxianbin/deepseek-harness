@@ -124,9 +124,12 @@ export interface GroupNode {
   /** Visible members queued yellow: tier p0, rows awaiting the user's reply (queue-zone-1113). */
   queuedYellow: number
   /**
-   * Visible members whose main turn is stopped — completed / failed / idle /
-   * awaiting reply alike (header-count-1213): the group header's second grey
-   * statistic, 已停轮. Tallied from the UNFILTERED members like `sessionCount`,
+   * Visible members at rest — completed / failed / idle / awaiting reply alike
+   * (header-count-1213): the group header's second grey statistic, 已停轮. A
+   * member whose own turn is stopped but that still carries a live subagent or
+   * background job draws the spinner and sorts under 运行中, so it is running
+   * here too (busy 修正 2026-12-16) — the number never exceeds the rows that
+   * read as stopped. Tallied from the UNFILTERED members like `sessionCount`,
    * so the folded header carries it too; running = sessionCount − stoppedCount
    * and never renders its own number.
    */
@@ -572,7 +575,9 @@ function sessionNode(
  * counts. **header-count-1213 (2026-12-13)**: the queued pair's header BADGE
  * rendering retired (统计位全灰) — the classifier and its counts stay as the
  * data channel (只报不删, per the row's boundary), while the header now also
- * tallies `stoppedCount` (!running) as its second grey statistic.
+ * tallies `stoppedCount` (resting tier ≠ running — a stopped turn with a live
+ * subagent or job still counts as running, busy 修正 2026-12-16) as its second
+ * grey statistic.
  * @param list - sessions list snapshot (`mainView` retention feeds containsCurrent).
  * @param workspaces - real Workspaces in Host group order with caller-projected Session order.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
@@ -614,9 +619,14 @@ export function deriveGroups(
       const tier = queued.get(member.id)
       if (tier === 'p1') queuedRed += 1
       else if (tier === 'p0') queuedYellow += 1
-      // 已停轮口径 (header-count-1213): the same running fact the row's status
-      // dot reads (statuses last, summary fallback) — anything not running.
-      if (!(statuses.get(member.id)?.running ?? member.running)) stoppedCount += 1
+      // 已停轮口径 (header-count-1213, busy 修正 2026-12-16): the row's own
+      // resting tier (statuses last, summary fallback), so a stopped main turn
+      // that still carries a live subagent or background job — which draws the
+      // spinner and sorts under 运行中 — counts as running here too. Reading
+      // only `!running` made the header outnumber the rows that look stopped
+      // (m-note folder: 4 shown, 3 readable as stopped).
+      const status = statuses.get(member.id)
+      if (restingStateOf(member, status, runningChildCount(list, member.id, statuses)) !== 'running') stoppedCount += 1
     }
     groups.push({
       key: g.key,

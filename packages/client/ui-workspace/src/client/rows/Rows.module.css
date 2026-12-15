@@ -747,8 +747,10 @@
 
 /* Group-header stopped count (header-count-1213, 2026-12-13 全灰裁定): the
    second plain-grey statistic beside the total — 已停轮 = every visible member
-   whose main turn is stopped (completed / failed / idle / awaiting reply
-   alike); running = total − stopped and never renders its own number.
+   at rest (completed / failed / idle / awaiting reply alike), i.e. one whose
+   main turn is stopped and that no live subagent or background job keeps busy
+   (busy 修正 2026-12-16: such a row draws the spinner); running = total −
+   stopped and never renders its own number.
    Statistics carry no colour (统计本身吸引注意力没用，问题本身的注意力锚点留在
    行灯), so the count takes the same secondary label grey / weight-500 / 12px
    as the total it follows; the circled-pause glyph rides its own inline svg

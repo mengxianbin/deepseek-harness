@@ -175,8 +175,11 @@ function SessionCount({ count, t }: { count: number; t: RowTranslate }) {
 /**
  * The group's stopped count (header-count-1213, 2026-12-13 全灰裁定): the
  * second plain-grey statistic beside the total — 已停轮 = every visible member
- * whose main turn is stopped (completed / failed / idle / awaiting reply
- * alike), so running = total − stopped and never renders its own number.
+ * at rest (completed / failed / idle / awaiting reply alike), i.e. one whose
+ * main turn is stopped and that no live subagent or background job keeps busy
+ * (busy 修正 2026-12-16: such a row draws the spinner, so counting it here
+ * made the header outnumber the rows that read as stopped), so running =
+ * total − stopped and never renders its own number.
  * Statistics carry no colour: the row lights keep the attention anchors
  * (统计本身吸引注意力没用，问题本身有注意力锚点就够了); colour returns only if a
  * count ever gains a warning threshold. The glyph is a circled pause — the
