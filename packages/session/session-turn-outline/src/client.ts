@@ -38,7 +38,13 @@ export function askCardOrdinal(
   for (let at = entries.length - 1; at >= 0; at -= 1) {
     const entry = entries[at]
     if (entry === undefined) continue
-    const index = entry.issuedAsks.findIndex(issued => issued.callId === callId)
+    // A host still serving a pre-5 projection hands over entries without this
+    // field (the reader and the fold ship in different processes, so the two
+    // sides can be one build apart). The number is then underivable — the
+    // documented "no record of the call" case — and the row that prints it
+    // must degrade to no number rather than crash out of the transcript.
+    const issued = (entry as Partial<TurnOutlineEntry>).issuedAsks ?? []
+    const index = issued.findIndex(issuedAsk => issuedAsk.callId === callId)
     if (index >= 0) return { turn: entry.turn, ordinal: index + 1 }
   }
   return undefined

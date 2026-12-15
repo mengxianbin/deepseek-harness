@@ -493,6 +493,23 @@ describe('turn outline projection unit', () => {
     expect(askCardOrdinal([], 'call-a')).toBeUndefined()
   })
 
+  it('degrades to no number on an entry a pre-issuedAsks host served, never throwing', () => {
+    // Reader and fold ship in different processes, so a browser one build ahead
+    // of its host receives entries without the field. The whole newest entry is
+    // checked first — one missing field used to throw out of the tool row and
+    // take the card with it (ask-card-number-1214 页面实测).
+    const legacy = [
+      { turn: 2, seq: 9, prompt: '', response: '', interventions: [] },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askCardOrdinal(legacy, 'call-a')).toBeUndefined()
+
+    const mixed = [
+      { turn: 2, seq: 9, prompt: '', response: '', interventions: [] },
+      { turn: 1, seq: 1, prompt: '', response: '', interventions: [], issuedAsks: [{ callId: 'call-a' }] },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askCardOrdinal(mixed, 'call-a')).toEqual({ turn: 1, ordinal: 1 })
+  })
+
   it('numbers a call at issue: an unanswered or interrupted ask keeps its place', async () => {
     const { ctx, session } = await harness(true)
     session.append('turn/start', { turn: 1 })
