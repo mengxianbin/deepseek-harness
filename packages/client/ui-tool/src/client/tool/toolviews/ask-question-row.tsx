@@ -108,8 +108,9 @@ type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & Inj
  * are retired — the row keeps its summary/state and falls back to the raw
  * input/output sections.
  * ask-pending-stem-1129 (修正①): an answerable call renders the readable
- * question row instead of an answer button — the composer input panel is the
- * answering entry, so the injected `revealPanel` face stays registered (the
+ * question row instead of an answer button — the ordinary chat input is the
+ * answering entry: ask-native-input-1128 diverts a plain send into this
+ * question's answer, so the injected `revealPanel` face stays registered (the
  * toolview declaration, 登记层) while this row no longer calls it.
  * ask-plain-panel-1130 (方案二): that readable ground now covers every ask
  * verdict, settled ones included, so the conversation body carries no IN/OUT

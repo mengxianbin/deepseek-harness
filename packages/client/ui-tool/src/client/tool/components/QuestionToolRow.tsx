@@ -30,7 +30,8 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
  * (ask-plain-panel-1130 rejects the duplicate card).
  *
  * ask-pending-stem-1129 (修正①③④⑤) still holds: no answer button — the
- * composer input panel is the answering entry; background-only amber, never a
+ * ordinary chat input's plain send is the answering entry
+ * (ask-native-input-1128); background-only amber, never a
  * stroke; stems and options render through Markdown, unclipped; the row opens
  * by default so a stem reads without interaction, local state owning the
  * toggle so the stem survives a seat reset the disclosure hook would collapse.
