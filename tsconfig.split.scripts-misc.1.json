@@ -67,7 +67,8 @@
     "scripts/absorb.ts",
     "scripts/split-over.ts",
     "scripts/workspace-batches.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/prepush-typecheck.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
