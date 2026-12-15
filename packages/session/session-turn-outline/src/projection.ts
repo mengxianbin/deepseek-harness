@@ -16,6 +16,9 @@
  * `turn/end` from a draft of the newest text-bearing assistant message;
  * draft-only and pending-only applies keep the `turns` array's identity, so
  * the identity-gated change feed pushes only when a served value changes.
+ * The fold also numbers the asks a Turn issued (in `tool/call` order) so the
+ * transcript row and the answer composer can print a within-Turn card
+ * ordinal — ask-card-number-1214.
  *
  * @module @deepseek-ai/dsh-session-turn-outline/projection
  */
@@ -42,6 +45,11 @@ const ASK_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'request_us
 const PENDING_ASK_LIMIT = 32
 /** Interventions kept per Turn; past it the mark ladder stops growing rather than the wire. */
 const INTERVENTION_LIMIT = 64
+/**
+ * Ask calls numbered per Turn; past it the card ordinals stop growing rather
+ * than the wire. An unbounded ask flood must not grow the state either.
+ */
+const ISSUED_ASK_LIMIT = 64
 /** Largest ask `arguments` the fold parses for a preview; larger payloads read as `''`. */
 const ASK_ARGUMENTS_LIMIT = 8192
 
@@ -116,6 +124,9 @@ const turnOutlineEntriesSchema: ZodType<readonly TurnOutlineEntry[]> = z.array(z
   prompt: z.string().max(PROMPT_PREVIEW_LIMIT),
   response: z.string().max(RESPONSE_PREVIEW_LIMIT),
   interventions: turnOutlineInterventionsSchema,
+  issuedAsks: z.array(z.object({
+    callId: z.string().max(256),
+  }).strict()).max(ISSUED_ASK_LIMIT),
 }).strict()).superRefine((turns, context) => {
   let previous = -1
   for (const entry of turns) {
@@ -138,6 +149,23 @@ const turnOutlineStateSchema: ZodType<TurnOutlineState> = z.object({
 
 const EMPTY_OUTLINE: TurnOutlineState = { turns: [], draft: '', pendingAsks: [] }
 
+/**
+ * Number one issued ask on the newest turn: the card ordinal is assigned at
+ * issue time, so an answer landing later — or never — never renumbers a card
+ * the reader has already matched to its question. A call that outlived its
+ * Turn, or the same `callId` logged twice, lands on no entry.
+ */
+function withIssuedAsk(state: TurnOutlineState, callId: string, turn: number | undefined): TurnOutlineState {
+  const last = state.turns.at(-1)
+  if (last === undefined || (turn !== undefined && last.turn !== turn)) return state
+  if (last.issuedAsks.length >= ISSUED_ASK_LIMIT) return state
+  if (last.issuedAsks.some(issued => issued.callId === callId)) return state
+  return {
+    ...state,
+    turns: [...state.turns.slice(0, -1), { ...last, issuedAsks: [...last.issuedAsks, { callId }] }],
+  }
+}
+
 /** Append one intervention to the newest turn, keeping every other entry's identity. */
 function withIntervention(
   state: TurnOutlineState,
@@ -158,7 +186,7 @@ function withIntervention(
 /** The `turnOutline` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
 export const turnOutlineProjectionDefinition = {
   key: 'turnOutline',
-  stateVersion: 4,
+  stateVersion: 5,
   stateSchema: turnOutlineStateSchema,
   init: () => EMPTY_OUTLINE,
   apply: (state, event) => {
@@ -175,7 +203,7 @@ export const turnOutlineProjectionDefinition = {
         return {
           ...state,
           turns: [...state.turns, {
-            turn: event.data.turn, seq: event.seq, prompt: '', response: '', interventions: [],
+            turn: event.data.turn, seq: event.seq, prompt: '', response: '', interventions: [], issuedAsks: [],
           }],
           draft: '',
         }
@@ -212,9 +240,13 @@ export const turnOutlineProjectionDefinition = {
       case 'tool/call': {
         if (!ASK_TOOLS.has(event.data.name)) return state
         const callId = String(event.data.callId)
-        if (state.pendingAsks.some(pending => pending.callId === callId)) return state
+        // The card's within-Turn ordinal is assigned HERE, at issue time: an
+        // answer that lands later (or never) must not renumber a card the
+        // reader has already matched to its question.
+        const issued = withIssuedAsk(state, callId, event.data.turn)
+        if (issued.pendingAsks.some(pending => pending.callId === callId)) return issued
         const entry = { callId, preview: askPreview(event.data.arguments) }
-        return { ...state, pendingAsks: [...state.pendingAsks, entry].slice(-PENDING_ASK_LIMIT) }
+        return { ...issued, pendingAsks: [...issued.pendingAsks, entry].slice(-PENDING_ASK_LIMIT) }
       }
       case 'tool/result': {
         const callId = String(event.data.message.source.callId)
