@@ -9,7 +9,9 @@ import type { AskUserQuestionAnswerItem, AskUserQuestionItem } from '@deepseek-a
 import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/questions-parse.ts'
 // The whole-log outline's ask reader (and its turnOutline key merge): the row's
 // printed number is derived from the log, never from a surface this card owns.
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
+// Source-leaf import (same shape as questions-parse.ts above): a browser bundle
+// inlines the pure helper instead of requesting a shared module-table row.
+import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'

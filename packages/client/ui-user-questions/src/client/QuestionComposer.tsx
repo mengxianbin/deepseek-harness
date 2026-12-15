@@ -13,8 +13,10 @@ import type { AnswerSurfaceInsert } from '@deepseek-ai/dsh-client-ui-input-trigg
 import { classifyComposerEnter } from '@deepseek-ai/dsh-client-shortcuts/client'
 // The whole-log outline's ask reader (and its turnOutline key merge): this
 // card's printed number follows the log, not a surface, so compaction cannot
-// renumber a card the reader has already matched to its question.
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
+// renumber a card the reader has already matched to its question. Source-leaf
+// import: the pure helper is inlined into this bundle (see INLINE_SAFE), since
+// session-turn-outline is a plain library, not a module-table row.
+import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
 import { planReviewOf, type QuestionAnswer, type QuestionCardSnapshot, type QuestionComposerProps } from './contract/slots.ts'
 import type { PendingQuestion } from './contract/slots.ts'
 import type { QuestionDraftAnswer, QuestionDraftProgress } from './draft-store.ts'
