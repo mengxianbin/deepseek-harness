@@ -128,7 +128,10 @@ export interface SessionStatus {
   readonly completionInterrupted?: true
   /**
    * Live background jobs this Session owns; present exactly while the count is
-   * positive (a roster the row watches supplies it; no watch, no number).
+   * positive. A framed roster settles it (an empty framed roster clears it); an
+   * unframed roster gap — the row's watch released on unmount, a dead
+   * generation — keeps the last framed count, so a remounted row repaints it
+   * before the reopened stream's first frame lands.
    */
   readonly activeJobCount?: number
   /**
@@ -566,6 +569,19 @@ export class UiSession extends Service {
    * released stream is an unknown, not a verdict.
    */
   private readonly rowJobWatches = new Map<SessionId, number>()
+  /**
+   * Last framed live-job count per Session — the count a framed roster proved,
+   * held until another frame settles it. An unframed roster absence proves
+   * nothing: the row's watch releases on unmount (a sidebar collapse unmounts
+   * every row, so `rowsDropped` clears the roster and its framed mark) and a
+   * dead generation leaves the same gap, so the last framed count stands
+   * instead of folding to zero. A row remounting on sidebar re-expand paints
+   * its spinner from this map before the reopened stream's first frame lands;
+   * the next framed roster (empty or not) overwrites it authoritatively.
+   * Retired with the row's other per-Session facts when the Session leaves the
+   * catalog.
+   */
+  private readonly activeJobCounts = new Map<SessionId, number>()
   /**
    * Read marks (已阅勾标): set when a row becomes the main view while showing
    * signals — the pure-observation receipt of collab step3 §四's read-mark
@@ -1328,6 +1344,14 @@ export class UiSession extends Service {
         this.pendingReadMarks.delete(id)
         this.knownMainIds.delete(id)
       }
+      // The held job count iterates its own keys: a Session can leave the
+      // catalog carrying only this fact (its row unmounted long ago, so no
+      // other per-Session map still names it), and a stale count must not
+      // repaint if the same id ever returns.
+      for (const id of this.activeJobCounts.keys()) {
+        if (present.has(id)) continue
+        this.activeJobCounts.delete(id)
+      }
     }
     // The pending snapshot only rebuilds here, so a list-folded attention
     // change must refold it before the snapshot publish below — the amber row
@@ -1478,10 +1502,24 @@ export class UiSession extends Service {
           || (aggregateRed && childInterrupted))
         ? true as const
         : undefined
-      const roster = this.jobs?.state.getSnapshot().rows[String(id)]
-      const activeJobCount = roster === undefined
-        ? 0
-        : roster.filter(job => countsAsActiveOwnJob(job, id)).length
+      const snapshot = this.jobs?.state.getSnapshot()
+      const roster = snapshot?.rows[String(id)]
+      // Only a framed roster settles the count. An unframed absence is a gap —
+      // the row's watch released with its unmount (a sidebar collapse unmounts
+      // every row, so `rowsDropped` clears the roster and its framed mark) or a
+      // generation died between frames — and proves nothing, so the last framed
+      // count stands instead of folding to zero. A row remounting on sidebar
+      // re-expand therefore paints its spinner at once instead of falling back
+      // to the green completion dot for one roster round-trip; the next framed
+      // roster (empty or not) overwrites the held count authoritatively.
+      if (roster !== undefined || snapshot?.framed.has(String(id)) === true) {
+        const counted = roster === undefined
+          ? 0
+          : roster.filter(job => countsAsActiveOwnJob(job, id)).length
+        if (counted > 0) this.activeJobCounts.set(id, counted)
+        else this.activeJobCounts.delete(id)
+      }
+      const activeJobCount = this.activeJobCounts.get(id) ?? 0
       // A completed goal owes nothing: it stays on the books but must not keep
       // the wake-up mark lit (same phase line the GoalBar, the input runMode,
       // and the host `/goal` hint draw — see GoalBar's complete gate).
