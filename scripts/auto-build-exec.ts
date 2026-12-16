@@ -111,6 +111,13 @@ export const STDOUT_CAPTURE_FILE = 'auto-build.stdout.tmp'
 /** Build stderr capture file inside the stamp directory (failout). */
 export const STDERR_CAPTURE_FILE = 'auto-build.stderr.tmp'
 
+/** auto-build-leg-rejudge-1216: pending marker a busy-rejected rejudge request
+ *  leaves behind — pure audit trail, zero admission semantics. The rejecting
+ *  run writes it; the next run that actually acquires the period honors it
+ *  (journal + consume) before re-judging, so 「被拒的复判请求在管线结束后补判」
+ *  is a visible, dated account line instead of interleaved log noise. */
+export const REJECTED_REJUDGE_FILE = 'auto-build.rejected.json'
+
 /** Bytes of each captured stream kept in a `build-failed` journal line. */
 const FAILURE_TAIL_BYTES = 4 * 1024
 
@@ -1007,6 +1014,68 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
 
 /* ── one execution period ───────────────────────────────────────────────── */
 
+/** Shape of {@link REJECTED_REJUDGE_FILE}: one busy-episode account. `firstAt`
+ *  is the first rejection of the episode (the pending age anchor), `count` how
+ *  many kicks were rejected inside it. */
+export interface RejectedRejudgeMarker {
+  readonly firstAt: string
+  readonly lastAt: string
+  readonly count: number
+  readonly lastPid: number
+  readonly name: string
+}
+
+/**
+ * auto-build-leg-rejudge-1216: record that a kicked rejudge request was
+ * rejected by the single-instance gate — the rejection semantics themselves
+ * stay byte-identical (still one journal line, still exit without
+ * re-judging); this only turns the swallowed request into a durable pending
+ * marker the watchdog can observe. Fail-open: an unwritable marker must never
+ * break the rejection path.
+ * @param stampDirectory - The tree's `.dsh-build` directory.
+ * @param name - Single-instance pipe name the rejection came from.
+ * @param pid - pid of the rejected (second) executor.
+ * @param at - Injection seam for tests; defaults to now.
+ */
+export function noteRejectedRejudge(stampDirectory: string, name: string, pid: number, at: Date = new Date()): void {
+  try {
+    const path = join(stampDirectory, REJECTED_REJUDGE_FILE)
+    mkdirSync(stampDirectory, { recursive: true })
+    let firstAt = at.toISOString()
+    let count = 1
+    if (existsSync(path)) {
+      try {
+        const prior = JSON.parse(readFileSync(path, 'utf8')) as Partial<RejectedRejudgeMarker>
+        if (typeof prior.firstAt === 'string') firstAt = prior.firstAt
+        if (typeof prior.count === 'number' && Number.isFinite(prior.count)) count = prior.count + 1
+      } catch { /* corrupt marker = restart the episode; the fresh write wins */ }
+    }
+    const tmp = `${path}.tmp`
+    writeFileSync(tmp, JSON.stringify({ firstAt, lastAt: at.toISOString(), count, lastPid: pid, name } satisfies RejectedRejudgeMarker))
+    renameSync(tmp, path)
+  } catch { /* audit must never alter the rejection path (fail-open) */ }
+}
+
+/**
+ * auto-build-leg-rejudge-1216: honor a pending rejected-rejudge marker right
+ * after the period is acquired — consume it and report how long the rejected
+ * request waited, so 「管线结束后补判」 lands as one dated journal line; the
+ * ordinary ② re-judgment that follows IS the re-judge (no second code path).
+ * @param stampDirectory - The tree's `.dsh-build` directory.
+ * @returns Seconds the marker waited, or `undefined` when none was present.
+ */
+export function consumeRejectedRejudge(stampDirectory: string): number | undefined {
+  try {
+    const path = join(stampDirectory, REJECTED_REJUDGE_FILE)
+    if (!existsSync(path)) return undefined
+    const marker = JSON.parse(readFileSync(path, 'utf8')) as Partial<RejectedRejudgeMarker>
+    rmSync(path, { force: true })
+    const firstAtMs = Date.parse(typeof marker.firstAt === 'string' ? marker.firstAt : '')
+    return Number.isFinite(firstAtMs) ? Math.max(0, Math.round((Date.now() - firstAtMs) / 1000)) : undefined
+  } catch { return undefined /* consume is best-effort; the re-judge never depends on it */ }
+}
+
+
 interface NormalizedExec extends AutoBuildExecOptions {
   readonly repositoryRoot: string
   readonly stampDirectory: string
@@ -1110,6 +1179,10 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
   if (lease === undefined) {
     const name = instanceNameFor(repositoryRoot)
     o.journal(`single-instance busy name=${name} selfPid=${String(process.pid)} (another executor holds the execution period; exit without re-judging)`)
+    // auto-build-leg-rejudge-1216: rejection semantics unchanged (above line +
+    // exit 0, still no re-judge) — only leave the pending marker so the
+    // swallowed request stays visible and can be honored after the release.
+    noteRejectedRejudge(stampDirectory, name, process.pid)
     o.say(`auto-build-exec: single-instance busy (${name}); exiting`)
     await journal.flush?.()
     return 0
@@ -1129,6 +1202,13 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
   }
   try {
     say(`auto-build-exec: instance acquired pid=${String(process.pid)} root=${repositoryRoot}`)
+    // auto-build-leg-rejudge-1216: a busy-rejected rejudge request from the
+    // previous period is honored here — consume its marker and book the wait;
+    // the ② re-judgment right below IS the promised post-release re-judge.
+    const rejectedWaitSec = consumeRejectedRejudge(stampDirectory)
+    if (rejectedWaitSec !== undefined) {
+      journal(`rejudge-pending honored waitSec=${String(rejectedWaitSec)} (rejected request re-judged after period release)`)
+    }
     // ② re-judge from the state machine's single source; stale/absent = LOUD, never a guess.
     let fresh: RestartSignalJudgment
     try {

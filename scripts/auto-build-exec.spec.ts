@@ -297,6 +297,65 @@ describe('auto-build exec: single instance (① kernel handle)', () => {
   })
 })
 
+/* ── auto-build-leg-rejudge-1216: busy-rejected rejudge account ──────────── */
+
+describe('auto-build exec: rejected-rejudge account (auto-build-leg-rejudge-1216)', () => {
+  it('a busy run still exits WITHOUT re-judging (语义零改) and leaves the pending marker (留痕)', async () => {
+    const h = harness({ acquireInstance: async () => undefined })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.collect).not.toHaveBeenCalled()
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.lines.filter(line => line.startsWith('single-instance busy'))).toHaveLength(1)
+    expect(h.lines.some(line => line.startsWith('rejudge-pending'))).toBe(false) // rejection path books no honor yet
+    const marker = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    expect(marker.name).toBe(instanceNameFor(h.root))
+    expect(marker.count).toBe(1)
+    expect(marker.lastPid).toBe(process.pid)
+    expect(Date.parse(marker.firstAt)).toBeLessThanOrEqual(Date.now())
+    expect(Date.parse(marker.lastAt)).toBeGreaterThanOrEqual(Date.parse(marker.firstAt))
+  })
+
+  it('repeated rejections aggregate into ONE episode: firstAt pinned, count grows', async () => {
+    const h = harness({ acquireInstance: async () => undefined })
+    await h.run()
+    const first = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    await h.run()
+    await h.run()
+    const third = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    expect(third.count).toBe(3)
+    expect(third.firstAt).toBe(first.firstAt) // the pending age anchor never resets mid-episode
+    expect(Date.parse(third.lastAt)).toBeGreaterThanOrEqual(Date.parse(first.lastAt))
+    expect(h.collect).not.toHaveBeenCalled() // still zero re-judgment on every rejection
+  })
+
+  it('the first acquiring run honors the pending request: dated line + marker consumed, then re-judge dispatches the owed build (补判→补建)', async () => {
+    const h = harness() // default judgment: NEED_BUILD with own face moved → build
+    mkdirSync(join(h.root, '.dsh-build'), { recursive: true })
+    const plantedAt = new Date(Date.now() - 90_000)
+    writeFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), JSON.stringify({
+      firstAt: plantedAt.toISOString(), lastAt: plantedAt.toISOString(), count: 4, lastPid: 4242, name: instanceNameFor(h.root),
+    }), 'utf8')
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1) // the owed build really dispatched after release
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    const honored = h.lines.find(line => line.startsWith('rejudge-pending honored waitSec='))
+    expect(honored).toBeDefined()
+    expect(Number(honored?.split('waitSec=')[1]?.split(' ')[0])).toBeGreaterThanOrEqual(90)
+    expect(honored).toContain('(rejected request re-judged after period release)')
+    expect(h.lines[0]).toBe(honored) // honored lands first — before dispatch/build-done
+    expect(h.lines[1]).toContain('dispatch reason=need-build')
+    expect(existsSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'))).toBe(false) // consumed exactly once
+    expect(h.collect).toHaveBeenCalledTimes(1) // the re-judgment after release really ran
+  })
+
+  it('an ordinary run without a pending marker books no honor line (零日志膨胀)', async () => {
+    const h = harness({ collect: async () => ({ ...judgment('NEED_BUILD', 'h1'), facts: facts('h1', 'cfg', false) }) })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.startsWith('rejudge-pending'))).toBe(false)
+  })
+})
+
 /* ── ② re-judge: loud instead of guessing ────────────────────────────────── */
 
 describe('auto-build exec: re-judgment (② ④)', () => {
