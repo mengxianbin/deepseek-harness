@@ -1097,7 +1097,9 @@ export function SessionNodeItem({
     onReveal()
   }, [onReveal])
   // Mounted rows keep their own job roster current (ref-counted at the source);
-  // unmounting drops it and any count the roster carried.
+  // unmounting releases the stream, and the status keeps the last framed job
+  // count, so a sidebar re-expand repaints the spinner before the reopened
+  // stream's first frame lands.
   useEffect(() => {
     if (watchSessionJobs === undefined) return
     return watchSessionJobs(node.id)
