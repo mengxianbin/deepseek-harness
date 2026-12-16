@@ -1732,21 +1732,39 @@ describe('restart receipt (job-restart-receipt-1214)', () => {
   /** Let the registration effect's announce dispatch settle before asserting. */
   const flushAnnounce = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
 
-  /** A transcript that started a job and never learned its fate. */
-  const brokenHistory = (): SessionEvent[] => [{
-    type: 'tool/result',
-    seq: 1,
-    time: 0,
-    data: {
-      turn: 1,
-      step: 0,
-      message: createToolResultMessage({
-        callId: brandString<ToolCallId>('call-start'),
-        content: [{ type: 'text', text: 'started background job bash-1234abcd' }],
-        isError: false,
-      }),
-    },
-  } as SessionEvent]
+  /**
+   * A transcript that registered a job and never learned its fate. The
+   * lifecycle account opens the id (bgjob-receipt-wake-1216 §二.5): a quoted
+   * start line alone no longer would, so the registration half is explicit.
+   */
+  const brokenHistory = (): SessionEvent[] => [
+    {
+      type: 'job/registered',
+      seq: 0,
+      time: 0,
+      data: {
+        jobId: 'bash-1234abcd',
+        owner: brandString<SessionId>('sess-broken-history'),
+        kind: 'bash',
+        label: 'pnpm test',
+        startedAt: 0,
+      },
+    } as SessionEvent,
+    {
+      type: 'tool/result',
+      seq: 1,
+      time: 0,
+      data: {
+        turn: 1,
+        step: 0,
+        message: createToolResultMessage({
+          callId: brandString<ToolCallId>('call-start'),
+          content: [{ type: 'text', text: 'started background job bash-1234abcd' }],
+          isError: false,
+        }),
+      },
+    } as SessionEvent,
+  ]
 
   /** The joined text of every delivered message. */
   const deliveredText = (messages: readonly UserMessage[]): string => {
