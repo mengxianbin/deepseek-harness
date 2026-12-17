@@ -137,6 +137,13 @@ export interface SessionHeader {
    * would replay history the model can no longer act on.
    */
   readonly agentPreset?: string
+  /**
+   * The task this session is bound to (a `…#anchor` task ledger reference),
+   * when a dispatcher recorded the binding at creation. The binding rides the
+   * session itself so readers reach it through the native session face
+   * instead of a side ledger (native-session-http-1216 / `r-bind-landing`).
+   */
+  readonly taskRef?: string
 }
 
 /**
@@ -151,6 +158,7 @@ export interface SessionHeaderMeta {
   readonly origin?: 'subagent'
   readonly delegationDepth?: number
   readonly agentPreset?: string
+  readonly taskRef?: string
 }
 
 /**

@@ -848,6 +848,30 @@ describe('questionAnswerSink', () => {
     }
   })
 
+  it('carries the draft attachments on the answer itself (ask-answer-attachments-1216)', async () => {
+    const b = await bench()
+    try {
+      const result = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+      const attachments = [
+        { type: 'image' as const, mediaType: 'image/png' as const, data: 'AA==' },
+        { type: 'file' as const, receiptId: 'staged-1' },
+      ]
+
+      await expect(sink.answer(SESSION_ID, 'Fast', attachments)).resolves.toEqual({ kind: 'success' })
+      // Every attachment rides the answer itself — files and images alike —
+      // so the message carrying the answer text carries them too, and no
+      // ordinary message follows the send.
+      await expect(result).resolves.toEqual({
+        answers: [{ id: 'mode', selected: [], custom: 'Fast' }],
+        content: attachments,
+      })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
   it('lifts a plain send to the batch note for a multi-question request', async () => {
     const b = await bench()
     try {
@@ -967,6 +991,38 @@ describe('questionAnswerSink', () => {
         { answers: [{ id: 'mode', selected: [] }, { id: 'scope', selected: [] }], note: '两问按推荐，立单派工。' },
         undefined,
       )
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('never puts content on the parked settle — its message already carries the parts (ask-answer-attachments-1216)', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      const pair: PendingUserQuestion = {
+        callId: CALL,
+        questions: [{ id: 'mode', question: 'Choose a mode' }],
+        state: 'continued',
+      }
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: { userQuestions: view([pair]) } },
+      })
+
+      await expect(sink.settleParked!(SESSION_ID, 'Fast', [
+        { type: 'file', receiptId: 'staged-1' },
+      ])).resolves.toBe(true)
+
+      // The parked message was admitted by the ordinary prompt path and
+      // already carries these parts; `content` would admit them a second time
+      // into the reply (duplicate attachments on one message). `sources` stays
+      // empty — a file receipt is not a stored image source.
+      expect(b.remoteQuestions.answer).toHaveBeenCalledWith(
+        SESSION_ID, CALL,
+        { answers: [{ id: 'mode', selected: [], custom: 'Fast' }] },
+        [],
+      )
+      expect(b.remoteQuestions.answer.mock.calls[0]?.[2]).not.toHaveProperty('content')
     } finally {
       await b.fiber.dispose()
     }

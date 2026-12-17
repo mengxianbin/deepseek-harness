@@ -431,6 +431,7 @@ export function splitEnvAssignments(command: string): { command: string; env: Re
       if (assignment === null) break
       // `noUncheckedIndexedAccess` types every capture group `string | undefined`.
       const [matched, name, value] = assignment
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- noUncheckedIndexedAccess widens captures (tsc needs the guard)
       if (matched === undefined || name === undefined || value === undefined) break
       const after = rest.slice(matched.length)
       // A trailing assignment with no command behind it is not an env prefix.
@@ -612,6 +613,87 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
   { key: 'filter-single', pattern: /--filter\b/ },
   { key: 'stage-plan', pattern: /--stage-plan\b/ },
 ]
+
+/* ── N1 非刚需黑名单（nightly-defer-expand-1215 · 黑名单 v1，段二回执 2026-12-17 照准）──
+ * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
+ * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
+ * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径）。
+ * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
+ * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
+ * （增列 = 改判据面，须同批补 spec）。 */
+
+/**
+ * Positional (non-flag) argument scan for the oxlint blacklist rows: skips
+ * boolean flags, consumes the value of the known value-taking flags
+ * (`--config/-c/--max-warnings/--formatter/--resolve-plugins-from`), drops
+ * bare numerics, and stops at a chain separator. The heuristic prefers
+ * under-counting (a miscounted value-flag can only keep a command essential =
+ * today's semantics; over-deferring an essential command is the 打回 direction).
+ * @param command - Full command string.
+ * @param from - Offset to start scanning at (just past the oxlint token).
+ * @returns the positional arguments seen (capped at 3 — enough for the ≥2 / ≥1 tests).
+ */
+function oxlintPositionals(command: string, from: number): string[] {
+  const positionals: string[] = []
+  let skipNext = false
+  for (const token of command.slice(from).split(/\s+/)) {
+    if (token === '') continue
+    if (token === '&&' || token === '||' || token === ';' || token === '|') break
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from)$/.test(token)) {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+    if (/^\d+$/.test(token)) continue
+    positionals.push(token)
+    if (positionals.length >= 3) break
+  }
+  return positionals
+}
+
+/**
+ * N1 non-essential blacklist verdict (v1 四条): returns the matched blacklist
+ * key, or undefined when the command stays essential (今天语义不变 —— 黑名单
+ * 结构性防反例「刚需也拦」：不在表 = 刚需). Zero IO, microsecond-cheap, runs on
+ * every would-be admission. Each row's 理由/数据锚/逃生口 lives in the design doc
+ * (§非刚需分类清单); adding a row there = 判据面变更 and must land with a spec.
+ * @param command - The gated command string to classify.
+ * @returns the matched blacklist key, or undefined for an essential command.
+ */
+export function isNonEssentialCommand(command: string): string | undefined {
+  // 1 vitest fast 全扫：带 spec/test 路径参数 = targeted dev-loop 刚需不列。
+  if (
+    /vitest\s+run\s+--config\s+vitest\.fast\.config\.ts\b/i.test(command)
+    && !/\.(?:spec|test)\./i.test(command)
+  ) {
+    return 'vitest-fast-bare'
+  }
+  // 2 vitest web 扫：DSH_SNAPSHOT=refresh/record/replay（提交链快照形）与 e2e 专项不列。
+  if (
+    /vitest\s+run\s+--config\s+vitest\.web\.config\.ts\b/i.test(command)
+    && !/DSH_SNAPSHOT=(?:refresh|record|replay)/i.test(command)
+    && !/\be2e\b/i.test(command)
+  ) {
+    return 'vitest-web-scan'
+  }
+  // 3 run-oxlint.ts 多目录扫（≥2 位置参）：staged 提交反馈与裸 `.`（S1 lint 族已管）不列。
+  if (!/\.oxlintrc\.staged\.json/.test(command)) {
+    const oxScript = /run-oxlint\.ts\b/.exec(command)
+    if (oxScript !== null && oxlintPositionals(command, oxScript.index + oxScript[0].length).length >= 2) {
+      return 'oxlint-multi-dir'
+    }
+    // 4 `pnpm exec oxlint <path…>` / 裸 `oxlint <path…>` 目录扫（同 3 语义，≥1 位置参）。
+    const oxExec = /(?:^|\s)oxlint(?:\s|$)/.exec(command)
+    if (oxExec !== null && oxlintPositionals(command, oxExec.index + oxExec[0].length).length >= 1) {
+      return 'oxlint-dir-scan'
+    }
+  }
+  return undefined
+}
 
 /**
  * Band grouping key for S2: the SAME function classifies a candidate command
@@ -874,7 +956,7 @@ export async function fullcheckTicketStatus(
 }
 
 /**
- * full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
+ * full-scan admission core (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4). Judge one command against the four signals, side-effect free:
  * - S1 full form → ticket (explicit human authorization, any position) →
  *   S4 mainline-only → S3 nightly window [05:00,06:00).
@@ -889,7 +971,7 @@ export async function fullcheckTicketStatus(
  * @param env - Environment supplying clock / ticket / metrics / queue seats.
  * @returns a nightly-defer verdict, or undefined when admission may continue.
  */
-export async function fullScanAdmission(
+async function fullScanAdmissionBase(
   command: string,
   env: NodeJS.ProcessEnv,
 ): Promise<AdmissionVerdict | undefined> {
@@ -922,6 +1004,37 @@ export async function fullScanAdmission(
     kind: 'nightly',
     signal: 'S2',
     detail: `peak band violated for '${form.key}': ${band.detail}`,
+  }
+}
+
+/**
+ * full-scan admission = 既有 S1–S4 判定 + N1 非刚需 backstop
+ * (nightly-defer-expand-1215 · 段二回执 2026-12-17 照准). The freeze layer
+ * (`admissionVerdict` 的 CI → 全冷票 → full-scan → 透传相对序) is untouched:
+ * `fullScanAdmissionBase` (S1–S4, 含其 S2/S3/S4 信号一字不动) runs first and
+ * its verdicts pass through unchanged; only when it would ADMIT does the
+ * blacklist backstop ask `isNonEssentialCommand` —命中 → 票 > 夜窗 > defer
+ * (signal 'N1', rendered through the same nightly/queue path as S2/S3/S4, so
+ * the history grammar and queue ledger gain no new shape).
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @returns a nightly-defer verdict (S1–S4 or N1), or undefined when admission may continue.
+ */
+export async function fullScanAdmission(
+  command: string,
+  env: NodeJS.ProcessEnv,
+): Promise<AdmissionVerdict | undefined> {
+  const verdict = await fullScanAdmissionBase(command, env)
+  if (verdict !== undefined) return verdict
+  const key = isNonEssentialCommand(command)
+  if (key === undefined) return undefined
+  const nowMs = fullScanNowMs(env)
+  if ((await fullcheckTicketStatus(env, nowMs / 1000)).ok) return undefined
+  if (inNightlyWindow(nowMs)) return undefined
+  return {
+    kind: 'nightly',
+    signal: 'N1',
+    detail: `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`,
   }
 }
 

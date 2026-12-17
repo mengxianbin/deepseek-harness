@@ -2,6 +2,7 @@
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationLocation, ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
@@ -38,6 +39,13 @@ export interface QuestionReplyData {
    */
   readonly note?: string
   readonly time: number
+  /**
+   * The carrier message's non-text blocks (ask-answer-attachments-1216): the
+   * attachment content that rides the same message as the answer text, so this
+   * bubble presents the attachment row above the Q/A list exactly as an
+   * ordinary message with attachments does. Absent when the reply carries none.
+   */
+  readonly content?: readonly ContentBlock[]
 }
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
@@ -93,6 +101,22 @@ export function replyPairsOf(text: string): Pick<QuestionReplyData, 'questions' 
     })
   }
   return { questions, answers, ...(note === undefined ? {} : { note }) }
+}
+
+/**
+ * Read one carrier message's content the way every reply reader must
+ * (ask-answer-attachments-1216): the FIRST text block is the model-facing
+ * envelope, and every non-text block is attachment content riding the same
+ * message. Projection-safe readers (`answerBatchOf`, `isPendingResult`,
+ * `replyPairsOf`, `replyClipboardText`) keep reading only that first text
+ * block; the blocks are presentation data for this bubble alone.
+ * @param content - Durable content of the message carrying the answer.
+ * @returns The envelope text and, when present, the non-text blocks beside it.
+ */
+function replyContentOf(content: readonly ContentBlock[]): Pick<QuestionReplyData, 'text' | 'content'> {
+  const text = content.find(item => item.type === 'text')?.text ?? ''
+  const blocks = content.filter(item => item.type !== 'text')
+  return { text, ...(blocks.length === 0 ? {} : { content: blocks }) }
 }
 
 /**
@@ -185,9 +209,12 @@ function resultReply(
 ): QuestionReplyState | undefined {
   const result = event.type === 'tool/result' ? event.data.message : event.data
   if (result.isError === true) return undefined
-  const content = result.content
-  if (content.length !== 1 || content[0]?.type !== 'text') return undefined
-  const text = content[0].text
+  // ask-answer-attachments-1216: the envelope is the FIRST text block — an
+  // answer's attachment blocks now ride the same result — so the old
+  // "exactly one text block" read would drop the whole bubble whenever the
+  // answer carried attachments. Everything else stays: pending, one item per
+  // question, and the note below.
+  const { text, content } = replyContentOf(result.content)
   const value = jsonRecord(text)
   if (value === null || value.pending === true || !Array.isArray(value.answers)
     || value.answers.length !== questions.length) return undefined
@@ -205,7 +232,8 @@ function resultReply(
   // the remark the user had just submitted (remark-echo-1126).
   const note = typeof value.note === 'string' && value.note !== '' ? value.note : undefined
   return { seq: event.seq, time: event.time, callId: String(event.type === 'tool/result' ? event.data.message.source.callId : event.data.subCallId),
-    outcome: 'answered', questions, answers, text, ...(note === undefined ? {} : { note }) }
+    outcome: 'answered', questions, answers, text, ...(note === undefined ? {} : { note }),
+    ...content === undefined ? {} : { content } }
 }
 
 /**
@@ -272,8 +300,9 @@ export const questionReplyDefinition: ConversationNodeDefinition<QuestionReplySt
   start: (_context, match) => {
     if (match.event.type !== 'user/message') throw new Error('user-question-reply start requires user/message')
     const event = match.event
-    const block = event.data.content.find(item => item.type === 'text')
-    const text = block?.text ?? ''
+    // ask-answer-attachments-1216: the first text block is the envelope, the
+    // remaining blocks are the attachments riding this same message.
+    const { text, content } = replyContentOf(event.data.content)
     const source = replySource(event)
     if (source === null) throw new Error('user-question-reply start requires a reply source')
     return {
@@ -283,6 +312,7 @@ export const questionReplyDefinition: ConversationNodeDefinition<QuestionReplySt
       outcome: source.outcome,
       text,
       ...replyPairsOf(text),
+      ...content === undefined ? {} : { content },
     }
   },
   update: context => context.state,
@@ -312,6 +342,8 @@ interface QueuedReply {
   readonly time: number
   readonly callId: string
   readonly text: string
+  /** Non-text blocks of the queued reply message (ask-answer-attachments-1216). */
+  readonly content?: readonly ContentBlock[]
 }
 
 /**
@@ -333,13 +365,14 @@ const EMPTY_QUEUED: QueuedQuestionReplyState = { pending: [], claimed: [] }
 function queuedReplyOf(message: InboxSpliceEvent['data']['inserted'][number], event: InboxSpliceEvent): QueuedReply | null {
   const source = replySourceOf(message.source)
   if (source === null) return null
-  const block = message.content.find(item => item.type === 'text')
+  const { text, content } = replyContentOf(message.content)
   return {
     messageId: String(message.id),
     seq: event.seq,
     time: event.time,
     callId: source.callId,
-    text: block?.text ?? '',
+    text,
+    ...content === undefined ? {} : { content },
   }
 }
 
@@ -421,7 +454,7 @@ export const queuedQuestionReplyDefinition: ConversationNodeDefinition<QueuedQue
     }
     const anchor = context.matches.find(match => match.event.seq === newest.seq)
     const location: ConversationLocation = anchor?.location ?? context.start?.location ?? { kind: 'unresolved' }
-    const { seq, time, callId, text } = newest
+    const { seq, time, callId, text, content } = newest
     return {
       key: context.key,
       kind: 'question-reply',
@@ -431,7 +464,10 @@ export const queuedQuestionReplyDefinition: ConversationNodeDefinition<QueuedQue
       location,
       groupTree: location.kind === 'step' && location.step.step === 1 ? 'exchange' : 'input',
       visibility: 'visible',
-      data: { callId, outcome: 'answered', text, time, ...replyPairsOf(text) },
+      data: {
+        callId, outcome: 'answered', text, time, ...replyPairsOf(text),
+        ...content === undefined ? {} : { content },
+      },
     }
   },
 }

@@ -1894,6 +1894,29 @@ describe('subagent origin header index', () => {
   })
 })
 
+describe('session header index view', () => {
+  it('exposes stored headers by id, archived ones included', async () => {
+    const main = header('main-1', undefined, 100)
+    const stored = header('stored-1', undefined, 200)
+    const result = await harness({ sessions: [main, stored] })
+    onTestFinished(() => result.ctx.fiber.dispose())
+
+    await result.registry.archiveSession(SessionId('stored-1'))
+
+    expect(result.registry.sessionHeaders.get(SessionId('main-1'))).toEqual(main)
+    expect(result.registry.sessionHeaders.get(SessionId('stored-1'))).toEqual(stored)
+    expect(result.registry.sessionHeaders.size).toBe(2)
+  })
+
+  it('includes live sessions indexed at boot and misses nothing the live store answers', async () => {
+    const live = header('live-1', undefined, 300)
+    const result = await harness({ sessions: [], liveSessions: [live] })
+    onTestFinished(() => result.ctx.fiber.dispose())
+
+    expect(result.registry.sessionHeaders.get(SessionId('live-1'))).toEqual(live)
+  })
+})
+
 describe('archive follow-up lifecycle', () => {
   it('dispatches only after durability and waits before unarchiving', async () => {
     const result = await harness({ sessions: [header('cleanup')] })

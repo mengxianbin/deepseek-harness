@@ -30,7 +30,7 @@ import type { ComposerChainProps, QuestionAnswerSink, SubmitAttachment, SubmitOu
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PendingInteractionPublisher } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TypertClientEventListener } from '@deepseek-ai/dsh-typert-protocol'
-import type { AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswerAttachmentSource, AskUserQuestionAnswerContentPart, AskUserQuestionItem, PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the slash-pipeline service face resolved as `inputTriggers`.
@@ -365,18 +365,25 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
  * carries the text as its `custom`; a batch lifts it to the batch-level
  * `note` and leaves one empty entry per question; a blank draft fills
  * neither text field, so the batch stays the skip shape. Attachment
- * sources record on a single-question batch only (image bytes — file
- * receipts keep riding the message face), matching the Host's
- * single-question materialization rule (ask-attach-producer-1212).
+ * sources record on a single-question batch only (image bytes), matching
+ * the Host's single-question materialization rule (ask-attach-producer-1212).
  * @param questions - the call's question items, exactly as the card shows them.
  * @param text - the sent draft, verbatim.
- * @param attachments - the draft's serialized attachments, if any.
+ * @param attachments - the send's serialized attachments, if any: encoded
+ *   images and file-upload receipts, read for `sources` and handed on as `content`.
+ * @param content - the wire parts the divert puts ON the answer itself
+ *   (ask-answer-attachments-1216): the Host resolves and admits them onto the
+ *   message carrying the answer text, so the send stays ONE message and no
+ *   ordinary message follows it. The parked settle passes none — its message
+ *   is already admitted and already carries them, so admitting them a second
+ *   time would duplicate the attachments on the reply.
  * @returns the batch and its wire-only attachment sources.
  */
 function assemblePlainAnswer(
   questions: readonly AskUserQuestionItem[],
   text: string,
   attachments?: readonly SubmitAttachment[],
+  content?: readonly AskUserQuestionAnswerContentPart[],
 ): { answer: QuestionAnswer; sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined } {
   const [first] = questions
   const blank = text.trim() === ''
@@ -386,6 +393,7 @@ function assemblePlainAnswer(
   const answer: QuestionAnswer = {
     answers,
     ...(questions.length === 1 || blank ? {} : { note: text }),
+    ...(content === undefined || content.length === 0 ? {} : { content }),
   }
   const sources: readonly AskUserQuestionAnswerAttachmentSource[] | undefined =
     attachments !== undefined && questions.length === 1 && first !== undefined
@@ -484,10 +492,11 @@ export function apply(ctx: ClientContext): void {
    * this before the ordinary message path, so a typed-and-sent draft while an
    * intent-less question owns the Session IS that question's answer. Assembly
    * stays here, on the presentation side — the BAD_ANSWER contract itself
-   * (one entry per question, batch text as `note`) is untouched. The hub sends
-   * a draft's attachments as the ordinary message that follows this answer,
-   * so a blank draft here is an attachments-only send: it records the skip
-   * shape rather than an empty-string text field.
+   * (one entry per question, batch text as `note`) is untouched. The draft's
+   * attachments ride ON the answer (ask-answer-attachments-1216), so the
+   * message that carries the answer text carries them too and no ordinary
+   * message follows this send; a blank draft here is an attachments-only
+   * send: it records the skip shape rather than an empty-string text field.
    */
   const disposeAnswerSink = ctx.reflect.provide('questionAnswerSink', {
     answer: async (sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null> => {
@@ -496,7 +505,7 @@ export function apply(ctx: ClientContext): void {
       // The card presentations keep their own answer surface; only the
       // resident composer's plain send is diverted.
       if (intentSurfaceOf(pending.questions).kind !== 'native') return null
-      const { answer, sources } = assemblePlainAnswer(pending.questions, text, attachments)
+      const { answer, sources } = assemblePlainAnswer(pending.questions, text, attachments, attachments)
       // The external-store render can lag the carrier as a continued call
       // re-arms: read the channel answer() uses in this same event turn.
       const channel = pending.snapshot().channel
@@ -532,6 +541,10 @@ export function apply(ctx: ClientContext): void {
         // and plan-review/approval keep their own card: a plain send never
         // answers them (the divert's own native-surface gate, applied here).
         if (row === undefined || intentSurfaceOf(row.questions).kind !== 'native') return false
+        // No `content` on this batch (ask-answer-attachments-1216): the parked
+        // message was admitted by the ordinary prompt path and already carries
+        // these parts on its own face, so putting them on the reply too would
+        // admit them a second time — duplicate attachments on one message.
         const { answer, sources } = assemblePlainAnswer(row.questions, text, attachments)
         const result = await ctx.remote.userQuestions.answer(sessionId, row.callId, answer, sources)
         return result.ok
