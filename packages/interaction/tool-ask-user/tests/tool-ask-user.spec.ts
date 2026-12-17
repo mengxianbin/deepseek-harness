@@ -5,6 +5,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { AdmittedPromptContentPart, AttachmentAdmissionPart, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import { createToolResultMessage, ToolCallId, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { Session, type SessionId, SessionSeq, SESSION_FORMAT_VERSION, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -56,6 +57,38 @@ function registerQuestionAnswerer(ctx: Context, answerer: QuestionAnswerer): () 
   return ctx.on('user-questions/request', request => answerer.ask(request))
 }
 
+/**
+ * The attachment and staged-receipt seams both plugins now reach
+ * (ask-answer-attachments-1216). A faithful stand-in for admission: text and
+ * durable file references pass through, an encoded image comes back as a
+ * durable reference — the shape the tool result records. Only the receipt
+ * these specs stage resolves, to the durable file its upload stored.
+ */
+function provideAttachments(ctx: Context): void {
+  ctx.provide('fileUploads', {
+    resolve: (_agent: unknown, receiptId: string) => receiptId === 'staged-1'
+      ? { type: 'file' as const, attachment: { attachmentId: 'file-1' as never, name: 'notes.md', bytes: 5 } }
+      : undefined,
+  } as never)
+  ctx.provide('attachments', {
+    admitPromptContent: async (content: readonly AttachmentAdmissionPart[]): Promise<AdmittedPromptContentPart[]> =>
+      content.map((part): AdmittedPromptContentPart => {
+        if (part.type === 'text' || part.type === 'file') return part
+        if ('attachment' in part) return { type: 'image', attachment: part.attachment }
+        return {
+          type: 'image',
+          attachment: {
+            attachmentId: 'admitted-image' as ImageAttachmentRef['attachmentId'],
+            mediaType: part.mediaType,
+            bytes: Buffer.byteLength(part.data, 'base64'),
+            width: 1,
+            height: 1,
+          },
+        }
+      }),
+  } as never)
+}
+
 interface OptionSchemaShape {
   properties: {
     questions: {
@@ -79,6 +112,7 @@ async function setup(config: toolAskUser.Config = { mode: 'timed', timeout: -1 }
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
+  provideAttachments(ctx)
   await ctx.plugin(UserQuestionService)
   await ctx.plugin(toolAskUser, config)
   return ctx
@@ -114,6 +148,7 @@ describe('ask_user_question tool', () => {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
 
     toolAskUser.apply(ctx)
@@ -139,6 +174,7 @@ describe('ask_user_question tool', () => {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
 
     toolAskUser.apply(ctx, { mode: 'timed' })
@@ -168,6 +204,42 @@ describe('ask_user_question tool', () => {
       isError: false,
       content: [{ type: 'text', text: '{"answers":[{"id":"continue","selected":["yes"]}]}' }],
     })
+    await ctx.fiber.dispose()
+  })
+
+  it('installs the answer attachments on the tool result (ask-answer-attachments-1216)', async () => {
+    const ctx = await setup()
+    registerQuestionAnswerer(ctx, {
+      async ask() {
+        return {
+          answers: [{ id: 'continue', selected: ['yes'] }],
+          content: [
+            { type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=', name: 'shot.png' },
+            { type: 'file' as const, receiptId: 'staged-1' },
+          ],
+        }
+      },
+    })
+    const agent = { ...stubAgent('timed-content'), steer: vi.fn() } as Agent
+    ctx.agents.enter(agent)
+
+    const result = await executeToolFixture(ctx, {
+      signal: testToolSignal,
+      callId: brandString<ToolCallId>('ask-content'),
+      name: 'ask_user_question',
+      arguments: { questions: [{ id: 'continue', question: 'Continue?' }] },
+      agent,
+    })
+
+    // ONE result: the admitted attachment blocks ride in front of the rendered
+    // envelope (projectContent), so the in-time answer's carrier presents like
+    // an ordinary message carrying attachments. The envelope stays the only
+    // text block and never carries `content`.
+    expect(result.isError).toBe(false)
+    expect(result.content.map(block => block.type)).toEqual(['image', 'file', 'text'])
+    expect(result.content[0]).toMatchObject({ type: 'image', attachment: { attachmentId: 'admitted-image' } })
+    expect(result.content[1]).toMatchObject({ type: 'file', attachment: { name: 'notes.md', bytes: 5 } })
+    expect(result.content[2]).toEqual({ type: 'text', text: '{"answers":[{"id":"continue","selected":["yes"]}]}' })
     await ctx.fiber.dispose()
   })
 
@@ -752,6 +824,7 @@ describe('ask_user_question tool', () => {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const fiber = await ctx.plugin(toolAskUser)
     expect(ctx.tools.get('ask_user_question')).toBeDefined()

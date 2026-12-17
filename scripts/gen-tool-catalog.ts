@@ -286,9 +286,12 @@ const TOOL_PACKAGES: ToolPackage[] = [
     pkg: '@deepseek-ai/dsh-tool-ask-user',
     dir: 'tool-ask-user',
     source: 'packages/interaction/tool-ask-user/src/index.ts',
-    requires: ['ctx.tools', 'ctx.userQuestions'],
+    requires: ['ctx.tools', 'ctx.userQuestions', 'ctx.attachments'],
     writes: ['tool/call', 'tool/result after an answer or timeout', 'late user/message'],
     async mount(ctx) {
+      // ask-answer-attachments-1216: the seam and the tool both inject the
+      // attachment service an answer's `content` is admitted through.
+      await ctx.plugin(CatalogAttachmentStore)
       await ctx.plugin(UserQuestionService)
       await ctx.plugin(ToolAskUser)
     },

@@ -51,9 +51,10 @@ export interface QuestionAnswerSink {
    * @param sessionId - Session whose composer sent the draft.
    * @param text - the sent draft, verbatim.
    * @param attachments - the draft's serialized attachments
-   *   (ask-attach-producer-1212): receipt-side payload the sink may record;
-   *   the ordinary message face that follows keeps carrying them to the model
-   *   either way. Absent when the draft has none.
+   *   (ask-attach-producer-1212): encoded images and file-upload receipts the
+   *   sink records ON the answer (ask-answer-attachments-1216), so the message
+   *   carrying the answer text carries them too and no ordinary message
+   *   follows this send. Absent when the draft has none.
    * @returns the submission outcome, or `null` when no pending question owns the Session (send as an ordinary message).
    */
   answer(sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null>
