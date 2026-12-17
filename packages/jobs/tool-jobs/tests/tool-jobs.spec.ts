@@ -1,5 +1,6 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { promises as fs } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -14,7 +15,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import { jobSpoolDir, jobSpoolPath, type JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import type { JobAppendOptions, JobHandle, JobHooks, JobOutcome, JobOutputSource, JobSpec, JobView } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -601,6 +602,31 @@ describe('job_output', () => {
     expect(await call(ctx, 'job_output', { job_id: 'bash-99', wait: true, timeout_ms: 0 })).toMatchObject({
       isError: true,
       error: { info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } },
+    })
+  })
+
+  it('falls back to the spool tail for an id the registry lost in a restart', async () => {
+    const { ctx } = await setup()
+    const id = brandString<JobId>('bash-lostinspurun')
+    const path = jobSpoolPath(id)
+    await fs.mkdir(jobSpoolDir(), { recursive: true })
+    await fs.writeFile(path, 'tail recovered from spool\n', 'utf8')
+    try {
+      const result = await call(ctx, 'job_output', { job_id: id })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toContain('tail recovered from spool')
+      expect(text(result)).toContain('killed')
+    } finally {
+      await fs.rm(path, { force: true })
+    }
+  })
+
+  it('keeps the shape gate: a traversal-shaped id never reaches the spool', async () => {
+    const { ctx } = await setup()
+    const result = await call(ctx, 'job_output', { job_id: '../../secret' })
+    expect(result).toMatchObject({
+      isError: true,
+      error: { info: { name: 'JobError', code: 'JOB_NOT_FOUND' } },
     })
   })
 })
@@ -1807,7 +1833,7 @@ describe('restart receipt (job-restart-receipt-1214)', () => {
         content: [{ type: 'text', text: 'background job bash-1234abcd (bash: label) finished [status: completed]. Output:\ndone' }],
         source: { kind: 'tool-jobs', form: 'notice', summary: 'notice' },
       }),
-    } as SessionEvent]
+    }]
     try {
       await fakeAgent(ctx, 'sess-receipt-noticed', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, history)
       await flushAnnounce()

@@ -61,8 +61,13 @@ function answerBatchOf(text: string): { answers: AskUserQuestionAnswerItem[] } |
 /** Answers from a submitted steer that still awaits admission to a step. */
 function queuedAnswerBatch(message: unknown, callId: string): { answers: AskUserQuestionAnswerItem[] } | null {
   if (!isRecord(message) || !Array.isArray(message.content)) return null
-  const content: unknown = message.content[0]
-  if (!isRecord(content) || content.type !== 'text' || typeof content.text !== 'string') return null
+  // ask-answer-attachments-1216: the envelope is the FIRST text block — a
+  // reply carrying attachments has its attachment blocks in front of it.
+  const content = message.content.find(
+    (item): item is { readonly type: 'text'; readonly text: string } =>
+      isRecord(item) && item.type === 'text' && typeof item.text === 'string',
+  )
+  if (content === undefined) return null
   const parsed = parseJson(content.text)
   if (!isRecord(parsed) || parsed.kind !== 'answer_to_pending_question' || parsed.callId !== callId) return null
   return answerBatchOf(content.text)

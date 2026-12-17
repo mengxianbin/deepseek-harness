@@ -16,6 +16,7 @@ import type { JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from 
 
 export { JobId } from './brand.ts'
 export { JOB_ERROR_CODES, JobError, type JobErrorCode } from './error.ts'
+export { jobSpoolDir, jobSpoolPath } from './spool.ts'
 export type {
   JobAppendOptions,
   JobChannel,

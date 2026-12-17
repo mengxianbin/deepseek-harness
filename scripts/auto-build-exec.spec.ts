@@ -17,6 +17,11 @@
  * - **failout**: fd capture (files, not pipes), tail folding onto ONE journal
  *   line, success silence for `build-failed` (plus the deliberate `build-done`
  *   audit line), captures removed either way.
+ * - **gate defer (auto-build-exit2-defer-1217)**: exit 2 PLUS the heavy-io
+ *   gate's `deferred to the nightly window` marker is a benign queueing — it
+ *   lands `build-defer`, never `build-failed`/`build-done`, and the run still
+ *   exits 0; exit 2 without the marker and every other non-zero exit keep the
+ *   verbatim `build-failed` line (不吞真失败).
  * - **heartbeat (⑤③)**: while the execution period is held, `heartbeat` lines
  *   keep landing — a silent window is then an observed silence.
  * - **linked leg account (① linked 腿随迁; fire-preclaim-1207 根修)**: the
@@ -294,6 +299,65 @@ describe('auto-build exec: single instance (① kernel handle)', () => {
     expect(h.lines.filter(line => line.startsWith('single-instance busy'))).toHaveLength(1)
     expect(h.lines[0]).toContain('another executor holds the execution period')
     expect(h.say.mock.calls[0]?.[0]).toContain('single-instance busy')
+  })
+})
+
+/* ── auto-build-leg-rejudge-1216: busy-rejected rejudge account ──────────── */
+
+describe('auto-build exec: rejected-rejudge account (auto-build-leg-rejudge-1216)', () => {
+  it('a busy run still exits WITHOUT re-judging (语义零改) and leaves the pending marker (留痕)', async () => {
+    const h = harness({ acquireInstance: async () => undefined })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.collect).not.toHaveBeenCalled()
+    expect(h.launch).not.toHaveBeenCalled()
+    expect(h.lines.filter(line => line.startsWith('single-instance busy'))).toHaveLength(1)
+    expect(h.lines.some(line => line.startsWith('rejudge-pending'))).toBe(false) // rejection path books no honor yet
+    const marker = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    expect(marker.name).toBe(instanceNameFor(h.root))
+    expect(marker.count).toBe(1)
+    expect(marker.lastPid).toBe(process.pid)
+    expect(Date.parse(marker.firstAt)).toBeLessThanOrEqual(Date.now())
+    expect(Date.parse(marker.lastAt)).toBeGreaterThanOrEqual(Date.parse(marker.firstAt))
+  })
+
+  it('repeated rejections aggregate into ONE episode: firstAt pinned, count grows', async () => {
+    const h = harness({ acquireInstance: async () => undefined })
+    await h.run()
+    const first = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    await h.run()
+    await h.run()
+    const third = JSON.parse(readFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), 'utf8'))
+    expect(third.count).toBe(3)
+    expect(third.firstAt).toBe(first.firstAt) // the pending age anchor never resets mid-episode
+    expect(Date.parse(third.lastAt)).toBeGreaterThanOrEqual(Date.parse(first.lastAt))
+    expect(h.collect).not.toHaveBeenCalled() // still zero re-judgment on every rejection
+  })
+
+  it('the first acquiring run honors the pending request: dated line + marker consumed, then re-judge dispatches the owed build (补判→补建)', async () => {
+    const h = harness() // default judgment: NEED_BUILD with own face moved → build
+    mkdirSync(join(h.root, '.dsh-build'), { recursive: true })
+    const plantedAt = new Date(Date.now() - 90_000)
+    writeFileSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'), JSON.stringify({
+      firstAt: plantedAt.toISOString(), lastAt: plantedAt.toISOString(), count: 4, lastPid: 4242, name: instanceNameFor(h.root),
+    }), 'utf8')
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1) // the owed build really dispatched after release
+    h.children[0]?.emitClose(0)
+    await expect(run).resolves.toBe(0)
+    const honored = h.lines.find(line => line.startsWith('rejudge-pending honored waitSec='))
+    expect(honored).toBeDefined()
+    expect(Number(honored?.split('waitSec=')[1]?.split(' ')[0])).toBeGreaterThanOrEqual(90)
+    expect(honored).toContain('(rejected request re-judged after period release)')
+    expect(h.lines[0]).toBe(honored) // honored lands first — before dispatch/build-done
+    expect(h.lines[1]).toContain('dispatch reason=need-build')
+    expect(existsSync(join(h.root, '.dsh-build', 'auto-build.rejected.json'))).toBe(false) // consumed exactly once
+    expect(h.collect).toHaveBeenCalledTimes(1) // the re-judgment after release really ran
+  })
+
+  it('an ordinary run without a pending marker books no honor line (零日志膨胀)', async () => {
+    const h = harness({ collect: async () => ({ ...judgment('NEED_BUILD', 'h1'), facts: facts('h1', 'cfg', false) }) })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.startsWith('rejudge-pending'))).toBe(false)
   })
 })
 
@@ -690,6 +754,77 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
     const fileLine = h.journalLines().find(line => line.includes('heartbeat elapsedSec='))
     expect(fileLine).toMatch(/^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] heartbeat elapsedSec=\d+ execution=period seq=\d+$/)
     expect(h.lines.at(-1)).toContain('build-done exit=0')
+  })
+
+  /* ── auto-build-exit2-defer-1217: exit 2 改标 build-defer（两路径夹具）───── */
+
+  // The gate's real defer text, verbatim as it lands in stderr (production
+  // reading: auto-build.log.old 2026-12-16T20:29:05Z–20:48:01Z, 20 行同形).
+  const GATE_DEFER_STDERR = [
+    '$ tsx scripts/heavy-io-gate.ts "tsx scripts/build.ts --scope artifacts"',
+    'heavy-io-gate: full-scan command deferred to the nightly window (S2): tsx scripts/build.ts --scope artifacts',
+    "  peak band violated for 'script:scripts/build.ts:artifacts': n=50 p95=2365",
+    '  queued append-only (no cancel op): C:\\Users\\mengx\\.dsh\\heavyio-nightly-queue.jsonl',
+  ].join('\n')
+
+  it('判据① gate defer (exit 2 + marker) → build-defer 行、无 build-failed、无 build-done、run=0', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    // The build never ran: stdout only carries pnpm's own exit-code echo.
+    writeFileSync(h.stdoutPath, '[ELIFECYCLE] Command failed with exit code 2.\n')
+    writeFileSync(h.stderrPath, `${GATE_DEFER_STDERR}\n`)
+    h.children[0]?.emitClose(2)
+    await expect(run).resolves.toBe(0)
+    const lines = h.journalLines()
+    const deferred = lines.find(line => line.includes('build-defer'))
+    expect(deferred).toBeDefined()
+    expect(deferred).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] build-defer exit=2 cmd=pnpm run build:artifacts && pnpm run build:check-split .+ seq=\d+$/,
+    )
+    expect(deferred).toContain('deferred to the nightly window (S2)')
+    expect(deferred).toContain('stdout-tail=[ELIFECYCLE] Command failed with exit code 2.')
+    expect(deferred).toContain('stderr-tail=')
+    expect(lines.some(line => line.includes('build-failed'))).toBe(false)
+    // Nothing was built — the `build-done` audit line must stay silent too.
+    expect(lines.some(line => line.includes('build-done'))).toBe(false)
+    expect(h.say).toHaveBeenCalledWith('auto-build-exec: build deferred exit=2')
+    expect(existsSync(h.stdoutPath)).toBe(false)
+    expect(existsSync(h.stderrPath)).toBe(false)
+  })
+
+  it('判据②a exit 2 WITHOUT the defer marker → 照旧 build-failed（exit 2 不一律豁免）', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    writeFileSync(h.stdoutPath, 'tsc boom\n')
+    writeFileSync(h.stderrPath, 'error TS6059: file missing, a REAL exit-2 failure\n')
+    h.children[0]?.emitClose(2)
+    await expect(run).resolves.toBe(1)
+    const lines = h.journalLines()
+    expect(lines.some(line => line.includes('build-defer'))).toBe(false)
+    const failed = lines.find(line => line.includes('build-failed'))
+    expect(failed).toBeDefined()
+    expect(failed).toContain('build-failed exit=2 ')
+    expect(failed).toContain('tsc boom')
+    expect(failed).toContain('error TS6059')
+  })
+
+  it('判据②b 其他非零退出（1）→ 照旧 build-failed、不吞真失败', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    writeFileSync(h.stdoutPath, 'tier1-hold, build never started\n')
+    writeFileSync(h.stderrPath, '')
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    const lines = h.journalLines()
+    expect(lines.some(line => line.includes('build-defer'))).toBe(false)
+    const failed = lines.find(line => line.includes('build-failed'))
+    expect(failed).toBeDefined()
+    expect(failed).toContain('build-failed exit=1 ')
+    expect(failed).toContain('tier1-hold')
+    // exit 7 对照 = 既有用例「folds a failed build's … ONE journal line」在场。
   })
 })
 

@@ -415,6 +415,20 @@ export class WorkspaceRegistry extends Service {
   }
 
   /**
+   * The startup/live header index as one read-only map: every stored or live
+   * session the index has seen, archived ones included. One in-memory view,
+   * no I/O — readers use it for bounded by-id lookups and header scans the
+   * way {@link subagentSessionIds} derives from the same index. An id the
+   * index has not seen yet simply will not appear; callers that need a
+   * definite answer for a possibly new session must also consult the live
+   * session store (native-session-http-1216 P1).
+   * @returns the id → header map the registry already holds.
+   */
+  get sessionHeaders(): ReadonlyMap<SessionId, SessionHeader> {
+    return this.headers
+  }
+
+  /**
    * Archive one session durably. The session must exist (live or in session
    * persistence); its workspace accounting — or lack of one — is irrelevant.
    * Without `stopActivity` the session must also be inactive: the

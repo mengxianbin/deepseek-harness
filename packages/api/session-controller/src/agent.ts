@@ -64,6 +64,13 @@ export interface ApiSessionCreateRequest {
   /** Preset the Session runs; the configured default when omitted. */
   readonly agentPreset?: string
   /**
+   * Caller-supplied extension key-values recorded on a NEW Session's header
+   * (shape contract = SessionHeader.extensions; infrastructure stays free of
+   * business vocabulary — session-ext-area-design-1217). Ignored when the
+   * request reuses a stored or live Session, whose header already exists.
+   */
+  readonly extensions?: Readonly<Record<string, string>>
+  /**
    * Pre-publication hook run inside the Agent setup window — after the
    * Session's header is durable, before it is published — so the caller can
    * establish facts (such as Workspace membership) that must hold at the
@@ -253,6 +260,7 @@ export class ApiSessionAgentController {
         request.cwd,
         await this.composeAgent(request.agentPreset),
         request.attach,
+        request.extensions,
       ))
     }
     return this.inOrder(named, async () => this.created(await this.claim(named, request)))
@@ -372,14 +380,14 @@ export class ApiSessionAgentController {
       }
       const composition = await this.composeAgent(request.agentPreset)
       return await this.reuseLive(live, request, composition)
-        ?? this.createMinted(request.cwd, composition, request.attach)
+        ?? this.createMinted(request.cwd, composition, request.attach, request.extensions)
     }
     let observation: SessionObservation
     try {
       observation = await this.ctx.sessionQuery.observeSession(sessionId)
     } catch (error: unknown) {
       if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
-      return this.createAgent(sessionId, request.cwd, await this.composeAgent(request.agentPreset), request.attach)
+      return this.createAgent(sessionId, request.cwd, await this.composeAgent(request.agentPreset), request.attach, request.extensions)
     }
     let reusable: boolean
     {
@@ -393,7 +401,7 @@ export class ApiSessionAgentController {
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
     }
     const composition = await this.composeAgent(request.agentPreset)
-    if (!reusable) return this.createMinted(request.cwd, composition, request.attach)
+    if (!reusable) return this.createMinted(request.cwd, composition, request.attach, request.extensions)
     this.assertPresetApplicable(sessionId, request.agentPreset)
     try {
       const resumed = await this.ctx.agents.resume({
@@ -405,12 +413,12 @@ export class ApiSessionAgentController {
       return resumed.agent
     } catch (error: unknown) {
       if (error instanceof ApiSessionStartedSinceObserved) {
-        return this.createMinted(request.cwd, composition, request.attach)
+        return this.createMinted(request.cwd, composition, request.attach, request.extensions)
       }
       if (!(error instanceof Error) || error.name !== 'SessionAlreadyOwnedError') throw error
       // Another resume in this process may hold the writer for the Agent it published.
       return this.ctx.agents.get(sessionId) === undefined
-        ? this.createMinted(request.cwd, composition, request.attach)
+        ? this.createMinted(request.cwd, composition, request.attach, request.extensions)
         : this.claim(sessionId, request)
     }
   }
@@ -469,8 +477,9 @@ export class ApiSessionAgentController {
     cwd: string,
     composition: ApiSessionComposition,
     attach?: (session: Session) => Promise<void>,
+    extensions?: Readonly<Record<string, string>>,
   ): Promise<Agent> {
-    return this.createAgent(brandString<SessionId>(`session-${randomUUID()}`), cwd, composition, attach)
+    return this.createAgent(brandString<SessionId>(`session-${randomUUID()}`), cwd, composition, attach, extensions)
   }
 
   private async createAgent(
@@ -478,6 +487,7 @@ export class ApiSessionAgentController {
     cwd: string,
     composition: ApiSessionComposition,
     attach?: (session: Session) => Promise<void>,
+    extensions?: Readonly<Record<string, string>>,
   ): Promise<Agent> {
     try {
       await mkdir(cwd, { recursive: true })
@@ -496,6 +506,7 @@ export class ApiSessionAgentController {
         meta: {
           cwd: await this.canonical(cwd),
           ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
+          ...(extensions === undefined ? {} : { extensions }),
         },
         setup: attach === undefined
           ? composition.setup
