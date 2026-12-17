@@ -1460,6 +1460,17 @@ describe('SessionStore', () => {
     })
   })
 
+  it('attaches taskRef from meta to the header and omits it when not supplied', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const bound = ctx.sessions.create(brandString<SessionId>('bound'), {
+      meta: { taskRef: 'content/tech/ai/dsh/tasks.md#anchor' },
+    })
+    expect(bound.header.taskRef).toBe('content/tech/ai/dsh/tasks.md#anchor')
+    const unbound = ctx.sessions.create(brandString<SessionId>('unbound'))
+    expect(unbound.header).not.toHaveProperty('taskRef')
+  })
+
   it('rejects non-JSON and invalid scalar session metadata', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
@@ -1477,6 +1488,7 @@ describe('SessionStore', () => {
       { meta: { delegationDepth: 0.5 }, error: /delegationDepth must be a non-negative safe integer/ },
       { meta: { delegationDepth: -1 }, error: /delegationDepth must be a non-negative safe integer/ },
       { meta: { agentPreset: 1 }, error: /agentPreset must be a string/ },
+      { meta: { taskRef: 1 }, error: /taskRef must be a string/ },
     ]
 
     for (const [index, { meta, error }] of cases.entries()) {

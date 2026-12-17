@@ -159,7 +159,7 @@ describe('buildSessionHeader', () => {
 
   it('copies every supplied field and omits the absent ones', () => {
     const parent = brandString<SessionId>('parent')
-    const meta = { cwd: '/work', parentSession: parent, createdAt: 5, isSeeded: true, origin: 'subagent', delegationDepth: 2, agentPreset: 'general' } as const
+    const meta = { cwd: '/work', parentSession: parent, createdAt: 5, isSeeded: true, origin: 'subagent', delegationDepth: 2, agentPreset: 'general', taskRef: 'tasks.md#anchor' } as const
     expect(buildSessionHeader(id, meta)).toEqual({ version: SESSION_FORMAT_VERSION, id, ...meta })
     expect(Object.keys(buildSessionHeader(id, { createdAt: 5, cwd: '/work' })).sort())
       .toEqual(['createdAt', 'cwd', 'id', 'isSeeded', 'version'])
