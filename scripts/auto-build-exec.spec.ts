@@ -17,6 +17,11 @@
  * - **failout**: fd capture (files, not pipes), tail folding onto ONE journal
  *   line, success silence for `build-failed` (plus the deliberate `build-done`
  *   audit line), captures removed either way.
+ * - **gate defer (auto-build-exit2-defer-1217)**: exit 2 PLUS the heavy-io
+ *   gate's `deferred to the nightly window` marker is a benign queueing — it
+ *   lands `build-defer`, never `build-failed`/`build-done`, and the run still
+ *   exits 0; exit 2 without the marker and every other non-zero exit keep the
+ *   verbatim `build-failed` line (不吞真失败).
  * - **heartbeat (⑤③)**: while the execution period is held, `heartbeat` lines
  *   keep landing — a silent window is then an observed silence.
  * - **linked leg account (① linked 腿随迁; fire-preclaim-1207 根修)**: the
@@ -749,6 +754,77 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
     const fileLine = h.journalLines().find(line => line.includes('heartbeat elapsedSec='))
     expect(fileLine).toMatch(/^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] heartbeat elapsedSec=\d+ execution=period seq=\d+$/)
     expect(h.lines.at(-1)).toContain('build-done exit=0')
+  })
+
+  /* ── auto-build-exit2-defer-1217: exit 2 改标 build-defer（两路径夹具）───── */
+
+  // The gate's real defer text, verbatim as it lands in stderr (production
+  // reading: auto-build.log.old 2026-12-16T20:29:05Z–20:48:01Z, 20 行同形).
+  const GATE_DEFER_STDERR = [
+    '$ tsx scripts/heavy-io-gate.ts "tsx scripts/build.ts --scope artifacts"',
+    'heavy-io-gate: full-scan command deferred to the nightly window (S2): tsx scripts/build.ts --scope artifacts',
+    "  peak band violated for 'script:scripts/build.ts:artifacts': n=50 p95=2365",
+    '  queued append-only (no cancel op): C:\\Users\\mengx\\.dsh\\heavyio-nightly-queue.jsonl',
+  ].join('\n')
+
+  it('判据① gate defer (exit 2 + marker) → build-defer 行、无 build-failed、无 build-done、run=0', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    // The build never ran: stdout only carries pnpm's own exit-code echo.
+    writeFileSync(h.stdoutPath, '[ELIFECYCLE] Command failed with exit code 2.\n')
+    writeFileSync(h.stderrPath, `${GATE_DEFER_STDERR}\n`)
+    h.children[0]?.emitClose(2)
+    await expect(run).resolves.toBe(0)
+    const lines = h.journalLines()
+    const deferred = lines.find(line => line.includes('build-defer'))
+    expect(deferred).toBeDefined()
+    expect(deferred).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] build-defer exit=2 cmd=pnpm run build:artifacts && pnpm run build:check-split .+ seq=\d+$/,
+    )
+    expect(deferred).toContain('deferred to the nightly window (S2)')
+    expect(deferred).toContain('stdout-tail=[ELIFECYCLE] Command failed with exit code 2.')
+    expect(deferred).toContain('stderr-tail=')
+    expect(lines.some(line => line.includes('build-failed'))).toBe(false)
+    // Nothing was built — the `build-done` audit line must stay silent too.
+    expect(lines.some(line => line.includes('build-done'))).toBe(false)
+    expect(h.say).toHaveBeenCalledWith('auto-build-exec: build deferred exit=2')
+    expect(existsSync(h.stdoutPath)).toBe(false)
+    expect(existsSync(h.stderrPath)).toBe(false)
+  })
+
+  it('判据②a exit 2 WITHOUT the defer marker → 照旧 build-failed（exit 2 不一律豁免）', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    writeFileSync(h.stdoutPath, 'tsc boom\n')
+    writeFileSync(h.stderrPath, 'error TS6059: file missing, a REAL exit-2 failure\n')
+    h.children[0]?.emitClose(2)
+    await expect(run).resolves.toBe(1)
+    const lines = h.journalLines()
+    expect(lines.some(line => line.includes('build-defer'))).toBe(false)
+    const failed = lines.find(line => line.includes('build-failed'))
+    expect(failed).toBeDefined()
+    expect(failed).toContain('build-failed exit=2 ')
+    expect(failed).toContain('tsc boom')
+    expect(failed).toContain('error TS6059')
+  })
+
+  it('判据②b 其他非零退出（1）→ 照旧 build-failed、不吞真失败', async () => {
+    const h = failoutHarness()
+    const run = h.run()
+    await waitFor(() => h.launch.mock.calls.length === 1)
+    writeFileSync(h.stdoutPath, 'tier1-hold, build never started\n')
+    writeFileSync(h.stderrPath, '')
+    h.children[0]?.emitClose(1)
+    await expect(run).resolves.toBe(1)
+    const lines = h.journalLines()
+    expect(lines.some(line => line.includes('build-defer'))).toBe(false)
+    const failed = lines.find(line => line.includes('build-failed'))
+    expect(failed).toBeDefined()
+    expect(failed).toContain('build-failed exit=1 ')
+    expect(failed).toContain('tier1-hold')
+    // exit 7 对照 = 既有用例「folds a failed build's … ONE journal line」在场。
   })
 })
 

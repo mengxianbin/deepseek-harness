@@ -51,8 +51,11 @@
  *    §七 偏差 5).
  * 5. **Failout + heartbeat + seq journal.** Stdio is captured to files (fd
  *    redirection, not pipes — a pipe dying with us must not fail a live
- *    build), a non-zero exit folds both tails into ONE `build-failed` line,
- *    exit 0 stays silent; for the WHOLE execution period a `heartbeat` line
+ *    build), a non-zero exit folds both tails into ONE `build-failed` line
+ *    (a heavy-io gate DEFER — exit 2 plus the gate's marker — never ran the
+ *    build at all: it lands `build-defer` instead and the run still exits 0,
+ *    auto-build-exit2-defer-1217), exit 0 stays silent; for the WHOLE
+ *    execution period a `heartbeat` line
  *    lands every `heartbeatMs` (⑤③ — the kernel handle defines the period);
  *    every line rides the shared seq protocol (⑤) as `[exec]`.
  *
@@ -764,6 +767,26 @@ async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<
   return { kind: 'linked' }
 }
 
+/** The heavy-io gate's deferral marker (heavy-io-gate.ts prints
+ * `heavy-io-gate: full-scan command deferred to the nightly window (S…)` on
+ * stderr and exits 2 — the command was QUEUED, never run). */
+const GATE_DEFER_MARKER = 'deferred to the nightly window'
+
+/** Gate-defer detection needs BOTH readings: exit 2 alone would swallow a real
+ * exit-2 failure, the marker alone would swallow any build that happens to
+ * print the same words (auto-build-exit2-defer-1217 判据② 反向夹具钉死). The
+ * tails are the ones already folded for the journal — zero extra IO. */
+function isGateDefer(code: number | null, stdoutTail: string, stderrTail: string): boolean {
+  return code === 2
+    && (stdoutTail.includes(GATE_DEFER_MARKER) || stderrTail.includes(GATE_DEFER_MARKER))
+}
+
+/** `runOwnBuild`'s third outcome: a gate defer. Distinct from 0 (built) and 1
+ * (failed) so the close handler can journal `build-defer` without falling into
+ * the `build-done` audit branch; the caller still maps it to exit 0 (benign —
+ * `runAutoBuildExec` documents `0 = ran/deferred/owned elsewhere`). */
+const OWN_BUILD_DEFERRED = 2
+
 /** One gated own-tree build: failout capture, terminal journal line
  * (failout判据 4 verbatim). The period heartbeat lives in `runAutoBuildExec`. */
 async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
@@ -820,11 +843,29 @@ async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
       const stdoutTail = capture === undefined ? '' : foldTail(capture.stdoutPath)
       const stderrTail = capture === undefined ? '' : foldTail(capture.stderrPath)
       if (capture !== undefined) removeCapture(capture.stdoutPath, capture.stderrPath)
-      o.journal(`build-failed exit=${code ?? 'null'} cmd=${command} stdout-tail=${stdoutTail} stderr-tail=${stderrTail}`)
+      const tails = `stdout-tail=${stdoutTail} stderr-tail=${stderrTail}`
+      // Gate defer (auto-build-exit2-defer-1217): the gate queued the build for
+      // the nightly window instead of running it — a benign deferral, so it is
+      // journaled as `build-defer` and the run exits 0 (which keeps the
+      // watchdog's kick-failed alarm chain out of it). Everything else keeps
+      // the verbatim `build-failed` line — no real failure is ever swallowed.
+      if (isGateDefer(code, stdoutTail, stderrTail)) {
+        o.journal(`build-defer exit=${code ?? 'null'} cmd=${command} ${tails}`)
+        o.say(`auto-build-exec: build deferred exit=${code ?? 'null'}`)
+        done(OWN_BUILD_DEFERRED)
+        return
+      }
+      o.journal(`build-failed exit=${code ?? 'null'} cmd=${command} ${tails}`)
       o.say(`auto-build-exec: build failed exit=${code ?? 'null'}`)
       done(1)
     })
   })
+  if (exit === OWN_BUILD_DEFERRED) {
+    // The `build-defer` line above IS the terminal record: no `build-done`
+    // (nothing was built — that audit line would be a false green) and no
+    // second terminal line.
+    return 0
+  }
   if (exit === 0) {
     o.journal(`build-done exit=0 cmd=${command}`)
     o.say('auto-build-exec: build done')
