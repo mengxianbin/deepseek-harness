@@ -896,6 +896,25 @@ describe('AskQuestionRow', () => {
     expect(screen.getByRole('button', { name: '第 8 轮 · 问 2 · 提问' })).toBeTruthy()
   })
 
+  it('prints the question span ahead of the title and each number ahead of its stem (ask-question-number-1216)', () => {
+    const outline: readonly TurnOutlineEntry[] = [{
+      turn: 8, seq: SessionSeq(3), prompt: 'pick a lane', response: '', interventions: [],
+      issuedAsks: [{ callId: 'c2', qCount: 1 }, { callId: 'c1', qCount: 3 }],
+    }]
+    const { container } = render(<AskQuestionRow {...rowProps(
+      resultNode(READABLE_ARGS, PENDING_RESULT),
+      { answerable: ['c1'], turnOutline: outline },
+    )} />)
+    // c1 is the second card of turn 8, after a one-question c2: its three
+    // questions are 问 2–问 4. The row title carries the span, and every stem
+    // carries the number the reader points at — the address a batch of
+    // look-alike questions is distinguished by.
+    expect(screen.getByText('第 8 轮 · 问 2–问 4 · 提问')).toBeTruthy()
+    const badges = Array.from(container.querySelectorAll('[data-question-badge]'))
+      .map(badge => badge.textContent)
+    expect(badges).toEqual(['第 8 轮 · 问 2', '第 8 轮 · 问 3', '第 8 轮 · 问 4'])
+  })
+
   it('leaves the row title alone when the outline has no record of the call', () => {
     render(<AskQuestionRow {...rowProps(resultNode(READABLE_ARGS, PENDING_RESULT), { answerable: ['c1'] })} />)
     expect(screen.getByText('提问')).toBeTruthy()

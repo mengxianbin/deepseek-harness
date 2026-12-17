@@ -11,7 +11,7 @@ import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/questions-parse
 // printed number is derived from the log, never from a surface this card owns.
 // Source-leaf import (same shape as questions-parse.ts above): a browser bundle
 // inlines the pure helper instead of requesting a shared module-table row.
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
+import { askCardOrdinal, askQuestionRange } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -139,6 +139,16 @@ export function AskQuestionRow({
     view => (view === undefined ? undefined : askCardOrdinal(view, callId)),
     (a, b) => a?.turn === b?.turn && a?.ordinal === b?.ordinal,
   )
+  // The number the reader points at each QUESTION with (ask-question-number-1216):
+  // the card's span among its Turn's questions, derived from the same outline
+  // at the same time. Same object-with-equality selector shape as above; a
+  // span the outline cannot derive stays `undefined` and the row degrades to
+  // the card ordinal.
+  const range = useProjection(
+    'turnOutline',
+    view => (view === undefined ? undefined : askQuestionRange(view, callId)),
+    (a, b) => a?.turn === b?.turn && a?.from === b?.from && a?.to === b?.to,
+  )
   // The `userQuestions` projection lists exactly the timed calls that can still
   // take an answer — the running ones and the ones the agent continued past —
   // so it, not the recorded result, decides whether an answer is still on
@@ -255,7 +265,7 @@ export function AskQuestionRow({
   // or absent argument record leaves only the raw record itself to fall back on.
   if (questionRow && questions.length > 0) return (
     <QuestionToolRow t={t} summary={summary} state={state} inspect={inspect}
-      questions={questions} hint={hint} ordinal={ordinal} />
+      questions={questions} hint={hint} ordinal={ordinal} range={range} />
   )
   return (
     <ToolRow

@@ -16,7 +16,7 @@ import { classifyComposerEnter } from '@deepseek-ai/dsh-client-shortcuts/client'
 // renumber a card the reader has already matched to its question. Source-leaf
 // import: the pure helper is inlined into this bundle (see INLINE_SAFE), since
 // session-turn-outline is a plain library, not a module-table row.
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
+import { askCardOrdinal, askQuestionRange } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
 import { planReviewOf, type QuestionAnswer, type QuestionCardSnapshot, type QuestionComposerProps } from './contract/slots.ts'
 import type { PendingQuestion } from './contract/slots.ts'
 import type { QuestionDraftAnswer, QuestionDraftProgress } from './draft-store.ts'
@@ -205,6 +205,27 @@ function QuestionFlow({
       : askCardOrdinal(view, pending.callId)),
     (a, b) => a?.turn === b?.turn && a?.ordinal === b?.ordinal,
   )
+  // ask-question-number-1216: the number each QUESTION carries — this card's
+  // span among its Turn's questions — read from the same outline with the
+  // same object-with-equality selector shape. A span the outline cannot
+  // derive stays `undefined` and the eyebrow degrades to the card ordinal.
+  const range = useProjection(
+    'turnOutline',
+    view => (view === undefined || pending.callId === undefined
+      ? undefined
+      : askQuestionRange(view, pending.callId)),
+    (a, b) => a?.turn === b?.turn && a?.from === b?.from && a?.to === b?.to,
+  )
+  // What the eyebrow prints: the question span first (one-question cards print
+  // the single number), the card ordinal when the count never reached this
+  // log, nothing when the outline holds no record at all.
+  const printedNumber = range !== undefined
+    ? (range.from === range.to
+      ? t('ask.questionOrdinal', { turn: range.turn, ordinal: range.from })
+      : t('ask.cardRange', { turn: range.turn, from: range.from, to: range.to }))
+    : (ordinal !== undefined
+      ? t('ask.cardOrdinal', { turn: ordinal.turn, ordinal: ordinal.ordinal })
+      : undefined)
   const markdownLabels = useMemo(() => ({
     code: { copyLabel: t('copy'), copiedLabel: t('copied'), toolbarLabels: { codeLabel: t('codeBlock.title'), wrapLabel: t('codeBlock.wrap'), unwrapLabel: t('codeBlock.unwrap') } },
     footnotes: t('markdown.footnotes'),
@@ -838,10 +859,12 @@ function QuestionFlow({
             <div className={css.headingBlock}>
               {/* The card's own number rides the eyebrow, ahead of whatever the
                   agent headed the set with: the reader matches a number, not a
-                  stem, when two pending cards ask alike. */}
-              {ordinal !== undefined && (
+                  stem, when two pending cards ask alike. ask-question-number-1216:
+                  that number is now the QUESTION span when the outline derives
+                  one, so the reader addresses the question being answered. */}
+              {printedNumber !== undefined && (
                 <div className={css.eyebrow} data-question-ordinal>
-                  {t('ask.cardOrdinal', { turn: ordinal.turn, ordinal: ordinal.ordinal })}
+                  {printedNumber}
                 </div>
               )}
               {question.header !== undefined && <div className={css.eyebrow}>{question.header}</div>}
@@ -1072,7 +1095,12 @@ function QuestionFlow({
                 >
                   <IconChevronLeftOutlineRegular />
                 </button>
-                <span className={css.progress}>{index + 1} / {questions.length}</span>
+                <span className={css.progress}>
+                  {/* ask-question-number-1216: the current question's own number
+                      leads the pager, so the answer being given has an address. */}
+                  {range !== undefined && `${t('ask.questionOrdinal', { turn: range.turn, ordinal: range.from + index })} · `}
+                  {index + 1} / {questions.length}
+                </span>
                 <button
                   type="button" className={css.iconButton} aria-label={t('nav.next')}
                   disabled={index === questions.length - 1 || busy !== null}
