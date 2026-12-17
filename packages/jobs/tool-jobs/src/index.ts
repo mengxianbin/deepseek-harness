@@ -19,6 +19,8 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
+import { JobError, jobSpoolPath } from '@deepseek-ai/dsh-jobs'
+import { promises as fs } from 'node:fs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-projection'
@@ -206,6 +208,46 @@ function visibleOutputLimit(ctx: Context, exec: ToolExecution): number | undefin
   const jobId = (exec.arguments as { job_id?: unknown } | null | undefined)?.job_id
   if (typeof jobId !== 'string' || jobId.length === 0) return undefined
   return ctx.jobs.list(exec.agent?.id).find(job => job.id === jobId)?.outputLimitBytes
+}
+
+/** Largest spool tail a recovery read returns; the file itself stays on disk untouched. */
+const SPOOL_TAIL_BYTES = 64 * 1024
+
+/**
+ * Job ids are `kind-uuidhex`; this shape gate runs at the filesystem boundary
+ * so a model-authored id can never walk out of the spool directory.
+ */
+const SPOOL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * Read the bounded tail of a restart-orphaned job's spool file: one seek and
+ * one read, never a scan of the whole file. A file over the bound yields its
+ * last bytes behind a marker; a missing or unreadable file — and any id that
+ * fails the shape gate — reads as no spool at all.
+ * @param id - the job id whose spool file to recover.
+ * @returns the tail text, or undefined when no readable spool exists.
+ */
+async function readSpoolTail(id: JobId): Promise<string | undefined> {
+  if (!SPOOL_ID_RE.test(id)) return undefined
+  const path = jobSpoolPath(id)
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined
+  try {
+    handle = await fs.open(path, 'r')
+    const stat = await handle.stat()
+    const from = Math.max(0, stat.size - SPOOL_TAIL_BYTES)
+    const buffer = Buffer.alloc(stat.size - from)
+    if (buffer.length > 0) await handle.read(buffer, 0, buffer.length, from)
+    // A cut inside a code point would garble the first character; continuation
+    // bytes at the front mean exactly that, so advance past them.
+    let start = 0
+    while (start < buffer.length && ((buffer[start] as number) & 0xC0) === 0x80) start += 1
+    const text = buffer.subarray(start).toString('utf8')
+    return from > 0 ? `[spool: showing the last ${SPOOL_TAIL_BYTES} bytes]\n${text}` : text
+  } catch {
+    return undefined
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => {})
+  }
 }
 
 /** Validate the non-empty constraint that ParameterSchemaSpec cannot express. */
@@ -594,6 +636,29 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           body.job.detail = body.job.detail === undefined ? releasedBy : `${body.job.detail}; ${releasedBy}`
         }
         return body
+      } catch (error) {
+        // A restart severs the registry: the id is gone, but a host killed
+        // mid-run leaves the job's spool file on disk. The bounded tail read
+        // recovers it; every failure — no file, unreadable file, hostile id —
+        // falls through to the original JOB_NOT_FOUND, so the spool stays a
+        // recovery aid, not a contract.
+        if (error instanceof JobError && error.code === 'JOB_NOT_FOUND') {
+          const tail = await readSpoolTail(id)
+          if (tail !== undefined) {
+            return {
+              text: tail,
+              job: {
+                id,
+                kind: 'unknown',
+                label: 'lost in a host restart',
+                status: 'killed' as const,
+                detail: 'outcome unknown after a host restart; last output recovered from spool',
+                startedAt: 0,
+              },
+            }
+          }
+        }
+        throw error
       } finally {
         endReleasedRead?.()
       }
