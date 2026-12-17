@@ -20,6 +20,7 @@ import {
   fullcheckTicketStatus,
   inNightlyWindow,
   isFullColdCommand,
+  isNonEssentialCommand,
   isProcessAlive,
   readHeavyIoLock,
   releaseHeavyIoLock,
@@ -1132,7 +1133,7 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     await mkdir(root, { recursive: true })
     const git = (args: readonly string[], cwd = root): void => {
       const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
-      if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${String(result.stderr)}`)
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
     }
     git(['init', '-q'])
     git(['-c', 'user.email=spec@example.com', '-c', 'user.name=spec', 'commit', '-q', '--allow-empty', '-m', 'init'])
@@ -1384,6 +1385,137 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
       rmSync(history, { force: true })
       rmSync(metrics, { force: true })
       rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  // ── N1 非刚需 backstop（nightly-defer-expand-1215 · 判据② 准入负例 ≥3）──
+
+  it('classifies the non-essential blacklist v1 (4 rows + essential escapes)', () => {
+    // 1 fast 全扫 → N1；带 spec/test 路径 = targeted dev-loop 刚需不列
+    expect(isNonEssentialCommand('vitest run --config vitest.fast.config.ts')).toBe('vitest-fast-bare')
+    expect(isNonEssentialCommand('pnpm run build:native-system && vitest run --config vitest.fast.config.ts')).toBe('vitest-fast-bare')
+    expect(isNonEssentialCommand('vitest run --config vitest.fast.config.ts src/foo.spec.ts')).toBeUndefined()
+    // 2 web 扫 → N1；快照刷新（提交链）与 e2e 专项不列
+    expect(isNonEssentialCommand('vitest run --config vitest.web.config.ts')).toBe('vitest-web-scan')
+    expect(isNonEssentialCommand('DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts')).toBeUndefined()
+    expect(isNonEssentialCommand('vitest run --config vitest.web.config.ts e2e/login.spec.ts')).toBeUndefined()
+    // 3 run-oxlint.ts 多目录扫 → N1；staged 提交反馈与裸 `.`（S1 已管）不列
+    expect(isNonEssentialCommand('tsx scripts/run-oxlint.ts ui-conversation ui-user-questions')).toBe('oxlint-multi-dir')
+    expect(isNonEssentialCommand('run-oxlint.ts --config .oxlintrc.staged.json --fix scripts/a.ts')).toBeUndefined()
+    expect(isNonEssentialCommand('run-oxlint.ts .')).toBeUndefined()
+    // 4 pnpm exec oxlint <path…> 目录扫 → N1；无位置参不列
+    expect(isNonEssentialCommand('pnpm exec oxlint packages/dsh-task-fsm')).toBe('oxlint-dir-scan')
+    expect(isNonEssentialCommand('pnpm exec oxlint --version')).toBeUndefined()
+    // 黑名单外 = 刚需（反例「刚需也拦」钉死：今天语义一字不变）
+    expect(isNonEssentialCommand('pnpm run typecheck:split')).toBeUndefined()
+    expect(isNonEssentialCommand('node -e "process.exit(7)"')).toBeUndefined()
+  })
+
+  it('defers a non-essential daytime form with N1 (backstop after S1/S2 admit; queue ledger + nightly-defer line)', async () => {
+    const name = `fs-n1-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      const output = `${result.stdout}${result.stderr}`
+      expect(output).toContain('deferred to the nightly window (N1)')
+      expect(output).toContain('N1 backstop')
+      // 排队前 defer：锁从未被取、命令从未被跑。
+      expect(existsSync(directory)).toBe(false)
+      expect(readFileSync(history, 'utf8')).toMatch(/ nightly-defer pid=\d+ .*signal=N1 .*cmd=node -e /)
+      expect(readFileSync(history, 'utf8')).not.toContain(' acquire ')
+      // N1 与 S2/S3/S4 同队列同形（渲染路径复用，队列账零新形）。
+      const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
+      expect(queued.signal).toBe('N1')
+      expect(queued.command).toContain('vitest run --config vitest.fast.config.ts')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  it('keeps an essential (targeted) form on the queue path — blacklist miss = today’s semantics', async () => {
+    const name = `fs-n1-essential-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts src/foo.spec.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+      expect(text).not.toContain(' refused ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a non-essential form with a valid fullcheck ticket (N1 escape hatch = 票)', async () => {
+    const name = `fs-n1-ticket-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const ticket = writeTicket(name)
+    try {
+      // Real clock (no NOW pin) — same trap as the S3 ticket case above: a pinned
+      // past `noon` would judge the fresh fixture ticket as future-dated/invalid.
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLCHECK_TICKET: ticket,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(ticket, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a non-essential form inside the nightly window (夜里就是给它们的)', async () => {
+    const name = `fs-n1-window-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: nightly,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
     }
   }, 90_000)
 })
