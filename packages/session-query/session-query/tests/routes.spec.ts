@@ -5,7 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   SESSION_QUERY_IDS_MAX,
   SESSION_QUERY_PATH,
-  SESSION_QUERY_TASKREF_MAX,
+  SESSION_QUERY_META_VALUE_MAX,
   makeSessionQueryHandler,
   registerSessionQueryRoute,
   resolveSessionQueryRouteFaces,
@@ -119,7 +119,7 @@ async function call(
 
 describe('narrow session query route', () => {
   it('serves the list mode from online sessions only and pre-excludes archived ids at enumeration', async () => {
-    const live = header('session-live', { cwd: 'D:\\work', taskRef: 'tasks.md#anchor' })
+    const live = header('session-live', { cwd: 'D:\\work', extensions: { taskRef: 'tasks.md#anchor' } })
     const other = header('session-other', { origin: 'subagent' })
     const archivedId = 'session-arch'
     const { faces, seenExclude } = makeFaces({
@@ -134,8 +134,8 @@ describe('narrow session query route', () => {
     // The archived id reaches the listing as an exclusion, never as a row.
     expect([...(seenExclude[0] ?? [])]).toEqual([brandString<SessionId>(archivedId)])
     expect(payload.rows).toEqual([
-      { id: 'session-live', cwd: 'D:\\work', origin: null, running: true, archived: false, taskRef: 'tasks.md#anchor' },
-      { id: 'session-other', cwd: null, origin: 'subagent', running: false, archived: false, taskRef: null },
+      { id: 'session-live', cwd: 'D:\\work', origin: null, running: true, archived: false, extensions: { taskRef: 'tasks.md#anchor' } },
+      { id: 'session-other', cwd: null, origin: 'subagent', running: false, archived: false, extensions: {} },
     ])
   })
 
@@ -150,7 +150,7 @@ describe('narrow session query route', () => {
     const { status, payload } = await call(faces, { url: SESSION_QUERY_PATH })
     expect(status).toBe(200)
     expect(payload.rows).toEqual([
-      { id: archivedId, cwd: 'D:\\work', origin: null, running: true, archived: true, taskRef: null },
+      { id: archivedId, cwd: 'D:\\work', origin: null, running: true, archived: true, extensions: {} },
     ])
   })
 
@@ -167,23 +167,23 @@ describe('narrow session query route', () => {
     // The bound-but-archived id is present with archived:true; the unknown id
     // is absent from rows — the two "not found" answers stay distinguishable.
     expect(payload.rows).toEqual([
-      { id: archivedId, cwd: 'D:\\work', origin: null, running: false, archived: true, taskRef: null },
+      { id: archivedId, cwd: 'D:\\work', origin: null, running: false, archived: true, extensions: {} },
     ])
   })
 
-  it('answers the taskRef mode with bound rows, archived included', async () => {
+  it('answers the extension-meta mode with bound rows, archived included', async () => {
     const bound = 'session-bound'
     const boundArchived = 'session-bound-archived'
     const { faces } = makeFaces({
       headers: [
-        header(bound, { taskRef: 'tasks.md#anchor' }),
-        header(boundArchived, { taskRef: 'tasks.md#anchor' }),
-        header('session-other', { taskRef: 'tasks.md#other' }),
+        header(bound, { extensions: { taskRef: 'tasks.md#anchor' } }),
+        header(boundArchived, { extensions: { taskRef: 'tasks.md#anchor' } }),
+        header('session-other', { extensions: { taskRef: 'tasks.md#other' } }),
       ],
       archived: [boundArchived],
     })
     const { status, payload } = await call(faces, {
-      url: `${SESSION_QUERY_PATH}?taskRef=${encodeURIComponent('tasks.md#anchor')}`,
+      url: `${SESSION_QUERY_PATH}?meta.taskRef=${encodeURIComponent('tasks.md#anchor')}`,
     })
     expect(status).toBe(200)
     expect(payload.rows?.map(row => [row.id, row.archived])).toEqual([
@@ -194,10 +194,11 @@ describe('narrow session query route', () => {
 
   it.each([
     ['an unknown parameter', `${SESSION_QUERY_PATH}?fresh=1`],
-    ['both lookups combined', `${SESSION_QUERY_PATH}?ids=session-a&taskRef=x`],
+    ['both lookups combined', `${SESSION_QUERY_PATH}?ids=session-a&meta.taskRef=x`],
     ['an empty ids list', `${SESSION_QUERY_PATH}?ids=`],
     ['a malformed id', `${SESSION_QUERY_PATH}?ids=../../etc`],
-    ['an empty taskRef', `${SESSION_QUERY_PATH}?taskRef=`],
+    ['an empty meta value', `${SESSION_QUERY_PATH}?meta.taskRef=`],
+    ['a bare meta prefix', `${SESSION_QUERY_PATH}?meta.=`],
   ])('refuses %s with 400', async (_label, url) => {
     const { faces } = makeFaces()
     const { status, payload } = await call(faces, { url })
@@ -298,10 +299,10 @@ describe('narrow session query route', () => {
     }
   })
 
-  it(`refuses a taskRef longer than ${String(SESSION_QUERY_TASKREF_MAX)} with 400`, async () => {
+  it(`refuses a meta value longer than ${String(SESSION_QUERY_META_VALUE_MAX)} with 400`, async () => {
     const { faces } = makeFaces()
-    const long = 'x'.repeat(SESSION_QUERY_TASKREF_MAX + 1)
-    const { status, payload } = await call(faces, { url: `${SESSION_QUERY_PATH}?taskRef=${long}` })
+    const long = 'x'.repeat(SESSION_QUERY_META_VALUE_MAX + 1)
+    const { status, payload } = await call(faces, { url: `${SESSION_QUERY_PATH}?meta.taskRef=${long}` })
     expect(status).toBe(400)
     expect(payload.error).toContain('exceeds')
   })
@@ -413,7 +414,7 @@ describe('resolveSessionQueryRouteFaces', () => {
   // must win in headerById, the live answer must win in allHeaders.
   const bothRegistry = header('session-both', { cwd: 'D:\\registry' })
   const bothLive = header('session-both', { cwd: 'D:\\live' })
-  const stored = header('session-stored', { taskRef: 'tasks.md#anchor' })
+  const stored = header('session-stored', { extensions: { taskRef: 'tasks.md#anchor' } })
   const arch = header('session-arch')
 
   function serviceCtx(options: { sessions?: boolean; agents?: boolean } = {}): { get(name: string): unknown } {

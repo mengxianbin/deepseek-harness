@@ -1460,15 +1460,15 @@ describe('SessionStore', () => {
     })
   })
 
-  it('attaches taskRef from meta to the header and omits it when not supplied', async () => {
+  it('attaches extensions from meta to the header and omits them when not supplied', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     const bound = ctx.sessions.create(brandString<SessionId>('bound'), {
-      meta: { taskRef: 'content/tech/ai/dsh/tasks.md#anchor' },
+      meta: { extensions: { taskRef: 'content/tech/ai/dsh/tasks.md#anchor' } },
     })
-    expect(bound.header.taskRef).toBe('content/tech/ai/dsh/tasks.md#anchor')
+    expect(bound.header.extensions).toEqual({ taskRef: 'content/tech/ai/dsh/tasks.md#anchor' })
     const unbound = ctx.sessions.create(brandString<SessionId>('unbound'))
-    expect(unbound.header).not.toHaveProperty('taskRef')
+    expect(unbound.header).not.toHaveProperty('extensions')
   })
 
   it('rejects non-JSON and invalid scalar session metadata', async () => {
@@ -1488,7 +1488,12 @@ describe('SessionStore', () => {
       { meta: { delegationDepth: 0.5 }, error: /delegationDepth must be a non-negative safe integer/ },
       { meta: { delegationDepth: -1 }, error: /delegationDepth must be a non-negative safe integer/ },
       { meta: { agentPreset: 1 }, error: /agentPreset must be a string/ },
-      { meta: { taskRef: 1 }, error: /taskRef must be a string/ },
+      { meta: { extensions: 'nope' }, error: /extensions must be a record/ },
+      { meta: { extensions: ['k'] }, error: /extensions must be a record/ },
+      { meta: { extensions: { k: 1 } }, error: /extensions values must be strings/ },
+      { meta: { extensions: { '': 'v' } }, error: /extensions key must be 1\.\.64 characters/ },
+      { meta: { extensions: { k: 'x'.repeat(501) } }, error: /extensions value must not exceed 500 characters/ },
+      { meta: { extensions: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v'])) }, error: /at most 16 entries/ },
     ]
 
     for (const [index, { meta, error }] of cases.entries()) {

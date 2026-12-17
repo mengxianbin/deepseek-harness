@@ -195,6 +195,7 @@ export class SessionCommandController {
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+        ...(request.extensions === undefined ? {} : { extensions: request.extensions }),
         ...(workspace === undefined ? {} : {
           attach: async (session) => {
             try {

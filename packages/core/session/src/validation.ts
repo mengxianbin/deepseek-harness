@@ -7,7 +7,7 @@
 import { isAbsolute } from 'node:path'
 import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Message } from '@deepseek-ai/dsh-llm'
-import { SESSION_FORMAT_VERSION, SessionLogOffset } from './types.ts'
+import { SESSION_EXTENSIONS_COUNT_MAX, SESSION_EXTENSIONS_KEY_MAX, SESSION_EXTENSIONS_VALUE_MAX, SESSION_FORMAT_VERSION, SessionLogOffset } from './types.ts'
 import type { SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeedEventState, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData } from './surface.ts'
 import type { SessionMessageProjection } from './surface.ts'
@@ -54,8 +54,26 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   if (record.agentPreset !== undefined && typeof record.agentPreset !== 'string') {
     throw new Error('session header agentPreset must be a string')
   }
-  if (record.taskRef !== undefined && typeof record.taskRef !== 'string') {
-    throw new Error('session header taskRef must be a string')
+  if (record.extensions !== undefined) {
+    if (record.extensions === null || typeof record.extensions !== 'object' || Array.isArray(record.extensions)) {
+      throw new Error('session header extensions must be a record')
+    }
+    const extKeys = Object.keys(record.extensions)
+    if (extKeys.length > SESSION_EXTENSIONS_COUNT_MAX) {
+      throw new Error(`session header extensions must hold at most ${String(SESSION_EXTENSIONS_COUNT_MAX)} entries`)
+    }
+    for (const extKey of extKeys) {
+      if (extKey.length === 0 || extKey.length > SESSION_EXTENSIONS_KEY_MAX) {
+        throw new Error(`session header extensions key must be 1..${String(SESSION_EXTENSIONS_KEY_MAX)} characters`)
+      }
+      const extValue = (record.extensions as Record<string, unknown>)[extKey]
+      if (typeof extValue !== 'string') {
+        throw new Error('session header extensions values must be strings')
+      }
+      if (extValue.length > SESSION_EXTENSIONS_VALUE_MAX) {
+        throw new Error(`session header extensions value must not exceed ${String(SESSION_EXTENSIONS_VALUE_MAX)} characters`)
+      }
+    }
   }
   return deepFreeze(record as unknown as SessionHeader)
 }
@@ -569,6 +587,8 @@ export function buildSessionHeader(id: SessionId, meta?: SessionHeaderMeta): Ses
     ...meta?.origin === undefined ? {} : { origin: meta.origin },
     ...meta?.delegationDepth === undefined ? {} : { delegationDepth: meta.delegationDepth },
     ...meta?.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset },
-    ...meta?.taskRef === undefined ? {} : { taskRef: meta.taskRef },
+    // Reference, not spread: a non-record must reach header validation intact
+    // (spreading a string would silently turn it into index keys).
+    ...meta?.extensions === undefined ? {} : { extensions: meta.extensions },
   }
 }

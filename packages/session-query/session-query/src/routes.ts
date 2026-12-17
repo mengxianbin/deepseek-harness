@@ -1,12 +1,14 @@
 /**
  * The narrow HTTP face over the session query service: online sessions by
- * default, bounded by-id and by-taskRef lookups, and no full-corpus mode. The
+ * default, bounded by-id and by-extension-meta (`?meta.<key>=<value>`)
+ * lookups, and no full-corpus mode. The
  * host registers it from {@link SessionQueryEngine} so a loopback Python
  * caller — the worktree reaper — reads session liveness without the archive
- * plugin's full inventory (native-session-http-1216 P1).
+ * plugin's full inventory (native-session-http-1216 P1; extension shape =
+ * session-ext-area-design-1217).
  *
  * The response carries only the liveness columns (`id`, `cwd`, `origin`,
- * `running`, `archived`, `taskRef`); titles, sizes and projection hints stay
+ * `running`, `archived`, `extensions`); titles, sizes and projection hints stay
  * out of this wire. Read failures answer 4xx/5xx and never an empty success,
  * so a caller can tell "the id is unknown" (rows omit it) from "the read
  * failed" (non-200) — the distinction the reaper's fail-closed gate needs.
@@ -15,6 +17,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { SESSION_EXTENSIONS_KEY_MAX, SESSION_EXTENSIONS_VALUE_MAX } from '@deepseek-ai/dsh-session'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Absolute registration path for the narrow listing and lookup route. */
@@ -23,8 +26,11 @@ export const SESSION_QUERY_PATH = '/api/session.query'
 /** Largest accepted `?ids=` list: a by-id read stays O(k) against this cap. */
 export const SESSION_QUERY_IDS_MAX = 64
 
-/** Longest accepted `?taskRef=` value; a binding anchor is short, never a blob. */
-export const SESSION_QUERY_TASKREF_MAX = 500
+/** Longest accepted `?meta.<key>=` value; a binding anchor is short, never a blob. */
+export const SESSION_QUERY_META_VALUE_MAX = SESSION_EXTENSIONS_VALUE_MAX
+
+/** Longest accepted `?meta.<key>` key name. */
+export const SESSION_QUERY_META_KEY_MAX = SESSION_EXTENSIONS_KEY_MAX
 
 /** One response row: the liveness columns, never the display-heavy ones. */
 export interface SessionQueryRow {
@@ -33,7 +39,8 @@ export interface SessionQueryRow {
   readonly origin: 'subagent' | null
   readonly running: boolean
   readonly archived: boolean
-  readonly taskRef: string | null
+  /** The session's extension key-values (session-ext-area-design-1217); `{}` when absent. */
+  readonly extensions: Readonly<Record<string, string>>
 }
 
 /**
@@ -62,7 +69,7 @@ export interface SessionQueryRouteFaces {
   headerById(id: SessionId): SessionHeader | undefined
   /**
    * Every header the host knows (stored index merged with live sessions,
-   * live wins), for the taskRef scan. One in-memory pass, no I/O.
+   * live wins), for the extension-meta scan. One in-memory pass, no I/O.
    */
   allHeaders(): Iterable<SessionHeader>
   /** Durably archived ids. */
@@ -141,34 +148,49 @@ class RouteInputError extends Error {}
 type QueryMode =
   | { readonly kind: 'list' }
   | { readonly kind: 'ids'; readonly ids: readonly SessionId[] }
-  | { readonly kind: 'taskRef'; readonly taskRef: string }
+  | { readonly kind: 'meta'; readonly key: string; readonly value: string }
 
 const SESSION_ID_PATTERN = /^session-[0-9A-Za-z-]{1,120}$/
+
+/** Prefix naming one extension-meta filter: `?meta.<key>=<value>`. */
+const META_PREFIX = 'meta.'
 
 /**
  * Parse the query string against the mode whitelist.
  * @param search - the raw query string including its leading `?`, if any.
  * @returns the single mode the request asked for.
- * @throws {RouteInputError} on any parameter outside `ids` / `taskRef`, on
- * combining both, or on a value failing its bound — a whitelist, not a filter.
+ * @throws {RouteInputError} on any parameter outside `ids` / `meta.<key>`, on
+ * combining both, on more than one meta filter, or on a value failing its
+ * bound — a whitelist, not a filter.
  */
 function parseQueryMode(search: string): QueryMode {
   const params = new URLSearchParams(search)
+  const metaKeys: string[] = []
   for (const key of params.keys()) {
-    if (key !== 'ids' && key !== 'taskRef') throw new RouteInputError(`unknown parameter: ${key}`)
+    if (key === 'ids') continue
+    if (key.startsWith(META_PREFIX) && key.length > META_PREFIX.length) {
+      metaKeys.push(key)
+      continue
+    }
+    throw new RouteInputError(`unknown parameter: ${key}`)
   }
   // Read both values first: `has` then `get ?? ''` would leave a `??` right
   // arm no request can reach (has ⇒ get answers), a dead branch the per-file
   // coverage gate rightly refuses.
   const idsRaw = params.get('ids')
-  const taskRefRaw = params.get('taskRef')
-  if (idsRaw !== null && taskRefRaw !== null) throw new RouteInputError('ids and taskRef are mutually exclusive')
-  if (taskRefRaw !== null) {
-    if (taskRefRaw.length === 0) throw new RouteInputError('taskRef must not be empty')
-    if (taskRefRaw.length > SESSION_QUERY_TASKREF_MAX) {
-      throw new RouteInputError(`taskRef exceeds ${String(SESSION_QUERY_TASKREF_MAX)} characters`)
+  if (idsRaw !== null && metaKeys.length > 0) throw new RouteInputError('ids and meta filters are mutually exclusive')
+  if (metaKeys.length > 1) throw new RouteInputError('at most one meta filter per request')
+  if (metaKeys.length === 1) {
+    const key = metaKeys[0].slice(META_PREFIX.length)
+    if (key.length > SESSION_QUERY_META_KEY_MAX) {
+      throw new RouteInputError(`meta key exceeds ${String(SESSION_QUERY_META_KEY_MAX)} characters`)
     }
-    return { kind: 'taskRef', taskRef: taskRefRaw }
+    const value = params.get(metaKeys[0]) ?? ''
+    if (value.length === 0) throw new RouteInputError('meta value must not be empty')
+    if (value.length > SESSION_QUERY_META_VALUE_MAX) {
+      throw new RouteInputError(`meta value exceeds ${String(SESSION_QUERY_META_VALUE_MAX)} characters`)
+    }
+    return { kind: 'meta', key, value }
   }
   if (idsRaw !== null) {
     if (idsRaw.length === 0) throw new RouteInputError('ids must not be empty')
@@ -204,7 +226,7 @@ function toRow(header: SessionHeader, archived: boolean, running: boolean): Sess
     origin: header.origin ?? null,
     running,
     archived,
-    taskRef: header.taskRef ?? null,
+    extensions: header.extensions ?? {},
   }
 }
 
@@ -273,9 +295,9 @@ export function makeSessionQueryHandler(
           rows.push(toRow(header, archived.has(id), faces.isRunning(id)))
         }
       } else {
-        // taskRef mode is one in-memory pass over the header index.
+        // Extension-meta mode is one in-memory pass over the header index.
         for (const header of faces.allHeaders()) {
-          if (header.taskRef !== mode.taskRef) continue
+          if (header.extensions?.[mode.key] !== mode.value) continue
           rows.push(toRow(header, archived.has(header.id), faces.isRunning(header.id)))
         }
       }

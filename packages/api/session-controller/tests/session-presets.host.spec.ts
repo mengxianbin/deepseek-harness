@@ -257,6 +257,19 @@ describe('session.create Agent preset identity', () => {
 
     expect(ctx.sessions.get(brandString<SessionId>('s6'))?.header.agentPreset).toBeUndefined()
   })
+
+  it('records caller-supplied extension key-values on a new Session header', async () => {
+    const { ctx, remote } = await harness({ presets: ['standard'] })
+
+    await remote.create({ sessionId: brandString<SessionId>('ext1'), extensions: { taskRef: 'content/tech/ai/dsh/tasks.md#anchor' } })
+
+    expect(ctx.sessions.get(brandString<SessionId>('ext1'))?.header.extensions)
+      .toEqual({ taskRef: 'content/tech/ai/dsh/tasks.md#anchor' })
+
+    await remote.create({ sessionId: brandString<SessionId>('ext2') })
+
+    expect(ctx.sessions.get(brandString<SessionId>('ext2'))?.header.extensions).toBeUndefined()
+  })
 })
 
 describe('session.create reuse of a live blank Session', () => {
