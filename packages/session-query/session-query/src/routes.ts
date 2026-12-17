@@ -181,11 +181,14 @@ function parseQueryMode(search: string): QueryMode {
   if (idsRaw !== null && metaKeys.length > 0) throw new RouteInputError('ids and meta filters are mutually exclusive')
   if (metaKeys.length > 1) throw new RouteInputError('at most one meta filter per request')
   if (metaKeys.length === 1) {
-    const key = metaKeys[0].slice(META_PREFIX.length)
+    // `length === 1` above plus the `> 1` refusal make this element defined;
+    // binding it first keeps the indexed read out of the strict-null path.
+    const metaKey = metaKeys[0] as string
+    const key = metaKey.slice(META_PREFIX.length)
     if (key.length > SESSION_QUERY_META_KEY_MAX) {
       throw new RouteInputError(`meta key exceeds ${String(SESSION_QUERY_META_KEY_MAX)} characters`)
     }
-    const value = params.get(metaKeys[0]) ?? ''
+    const value = params.get(metaKey) ?? ''
     if (value.length === 0) throw new RouteInputError('meta value must not be empty')
     if (value.length > SESSION_QUERY_META_VALUE_MAX) {
       throw new RouteInputError(`meta value exceeds ${String(SESSION_QUERY_META_VALUE_MAX)} characters`)
