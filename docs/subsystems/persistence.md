@@ -466,4 +466,25 @@ abstract list(options?: SessionPersistenceListOptions): Promise<readonly Session
 Types: [SessionId](core.md)
 
 Source: [`packages/session/session-persistence/src/index.ts`](../../packages/session/session-persistence/src/index.ts)
+
+<a id="ctxsessionwritelane--sessionwritelaneservice"></a>
+
+### `ctx.sessionWriteLane` — `SessionWriteLaneService`
+
+The registered service shape consumers probe through `ctx.get`.
+
+```ts cordis-catalog
+/**
+ * Serialize one operation on one session's log (FIFO per id) with the
+ * lifecycle wait described in the module header.
+ * @param sessionId - the session to write (or read) through the lane.
+ * @param ops - the live-path and cold-path callbacks.
+ * @returns whatever the executed callback returns.
+ */
+withSessionWrite<T>(sessionId: SessionId, ops: SessionWriteOps<T>): Promise<T>
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/session/session-persistence/src/write-lane.ts`](../../packages/session/session-persistence/src/write-lane.ts)
 <!-- END GENERATED cordis-surface -->

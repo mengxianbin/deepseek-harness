@@ -8,6 +8,7 @@ import { TIMED_WAIT_PARAMETER } from '@deepseek-ai/dsh-user-questions'
 import type {
   AskUserQuestionAnswer, AskUserQuestionRequestEvent,
 } from '@deepseek-ai/dsh-user-questions/types'
+import { createAnswerContentCarrier } from './answer-content.ts'
 
 function validateTimeout(timeout: number): number {
   if (timeout !== -1 && (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483)) {
@@ -126,6 +127,11 @@ function answerResult(result: AskUserQuestionAnswer): ToolAnswerResult {
  */
 export function registerTimedAskUser(ctx: Context, timeout = 120): void {
   const defaultTimeout = validateTimeout(timeout)
+  // ask-answer-attachments-1216: an answer's attachments are admitted while
+  // `execute` runs and installed on this call's tool result by the projector,
+  // so the in-time answer's carrier (the tool result) presents them the way an
+  // ordinary message with attachments does.
+  const contentCarrier = createAnswerContentCarrier(ctx)
   /* jscpd:ignore-start -- The timed schema intentionally shares question fields with the legacy tool. */
   ctx.tools.register(defineTool({
     name: 'ask_user_question',
@@ -218,6 +224,10 @@ export function registerTimedAskUser(ctx: Context, timeout = 120): void {
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
+    // ask-answer-attachments-1216: the admitted blocks of this answer's
+    // attachments ride in front of the rendered envelope; a call without them
+    // (and an error result) projects nothing.
+    projectContent: contentCarrier.projectContent,
     async execute(args, exec) {
       const timeout = validateTimeout(args.timeout ?? defaultTimeout)
       validateQuestionIds(args.questions)
@@ -234,12 +244,14 @@ export function registerTimedAskUser(ctx: Context, timeout = 120): void {
           exec.concludeTurn()
           return { ...result, message: pendingNotice }
         }
+        await contentCarrier.retain(exec.agent, exec.callId, result)
         return answerResult(result)
       }
       // `wait` without `timed`: this tool's indefinite form still keys the
       // Client card by call id, so the UI can reopen a closed panel from the
       // tool call. The legacy tool keeps its unkeyed request.
       const result = await ctx.userQuestions.ask({ ...request, wait: { callId: exec.callId } })
+      await contentCarrier.retain(exec.agent, exec.callId, result)
       return answerResult(result)
     },
   }))

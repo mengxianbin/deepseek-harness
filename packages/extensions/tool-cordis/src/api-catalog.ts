@@ -4076,6 +4076,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'sessionWriteLane',
+    summary: 'The registered service shape consumers probe through `ctx.get`.',
+    description: 'The registered service shape consumers probe through `ctx.get`.',
+    methods: [
+      {
+        signature: 'withSessionWrite<T>(sessionId: SessionId, ops: SessionWriteOps<T>): Promise<T>',
+        description: 'Serialize one operation on one session\'s log (FIFO per id) with the lifecycle wait described in the module header.',
+        parameters: [{ name: 'sessionId', description: 'the session to write (or read) through the lane.' }, { name: 'ops', description: 'the live-path and cold-path callbacks.' }],
+        returns: 'whatever the executed callback returns.',
+      },
+    ],
+  },
+  {
     key: 'settings',
     summary: 'Project Config schemas into forms and own optional instance-level UI policy.',
     description: 'Project Config schemas into forms and own optional instance-level UI policy.',
@@ -5096,11 +5109,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: '`ctx.userQuestions`: validation plus the scoped answerer waterfall.',
     methods: [
       {
-        signature: '@Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean',
+        signature: '@Remote async answer( agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer, sources?: readonly AskUserQuestionAnswerAttachmentSource[], ): Promise<boolean>',
         description: 'Answer a continued question. The reply is steered into the agent as a user message whose source names the call; that message is also the record that closes the question in the projection.\n\nThe only call this method can answer is one the projection lists as `continued` on this Session, and it steers a user message into the running turn, so it speaks for the person the Session runs for. A LiveShare reader reaches it through the Session read role, which is safe only while an approval question cannot become `continued`: the projection tracks only calls made under the timed `ask_user_question` schema, and a call becomes `continued` only by returning the pending result a timed wait produces (or, for PTC, a pending dispatch) or by resume repair recording `TOOL_OUTCOME_UNKNOWN` for a call the process never finished. Plan review (`plan-review`) and the CUA approvals (`approval`) reach `ctx.userQuestions.ask` without a `wait` and without a `timeout`, so their result is a settled answer, an abort, or a failure, never a pending result, and they stay out of the projection. A future approval surface must keep asking without `wait`/`timeout`, or it must gain its own owner-only gate; giving it a timed form makes an approval answerable by a share viewer.',
-        parameters: [{ name: 'agent', description: 'Live root agent for the owning Session.' }, { name: 'callId', description: 'Continued question identity.' }, { name: 'answer', description: 'Complete structured answer batch, one item per question of the call.' }],
-        returns: 'Whether the question is still continued (`false` when this Session lists no such continued call, or its composition carries no Session projections); an accepted reply stays queued until the agent admits its user message.',
-        throws: ['{UserQuestionError} `BAD_ANSWER` when the batch does not name each question of the call exactly once, or `REPLY_QUEUED` when a reply is already waiting for admission.'],
+        parameters: [{ name: 'agent', description: 'Live root agent for the owning Session.' }, { name: 'callId', description: 'Continued question identity.' }, { name: 'answer', description: 'Complete structured answer batch, one item per question of the call; its wire-only `content` (when present) is resolved and admitted into the reply message this call builds (ask-answer-attachments-1216), so the answer text and its attachments leave as ONE message.' }, { name: 'sources', description: 'Wire-only attachment sources to materialize into stored paths (ask-attach-producer-1212): a single-question batch only, recorded on `answers[0]`. Stored attachments come only from these sources — client-supplied `attachments` on the batch are replaced when sources arrive and dropped when they do not.' }],
+        returns: 'Resolves to whether the question is still continued (`false` when this Session lists no such continued call, or its composition carries no Session projections); an accepted reply stays queued until the agent admits its user message.',
+        throws: ['{UserQuestionError} `BAD_ANSWER` when the batch does not name each question of the call exactly once, when `sources` meet a batch that is not exactly one question, or when `content` cites a file receipt this Session did not upload; `REPLY_QUEUED` when a reply is already waiting for admission. Rejects with the attachment service\'s `AttachmentError` when `answer.content` is refused, before any reply is queued.'],
+      },
+      {
+        signature: 'async resolveAnswerContent( agent: Agent, content: readonly AskUserQuestionAnswerContentPart[] | undefined, ): Promise<readonly AttachmentAdmissionPart[]>',
+        description: 'Resolve the wire-only content one answer carries on its message face (ask-answer-attachments-1216) into parts `ctx.attachments` can admit, so the reply this call builds carries the attachments beside the answer text and the send stays ONE message.\n\nFile parts arrive as the opaque receipts the composer\'s upload already staged — the only file vocabulary the wire carries — and are resolved against THIS Agent\'s own staged uploads first, exactly as `session/prompt` resolves them, so the attachment service\'s rule that "a wire caller can never cite an attachment it did not upload" holds on this face too. An image part is then checked against the current model\'s input modalities the same way `session/prompt` checks an ordinary message, so a model that cannot read images refuses the answer before anything is settled instead of failing the turn that follows it.\n\nA resolved receipt is left staged rather than bound and retired: this path has no prompt request id and no retry window (`REPLY_QUEUED` already guards a second reply), the staged entry is session-scoped and tiny, and leaving it staged lets a re-send of the same draft resolve again instead of failing as unstaged.',
+        parameters: [{ name: 'agent', description: 'Live root agent whose staged uploads and model answer for this content.' }, { name: 'content', description: 'Wire-only content the answer carries, if any.' }],
+        returns: 'The resolved admission parts in message order; empty when the answer carries none.',
+        throws: ['{UserQuestionError} `BAD_ANSWER` when a file receipt is unknown to this Session, or the current model refuses image input.'],
       },
       {
         signature: '@Remote({ mode: \'stream\' }) async *attachWait(agent: Agent, callId: ToolCallId, signal: AbortSignal): AsyncIterable<{ remainingMs: number }>',
@@ -5765,6 +5785,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A command was registered or unregistered.',
     description: 'A command was registered or unregistered. This is an unfiltered registry notification because a global or scoped change may affect any UI view. Observer failures are contained and cannot veto the registry mutation.',
     parameters: [],
+  },
+  {
+    name: 'compaction/after-summary',
+    mode: 'parallel',
+    signature: '\'compaction/after-summary\'(payload: CompactionAfterSummaryPayload): void | Promise<void>',
+    summary: 'The transaction committed its summary, replacement, and closing marker: the `PostCompact` hook window, before the entry path returns and the next request runs.',
+    description: 'The transaction committed its summary, replacement, and closing marker: the `PostCompact` hook window, before the entry path returns and the next request runs. Listener failures are logged by the backend and never fail the transaction.',
+    parameters: [{ name: 'payload', description: '.summary - summary content blocks the transaction committed.' }],
+  },
+  {
+    name: 'compaction/before-summary',
+    mode: 'parallel',
+    signature: '\'compaction/before-summary\'(payload: CompactionBeforeSummaryPayload): void | Promise<void>',
+    summary: 'The transaction committed its `compaction/start` marker and is about to ask the summarizer: the `PreCompact` hook window.',
+    description: 'The transaction committed its `compaction/start` marker and is about to ask the summarizer: the `PreCompact` hook window. Awaited before the summary call starts, so a listener records state that compaction is about to replace. Listener failures are logged by the backend and never fail the transaction.',
+    parameters: [{ name: 'payload', description: '.signal - compaction cancellation signal, when the entry path supplied one.' }],
   },
   {
     name: 'compaction/summary-error',
@@ -6652,11 +6688,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AskUserQuestionAnswer',
-    declaration: 'export interface AskUserQuestionAnswer {\n    answers: AskUserQuestionAnswerItem[];\n    note?: string;\n}',
+    declaration: 'export interface AskUserQuestionAnswer {\n    answers: AskUserQuestionAnswerItem[];\n    note?: string;\n    content?: readonly AskUserQuestionAnswerContentPart[];\n}',
   },
   {
     name: 'AskUserQuestionAnswerAttachment',
     declaration: 'export interface AskUserQuestionAnswerAttachment {\n    path: string;\n    name?: string;\n    mimeType?: string;\n}',
+  },
+  {
+    name: 'AskUserQuestionAnswerAttachmentSource',
+    declaration: 'export type AskUserQuestionAnswerAttachmentSource = {\n    type: \'image\';\n    mediaType: \'image/png\' | \'image/jpeg\' | \'image/webp\' | \'image/gif\';\n    data: string;\n    name?: string;\n};',
+  },
+  {
+    name: 'AskUserQuestionAnswerContentPart',
+    declaration: 'export type AskUserQuestionAnswerContentPart = PromptContentPart | {\n    readonly type: \'file\';\n    readonly receiptId: string;\n};',
   },
   {
     name: 'AskUserQuestionAnswerItem',
@@ -7051,8 +7095,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type CommandSubmitAttachment = ({\n    readonly type: \'image\';\n} & EncodedImageAttachment) | {\n    readonly type: \'file\';\n    readonly receiptId: string;\n};',
   },
   {
+    name: 'CompactionAfterSummaryPayload',
+    declaration: 'export interface CompactionAfterSummaryPayload extends CompactionBeforeSummaryPayload {\n    summary: ContentBlock[];\n}',
+  },
+  {
     name: 'CompactionAgentContext',
     declaration: 'export interface CompactionAgentContext {\n    session: Session;\n    options: {\n        provider?: string;\n        model?: string;\n    };\n}',
+  },
+  {
+    name: 'CompactionBeforeSummaryPayload',
+    declaration: 'export interface CompactionBeforeSummaryPayload {\n    session: Session;\n    compactionId: CompactionId;\n    turn: number | null;\n    trigger: \'manual\' | \'auto\';\n    signal?: AbortSignal;\n}',
   },
   {
     name: 'CompactionId',
@@ -10595,6 +10647,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionWorkspacePathApplication = NativeFileApplication;',
   },
   {
+    name: 'SessionWriteOps',
+    declaration: 'export interface SessionWriteOps<T> {\n    live(session: Session): T | Promise<T>;\n    cold(open: (access?: SessionAccess) => Promise<SessionHandle>): Promise<T>;\n}',
+  },
+  {
     name: 'SetRelayRequest',
     declaration: 'export interface SetRelayRequest {\n    readonly relayUrl: string | null;\n}',
   },
@@ -11524,7 +11580,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TurnEndReasonMap',
-    declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n        gate?: string;\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
+    declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n        gate?: string;\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n        closedAt?: number;\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
   },
   {
     name: 'TurnStartInput',
