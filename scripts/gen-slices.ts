@@ -282,6 +282,8 @@ const AUGMENTATION_SEEDS: Record<string, readonly string[]> = {
     'packages/client/ui-sidebar/src/client/contract/slots.ts', // sidebar.settings/toggle.badge（shell TS2345×8 + SettingsRoot wide TS2375）
     'packages/client/ui-sidebar-documentpreview/src/client/index.ts', // NavigationParams {line}（navigation TS2345）
     'packages/client/ui-user-questions/src/client/contract/slots.ts', // SessionPendingInteractionMap['question'] → PendingApproval（status TS2352×2）
+    'packages/client/ui-settings-account/src/client/index.ts', // 12-18 LocaleNamespaceMap（原 403 撞键行并集并入）
+    'packages/client/resources/src/client/index.ts', // 12-18 useResource 族（同上）
   ],
   'tsconfig.split.client.12.json': [
     'packages/client/ui-plugin-manager/src/client/slot-contract.ts', // 'plugins.add.actions'（apply TS2345×2）
@@ -333,6 +335,9 @@ const AUGMENTATION_SEEDS: Record<string, readonly string[]> = {
     'packages/client/ui-sidebar-browser/src/client/index.ts', // TabParamsMap 'browser: {url?}'
     'packages/client/ui-trajectory/src/client/trajectory-contract.ts', // useTrajectory（attachment+workflow-run）
     'packages/client/ui-tool/src/client/contract/slots.ts', // skill-row useDisclosure（round-1 client.4 同片绿证）
+    'packages/client/ui-workflow-run/src/client/index.ts', // 12-18 NS（原 404 撞键行并集并入）
+    'packages/client/resources/src/client/index.ts', // 12-18 useResource（同上）
+    'packages/client/ui-session-status/src/client/index.ts', // 12-18 NS（同上）
   ],
   // ---- r5 五轮红片补种（2026-12-05 absorb 红 2 确诊 = 再拆斩断声明合并）----
   // 病根：r4 建 client.16 时种子未镜像进本表 → 五轮对半再拆 genSeeds 取空，增补源
@@ -384,6 +389,29 @@ const AUGMENTATION_SEEDS: Record<string, readonly string[]> = {
     'scripts/shipped-locales.ts',
     'packages/client/ui-slots/src/index.ts',
   ],
+  // ---- 2026-12-18 拆半残余补种（r6g 中止取证 → 按 absorb 残余错误逐点定位，只增不减） ----
+  // 45：Context.timeline 增强在 timeline/src/storage.ts（对偶半片 88 拿走了它）。
+  'tsconfig.split.pkg-tests.45.json': ['packages/experimental/timeline/src/storage.ts'],
+  // 88：LlmRequestPurposeMap['timeline-report'] 的 declare 在 timeline/src/summary.ts（parent 靠闭包吃进、拆半散失）。
+  'tsconfig.split.pkg-tests.88.json': ['packages/experimental/timeline/src/summary.ts'],
+  // 52/63：MessageSourceMap['test'] 的 declare 在 session.spec / surface.spec（双供方齐补）。
+  'tsconfig.split.pkg-tests.52.json': ['packages/core/session/tests/session.spec.ts', 'packages/core/session/tests/surface.spec.ts'],
+  'tsconfig.split.pkg-tests.63.json': ['packages/core/session/tests/session.spec.ts', 'packages/core/session/tests/surface.spec.ts'],
+  // 132 毒种墓碑（2026-12-18 实测）：deepseek-llm-api-extensions/src/types.ts 一度作为
+  // 「接口源」种子加入，实测参与即让 extensions.spec.ts 的 declare module 根增强失效
+  //（同配置带它红 7 / 去它绿 0，其余字段逐字全同）——禁回填，判据 = 冷验对照。
+  'tsconfig.split.pkg-tests.132.json': [],
+  // web-e2e.6：Context.clientModules 增强车辆 = runtime-roster.ts（与既有 web-e2e.2 同方）。
+  'tsconfig.split.web-e2e.6.json': ['apps/cli/tests/profiles/web/tests/runtime-roster.ts'],
+  // ---- 2026-12-18 client 残余 9 片补种（absorb 报告 16 残余的 client 面：LocaleNamespaceMap /
+  // GlobalStandardProps.useResource / 槽位注册三族，按报错包名逐点定位 = client.1 既有种子同款） ----
+  'tsconfig.split.client.15.json': ['packages/client/resources/src/client/index.ts', 'packages/client/locale/src/client/index.ts', 'packages/client/ui-permission-presets/src/client/index.ts', 'packages/client/ui-plan/src/client/index.ts', 'packages/client/ui-plugin-recommendations/src/client/index.ts', 'packages/client/ui-plugin-recommendations/src/client/locales.ts'],
+  'tsconfig.split.client.17.json': ['packages/client/ui-attachment/src/client/index.ts', 'packages/client/ui-entry-customization/src/client/index.ts', 'packages/client/ui-chat/src/client/contract/slots.ts', 'packages/client/ui-attachment/src/client/labels.ts', 'packages/client/ui-slots/src/index.ts', 'packages/client/ui-plan/src/client/index.ts', 'packages/client/ui-conversation/src/client/apply.ts', 'packages/client/ui-reference/src/client/FileReference.tsx', 'packages/client/ui-sidebar/src/client/contract/slots.ts', 'packages/client/ui-sidebar/src/client/index.ts', 'packages/client/ui-plugin-manager/src/client/index.ts', 'packages/client/ui-user-questions/src/client/contract/slots.ts', 'packages/client/ui-entry-customization/src/client/EntryMenuContent.tsx'],
+  'tsconfig.split.client.19.json': ['packages/client/ui-jobs/src/client/index.ts', 'packages/client/ui-jobs/src/client/locales.ts', 'packages/client/ui-model-selection/src/client/index.ts', 'packages/client/ui-model-selection/src/client/locales.ts', 'packages/client/ui-plugin-manager/src/client/slot-contract.ts', 'packages/client/ui-sidebar/src/client/contract/slots.ts', 'packages/client/ui-sidebar-right/src/client/contract/slots.ts'],
+  'tsconfig.split.client.20.json': ['packages/client/ui-plugin-manager/src/client/index.ts', 'packages/client/ui-settings-subagent/src/client/index.ts', 'packages/client/ui-settings-subagent/src/client/locales.ts'],
+  'tsconfig.split.client.22.json': ['packages/client/ui-creation-recommendations/src/client/index.ts'],
+  'tsconfig.split.client.25.json': ['packages/client/ui-model-selection/src/client/index.ts', 'packages/client/ui-session-panel/src/client/index.ts', 'packages/client/ui-sidebar-browser/src/client/index.ts', 'packages/client/ui-sidebar-browser/src/client/locales.ts', 'packages/client/ui-model-selection/src/client/locales.ts'],
+  'tsconfig.split.client.27.json': ['packages/client/ui-schedule/src/client/index.ts', 'packages/client/ui-workspace/src/client/index.ts'],
 }
 
 /** 取某片的种子（去重、保持表序；未列 = 无种子）。 */
