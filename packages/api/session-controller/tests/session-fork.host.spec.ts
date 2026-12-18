@@ -2,9 +2,9 @@
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
@@ -243,6 +243,48 @@ describe('sessions.fork', () => {
       const untagged = await (await remote(ctx)).fork({ sessionId: source.id, allowMigration: false })
       if (!untagged.ok) throw untagged.error
       expect(readLedger()[untagged.value.sessionId]).toMatchObject({ source: 'host', entry: 'unknown' })
+    } finally {
+      await ctx.fiber.dispose()
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the fork audit ledger bounded to the newest rows', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'fork-audit-cap-'))
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    const ledgerPath = join(home, 'fork-audit', 'fork-ledger.json')
+    // Over-fill past the cap so the next fork has to evict: the OLDEST rows
+    // go, the newest survivors and the fresh fork stay.
+    const preExisting: Record<string, { forkedAt: number; parentSession: string; source: string; entry: string; recordedAt: number }> = {}
+    for (let index = 0; index < 520; index++) {
+      preExisting[`aged-${String(index)}`] = {
+        forkedAt: 1_000 + index, parentSession: 'aged-parent', source: 'host', entry: 'aged', recordedAt: 1_000 + index,
+      }
+    }
+    mkdirSync(dirname(ledgerPath), { recursive: true })
+    writeFileSync(ledgerPath, `${JSON.stringify({ version: 1, entries: preExisting })}\n`, 'utf8')
+    const ctx = await composed()
+    try {
+      const source = ctx.sessions.create(sid('cap-source'), { meta: { cwd: '/proj' } })
+      source.append('turn/start', { turn: 1 })
+      source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+        stat: vi.fn(() => Promise.reject(new Error('unexpected metadata read'))),
+      }) as never)
+
+      const forked = await (await remote(ctx)).fork({ sessionId: source.id, allowMigration: false, entry: 'menu' })
+      if (!forked.ok) throw forked.error
+
+      const parsed = JSON.parse(readFileSync(ledgerPath, 'utf8')) as { entries?: Record<string, unknown> }
+      const entries = parsed.entries ?? {}
+      // 520 + 1 new = 521 rows in, cap 500 out: the 21 oldest age out.
+      expect(Object.keys(entries)).toHaveLength(500)
+      expect(entries[forked.value.sessionId]).toBeDefined()
+      expect(entries['aged-0']).toBeUndefined()
+      expect(entries['aged-21']).toBeDefined()
     } finally {
       await ctx.fiber.dispose()
       if (previousHome === undefined) delete process.env.DSH_HOME
