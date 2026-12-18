@@ -42,6 +42,12 @@ const MODE = webSnapshotMode()
 const CANCELLED_SEED_ID = 'ask-question-cancelled-row-web-e2e'
 const LATE_ANSWERED_SEED_ID = 'ask-question-late-answered-row-web-e2e'
 const QUEUED_SEED_ID = 'ask-question-queued-row-web-e2e'
+// FORK(testweb-fixture-pollution): the shipped preset gates `tool-bash` off on
+// win32 (the recorded fixture carries the `bash` surface) and leaves `tool-skill`
+// on, so the runtime publishes a machine skill-catalog frame — the refresh
+// write-back then refuses to bake it (scaffold.ts stableSessionFixture).
+// Same overlay the other 36 recorded web scenarios pin; see its header.
+const CATALOG_OVERLAY = fileURLToPath(new URL('./no-runtime-skill-catalog.overlay.yml', import.meta.url))
 
 // The composer's own growth cap, in text lines (QuestionComposer.module.css
 // .fieldMirror). Asserted as TEXT lines, not as a box height: the two variants
@@ -354,7 +360,9 @@ describe('web e2e: resident question composer round trip', () => {
 
   beforeAll(async () => {
     if (MODE !== 'record') hostClock = pinHostClock()
-    scaffold = await launchWebScaffold(MODE === 'record' ? {} : { replayFixture: FIXTURE, paceMs: 15, compareReplaySession: true })
+    scaffold = await launchWebScaffold(MODE === 'record'
+      ? { extraOverlayPath: CATALOG_OVERLAY }
+      : { replayFixture: FIXTURE, paceMs: 15, compareReplaySession: true, extraOverlayPath: CATALOG_OVERLAY })
     // The answer field's slash menu completes against the session's skill
     // catalog, fetched at scope birth — seed the entry before the page opens.
     // Replay only: record mode keeps the catalog the recording recorded.

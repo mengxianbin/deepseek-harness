@@ -18,7 +18,9 @@
  * the identity-gated change feed pushes only when a served value changes.
  * The fold also numbers the asks a Turn issued (in `tool/call` order) so the
  * transcript row and the answer composer can print a within-Turn card
- * ordinal — ask-card-number-1214.
+ * ordinal — ask-card-number-1214 — and stamps each issued card with the
+ * number of questions it asked, so those same readers can number the
+ * questions themselves — ask-question-number-1216.
  *
  * @module @deepseek-ai/dsh-session-turn-outline/projection
  */
@@ -52,6 +54,10 @@ const INTERVENTION_LIMIT = 64
 const ISSUED_ASK_LIMIT = 64
 /** Largest ask `arguments` the fold parses for a preview; larger payloads read as `''`. */
 const ASK_ARGUMENTS_LIMIT = 8192
+/** Largest ask `arguments` the fold parses to count its questions; larger payloads read as unknown. */
+const ASK_COUNT_LIMIT = 65536
+/** Largest question count one issued card may carry on the wire; an out-of-range count reads as unknown. */
+const ASK_QUESTION_MAX = 1024
 
 type MessageContent = SessionEvent<'user/message'>['data']['content']
 
@@ -112,6 +118,31 @@ function askPreview(raw: unknown): string {
   return typeof text === 'string' ? clip(text, INTERVENTION_PREVIEW_LIMIT) : ''
 }
 
+/**
+ * The number of questions an ask tool's `arguments` carries, so the fold can
+ * stamp each issued card with the count its readers need to number the
+ * questions themselves (ask-question-number-1216). Model-supplied JSON is
+ * parsed only inside a size bound and only to read one array's length; a
+ * payload too large to bound, malformed JSON, or an out-of-range count reads
+ * as `undefined` — the reader then stops the question ladder at that card
+ * instead of inventing a count.
+ * @param raw - the `tool/call` `arguments` payload.
+ * @returns the question count, or `undefined` when it cannot be derived.
+ */
+function askQuestionCount(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || raw.length > ASK_COUNT_LIMIT) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const questions: unknown = (parsed as { questions?: unknown }).questions
+  if (!Array.isArray(questions)) return undefined
+  return questions.length >= 1 && questions.length <= ASK_QUESTION_MAX ? questions.length : undefined
+}
+
 const turnOutlineInterventionsSchema: ZodType<readonly TurnOutlineIntervention[]> = z.array(z.object({
   seq: z.number().int().nonnegative().transform(SessionSeq),
   kind: z.enum(['question', 'input']),
@@ -126,6 +157,7 @@ const turnOutlineEntriesSchema: ZodType<readonly TurnOutlineEntry[]> = z.array(z
   interventions: turnOutlineInterventionsSchema,
   issuedAsks: z.array(z.object({
     callId: z.string().max(256),
+    qCount: z.number().int().min(1).max(ASK_QUESTION_MAX).optional(),
   }).strict()).max(ISSUED_ASK_LIMIT),
 }).strict()).superRefine((turns, context) => {
   let previous = -1
@@ -152,17 +184,26 @@ const EMPTY_OUTLINE: TurnOutlineState = { turns: [], draft: '', pendingAsks: [] 
 /**
  * Number one issued ask on the newest turn: the card ordinal is assigned at
  * issue time, so an answer landing later — or never — never renumbers a card
- * the reader has already matched to its question. A call that outlived its
+ * the reader has already matched to its question. The card's question count
+ * rides the same issue-time stamp (ask-question-number-1216); it is absent
+ * when the arguments could not be read, and that absence is recorded as-is —
+ * the reader degrades rather than the fold guessing. A call that outlived its
  * Turn, or the same `callId` logged twice, lands on no entry.
  */
-function withIssuedAsk(state: TurnOutlineState, callId: string, turn: number | undefined): TurnOutlineState {
+function withIssuedAsk(
+  state: TurnOutlineState,
+  callId: string,
+  turn: number | undefined,
+  qCount: number | undefined,
+): TurnOutlineState {
   const last = state.turns.at(-1)
   if (last === undefined || (turn !== undefined && last.turn !== turn)) return state
   if (last.issuedAsks.length >= ISSUED_ASK_LIMIT) return state
   if (last.issuedAsks.some(issued => issued.callId === callId)) return state
+  const issued = qCount === undefined ? { callId } : { callId, qCount }
   return {
     ...state,
-    turns: [...state.turns.slice(0, -1), { ...last, issuedAsks: [...last.issuedAsks, { callId }] }],
+    turns: [...state.turns.slice(0, -1), { ...last, issuedAsks: [...last.issuedAsks, issued] }],
   }
 }
 
@@ -186,7 +227,7 @@ function withIntervention(
 /** The `turnOutline` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
 export const turnOutlineProjectionDefinition = {
   key: 'turnOutline',
-  stateVersion: 5,
+  stateVersion: 6,
   stateSchema: turnOutlineStateSchema,
   init: () => EMPTY_OUTLINE,
   apply: (state, event) => {
@@ -242,8 +283,9 @@ export const turnOutlineProjectionDefinition = {
         const callId = String(event.data.callId)
         // The card's within-Turn ordinal is assigned HERE, at issue time: an
         // answer that lands later (or never) must not renumber a card the
-        // reader has already matched to its question.
-        const issued = withIssuedAsk(state, callId, event.data.turn)
+        // reader has already matched to its question. The question count is
+        // read from the same arguments at the same instant.
+        const issued = withIssuedAsk(state, callId, event.data.turn, askQuestionCount(event.data.arguments))
         if (issued.pendingAsks.some(pending => pending.callId === callId)) return issued
         const entry = { callId, preview: askPreview(event.data.arguments) }
         return { ...issued, pendingAsks: [...issued.pendingAsks, entry].slice(-PENDING_ASK_LIMIT) }

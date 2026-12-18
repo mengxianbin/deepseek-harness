@@ -9,7 +9,9 @@
  * nothing and a late answer marks its own message — so the identity-gated
  * change feed pushes when — and only when — a served value changes. The asks
  * a Turn issued are numbered at issue time (ask-card-number-1214), so the card
- * ordinal never moves with the answers. Narrow fold paths with fabricated
+ * ordinal never moves with the answers, and each issued card carries its
+ * question count so those readers can number the questions themselves
+ * (ask-question-number-1216). Narrow fold paths with fabricated
  * envelopes (non-human sources, regressive turn numbers, outlived results,
  * out-of-Turn and over-cap asks) run against the exported definition directly.
  */
@@ -22,7 +24,7 @@ import SessionStore, { type SessionId, SessionLogOffset, SessionSeq } from '@dee
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as SessionTurnOutlinePlugin from '@deepseek-ai/dsh-session-turn-outline'
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
+import { askCardOrdinal, askQuestionRange } from '@deepseek-ai/dsh-session-turn-outline/client'
 import { turnOutlineProjectionDefinition } from '@deepseek-ai/dsh-session-turn-outline/src/projection.ts'
 import type { TurnOutlineEntry, TurnOutlineState } from '@deepseek-ai/dsh-session-turn-outline/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -123,7 +125,7 @@ describe('turn outline projection unit', () => {
     const { ctx, session } = await harness(true)
     expect(outlineOf(ctx, session)).toEqual([])
     expect(ctx.sessionProjections.checkpoint(session).turnOutline)
-      .toEqual({ ver: 5, seq: -1, val: { turns: [], draft: '', pendingAsks: [] } })
+      .toEqual({ ver: 6, seq: -1, val: { turns: [], draft: '', pendingAsks: [] } })
   })
 
   it('folds each turn with its boundary seq, first prompt, turn-end response, and later inputs', async () => {
@@ -375,7 +377,7 @@ describe('turn outline projection unit', () => {
     const askSeq = appendAsk(session, 1, 'call-open', '{"questions":[{"id":"q0","question":"Still deciding?"}]}')
     expect(changes).toEqual([boundarySeq, promptSeq, askSeq])
     expect(outlineOf(ctx, session)[0]?.interventions).toEqual([])
-    expect(outlineOf(ctx, session)[0]?.issuedAsks).toEqual([{ callId: 'call-open' }])
+    expect(outlineOf(ctx, session)[0]?.issuedAsks).toEqual([{ callId: 'call-open', qCount: 1 }])
   })
 
   it('marks no result that was never a decision request', async () => {
@@ -484,8 +486,10 @@ describe('turn outline projection unit', () => {
     appendPrompt(session, 'second')
     appendAsk(session, 2, 'call-c', '{"questions":[{"id":"q0","question":"C?"}]}')
     const entries = outlineOf(ctx, session)
-    expect(entries[0]?.issuedAsks).toEqual([{ callId: 'call-a' }, { callId: 'call-b' }])
-    expect(entries[1]?.issuedAsks).toEqual([{ callId: 'call-c' }])
+    expect(entries[0]?.issuedAsks).toEqual([
+      { callId: 'call-a', qCount: 1 }, { callId: 'call-b', qCount: 1 },
+    ])
+    expect(entries[1]?.issuedAsks).toEqual([{ callId: 'call-c', qCount: 1 }])
     expect(askCardOrdinal(entries, 'call-a')).toEqual({ turn: 1, ordinal: 1 })
     expect(askCardOrdinal(entries, 'call-b')).toEqual({ turn: 1, ordinal: 2 })
     expect(askCardOrdinal(entries, 'call-c')).toEqual({ turn: 2, ordinal: 1 })
@@ -522,7 +526,9 @@ describe('turn outline projection unit', () => {
     // The unanswered call and the interrupted one each consumed a number, and
     // the later call's number follows issue order — never the answer order.
     expect(entries[0]?.issuedAsks).toEqual([
-      { callId: 'call-open' }, { callId: 'call-cut' }, { callId: 'call-after' },
+      { callId: 'call-open', qCount: 1 },
+      { callId: 'call-cut', qCount: 1 },
+      { callId: 'call-after', qCount: 1 },
     ])
     expect(askCardOrdinal(entries, 'call-after')).toEqual({ turn: 1, ordinal: 3 })
     expect(entries[0]?.interventions).toEqual([])
@@ -581,5 +587,94 @@ describe('turn outline projection unit', () => {
     const applied = def.apply(base, call)
     expect(applied.turns[0]?.issuedAsks).toEqual([])
     expect(applied.turns).toBe(base.turns)
+  })
+
+  it('stamps each issued card with its question count and numbers the questions across cards', async () => {
+    const { ctx, session } = await harness(true)
+    session.append('turn/start', { turn: 1 })
+    appendPrompt(session, 'choose')
+    appendAsk(session, 1, 'call-pair', '{"questions":[{"id":"q0","question":"A?"},{"id":"q1","question":"B?"}]}')
+    appendAsk(session, 1, 'call-single', '{"questions":[{"id":"q0","question":"C?"}]}')
+    appendAsk(session, 1, 'call-bad', 'not json at all')
+    appendAsk(session, 1, 'call-after-bad', '{"questions":[{"id":"q0","question":"D?"}]}')
+    const entries = outlineOf(ctx, session)
+    // The count rides the issue-time stamp; unreadable arguments record as
+    // NO count — the absence is the fact, never a guessed number.
+    expect(entries[0]?.issuedAsks).toEqual([
+      { callId: 'call-pair', qCount: 2 },
+      { callId: 'call-single', qCount: 1 },
+      { callId: 'call-bad' },
+      { callId: 'call-after-bad', qCount: 1 },
+    ])
+    // The question ladder runs card by card within the Turn: two questions,
+    // then the third…
+    expect(askQuestionRange(entries, 'call-pair')).toEqual({ turn: 1, from: 1, to: 2 })
+    expect(askQuestionRange(entries, 'call-single')).toEqual({ turn: 1, from: 3, to: 3 })
+    // …and stops at the card whose arguments could not be read: nothing after
+    // it inherits a number that might be wrong, while the card ordinals keep
+    // working as the fallback ladder.
+    expect(askQuestionRange(entries, 'call-bad')).toBeUndefined()
+    expect(askQuestionRange(entries, 'call-after-bad')).toBeUndefined()
+    expect(askCardOrdinal(entries, 'call-after-bad')).toEqual({ turn: 1, ordinal: 4 })
+    expect(askQuestionRange(entries, 'call-never-issued')).toBeUndefined()
+    expect(askQuestionRange([], 'call-pair')).toBeUndefined()
+    // A new Turn restarts the question numbers at 1; older Turns keep theirs.
+    endTurn(session, 1)
+    session.append('turn/start', { turn: 2 })
+    appendPrompt(session, 'again')
+    appendAsk(session, 2, 'call-next', '{"questions":[{"id":"q0","question":"E?"}]}')
+    const next = outlineOf(ctx, session)
+    expect(askQuestionRange(next, 'call-next')).toEqual({ turn: 2, from: 1, to: 1 })
+    expect(askQuestionRange(next, 'call-pair')).toEqual({ turn: 1, from: 1, to: 2 })
+  })
+
+  it('degrades to no question numbers on entries a pre-qCount host served, never throwing', () => {
+    // Reader and fold ship in different processes, so a browser one build
+    // ahead of its host receives issued cards without the count — the same
+    // guard shape the card ordinal already carries (ask-card-number-1214).
+    const legacy = [
+      { turn: 1, seq: 9, prompt: '', response: '', interventions: [], issuedAsks: [{ callId: 'call-a' }] },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askQuestionRange(legacy, 'call-a')).toBeUndefined()
+    const noIssued = [
+      { turn: 2, seq: 9, prompt: '', response: '', interventions: [] },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askQuestionRange(noIssued, 'call-a')).toBeUndefined()
+    // A card BEFORE the target lacking the count stops the ladder there too:
+    // the target's own number cannot be derived without its predecessors'.
+    const midMissing = [
+      {
+        turn: 1, seq: 1, prompt: '', response: '', interventions: [],
+        issuedAsks: [{ callId: 'call-x' }, { callId: 'call-a', qCount: 2 }],
+      },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askQuestionRange(midMissing, 'call-a')).toBeUndefined()
+    // A complete ladder reads straight through.
+    const complete = [
+      {
+        turn: 1, seq: 1, prompt: '', response: '', interventions: [],
+        issuedAsks: [{ callId: 'call-x', qCount: 2 }, { callId: 'call-a', qCount: 2 }],
+      },
+    ] as unknown as TurnOutlineEntry[]
+    expect(askQuestionRange(complete, 'call-a')).toEqual({ turn: 1, from: 3, to: 4 })
+  })
+
+  it('stops the question count at its payload bound (fabricated envelope)', () => {
+    const def = turnOutlineProjectionDefinition
+    const base: TurnOutlineState = {
+      turns: [{ turn: 1, seq: SessionSeq(0), prompt: 'p', response: '', interventions: [], issuedAsks: [] }],
+      draft: '',
+      pendingAsks: [],
+    }
+    const huge = `{"questions":[${Array.from({ length: 4000 }, () => '{"id":"q0","question":"q?"}').join(',')}]}`
+    const call = {
+      type: 'tool/call',
+      seq: SessionSeq(1),
+      time: 0,
+      data: { turn: 1, step: 1, callId: 'call-huge', name: 'ask_user_question', arguments: huge },
+    } as unknown as SessionEvent
+    const applied = def.apply(base, call)
+    expect(applied.turns[0]?.issuedAsks).toEqual([{ callId: 'call-huge' }])
+    expect(askQuestionRange(applied.turns, 'call-huge')).toBeUndefined()
   })
 })

@@ -9,7 +9,8 @@
  * ask-pending-stem-1129 (A案 + 五条修正): an answerable call renders the
  * readable question row — the question area (Markdown stems and options on
  * yellow ground) first, default expanded, with no answer button because the
- * composer input panel is the answering entry. The reveal-panel face stays
+ * ordinary chat input's plain send is the answering entry
+ * (ask-native-input-1128). The reveal-panel face stays
  * registered but this row never calls it.
  *
  * ask-plain-panel-1130 (方案二): that readable ground is the row for every
@@ -174,7 +175,7 @@ describe('AskQuestionRow', () => {
     const revealPanel = vi.fn(() => true)
     const view = render(<AskQuestionRow {...rowProps(runningCall(ARGS), { answerable: ['c1'], revealPanel })} />)
 
-    // 修正①: the composer input panel is the answering entry — the row
+    // 修正①: the plain send is the answering entry (ask-native-input-1128) — the row
     // carries no answer verb at all, and the registered face is never asked.
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
     expect(view.container.querySelector('[class*="panelButton"]')).toBeNull()
@@ -298,7 +299,7 @@ describe('AskQuestionRow', () => {
 
   it('the pending row shows its readable stem with no panel verb and no JSON', () => {
     // The projection lists the call, but this row carries no answer verb:
-    // the composer input panel is the answering entry (修正①), so a provider
+    // the plain send is the answering entry (修正①), so a provider
     // that would refuse a reveal is never asked for one.
     const revealPanel = vi.fn(() => false)
     const view = render(<AskQuestionRow {...rowProps(
@@ -778,7 +779,7 @@ describe('AskQuestionRow', () => {
     expect(area?.textContent).not.toContain('"questions"')
     // …and the row starts expanded (修正⑤), so none of it needs a click.
     expect(screen.getByRole('button', { expanded: true })).toBeTruthy()
-    // The composer is the answering entry (修正①): existing copy says so,
+    // The plain send is the answering entry (修正①): existing copy says so,
     // and the row offers no answer button.
     expect(area?.textContent).toContain('仍可在输入框中回答')
     expect(screen.queryByRole('button', { name: PILL.reopen })).toBeNull()
@@ -893,6 +894,25 @@ describe('AskQuestionRow', () => {
     // toggle button carries is the same string.
     expect(screen.getByText('第 8 轮 · 问 2 · 提问')).toBeTruthy()
     expect(screen.getByRole('button', { name: '第 8 轮 · 问 2 · 提问' })).toBeTruthy()
+  })
+
+  it('prints the question span ahead of the title and each number ahead of its stem (ask-question-number-1216)', () => {
+    const outline: readonly TurnOutlineEntry[] = [{
+      turn: 8, seq: SessionSeq(3), prompt: 'pick a lane', response: '', interventions: [],
+      issuedAsks: [{ callId: 'c2', qCount: 1 }, { callId: 'c1', qCount: 3 }],
+    }]
+    const { container } = render(<AskQuestionRow {...rowProps(
+      resultNode(READABLE_ARGS, PENDING_RESULT),
+      { answerable: ['c1'], turnOutline: outline },
+    )} />)
+    // c1 is the second card of turn 8, after a one-question c2: its three
+    // questions are 问 2–问 4. The row title carries the span, and every stem
+    // carries the number the reader points at — the address a batch of
+    // look-alike questions is distinguished by.
+    expect(screen.getByText('第 8 轮 · 问 2–问 4 · 提问')).toBeTruthy()
+    const badges = Array.from(container.querySelectorAll('[data-question-badge]'))
+      .map(badge => badge.textContent)
+    expect(badges).toEqual(['第 8 轮 · 问 2', '第 8 轮 · 问 3', '第 8 轮 · 问 4'])
   })
 
   it('leaves the row title alone when the outline has no record of the call', () => {

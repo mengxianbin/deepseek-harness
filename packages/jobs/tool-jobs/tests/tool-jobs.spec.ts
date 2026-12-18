@@ -1,5 +1,6 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { promises as fs } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -14,7 +15,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import { jobSpoolDir, jobSpoolPath, type JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import type { JobAppendOptions, JobHandle, JobHooks, JobOutcome, JobOutputSource, JobSpec, JobView } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -601,6 +602,31 @@ describe('job_output', () => {
     expect(await call(ctx, 'job_output', { job_id: 'bash-99', wait: true, timeout_ms: 0 })).toMatchObject({
       isError: true,
       error: { info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } },
+    })
+  })
+
+  it('falls back to the spool tail for an id the registry lost in a restart', async () => {
+    const { ctx } = await setup()
+    const id = brandString<JobId>('bash-lostinspurun')
+    const path = jobSpoolPath(id)
+    await fs.mkdir(jobSpoolDir(), { recursive: true })
+    await fs.writeFile(path, 'tail recovered from spool\n', 'utf8')
+    try {
+      const result = await call(ctx, 'job_output', { job_id: id })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toContain('tail recovered from spool')
+      expect(text(result)).toContain('killed')
+    } finally {
+      await fs.rm(path, { force: true })
+    }
+  })
+
+  it('keeps the shape gate: a traversal-shaped id never reaches the spool', async () => {
+    const { ctx } = await setup()
+    const result = await call(ctx, 'job_output', { job_id: '../../secret' })
+    expect(result).toMatchObject({
+      isError: true,
+      error: { info: { name: 'JobError', code: 'JOB_NOT_FOUND' } },
     })
   })
 })
@@ -1732,21 +1758,39 @@ describe('restart receipt (job-restart-receipt-1214)', () => {
   /** Let the registration effect's announce dispatch settle before asserting. */
   const flushAnnounce = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
 
-  /** A transcript that started a job and never learned its fate. */
-  const brokenHistory = (): SessionEvent[] => [{
-    type: 'tool/result',
-    seq: 1,
-    time: 0,
-    data: {
-      turn: 1,
-      step: 0,
-      message: createToolResultMessage({
-        callId: brandString<ToolCallId>('call-start'),
-        content: [{ type: 'text', text: 'started background job bash-1234abcd' }],
-        isError: false,
-      }),
-    },
-  } as SessionEvent]
+  /**
+   * A transcript that registered a job and never learned its fate. The
+   * lifecycle account opens the id (bgjob-receipt-wake-1216 §二.5): a quoted
+   * start line alone no longer would, so the registration half is explicit.
+   */
+  const brokenHistory = (): SessionEvent[] => [
+    {
+      type: 'job/registered',
+      seq: 0,
+      time: 0,
+      data: {
+        jobId: 'bash-1234abcd',
+        owner: brandString<SessionId>('sess-broken-history'),
+        kind: 'bash',
+        label: 'pnpm test',
+        startedAt: 0,
+      },
+    } as SessionEvent,
+    {
+      type: 'tool/result',
+      seq: 1,
+      time: 0,
+      data: {
+        turn: 1,
+        step: 0,
+        message: createToolResultMessage({
+          callId: brandString<ToolCallId>('call-start'),
+          content: [{ type: 'text', text: 'started background job bash-1234abcd' }],
+          isError: false,
+        }),
+      },
+    } as SessionEvent,
+  ]
 
   /** The joined text of every delivered message. */
   const deliveredText = (messages: readonly UserMessage[]): string => {
@@ -1789,7 +1833,7 @@ describe('restart receipt (job-restart-receipt-1214)', () => {
         content: [{ type: 'text', text: 'background job bash-1234abcd (bash: label) finished [status: completed]. Output:\ndone' }],
         source: { kind: 'tool-jobs', form: 'notice', summary: 'notice' },
       }),
-    } as SessionEvent]
+    }]
     try {
       await fakeAgent(ctx, 'sess-receipt-noticed', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, history)
       await flushAnnounce()

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-// The plain-send divert with attachments (ask-native-input-1128): while an
-// intent-less question owns the Session, the sent text settles that question
-// and the sent attachments travel as the ordinary message that follows — a
-// send never parks behind an open card just because it carries a file.
+// The plain-send divert with attachments (ask-native-input-1128 +
+// ask-answer-attachments-1216): while an intent-less question owns the
+// Session, the sent text settles that question and the sent attachments ride
+// ON that answer — ONE message, no ordinary message behind it — so a send
+// never parks behind an open card just because it carries a file.
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, vi } from 'vitest'
 import { makeTranslate, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -89,7 +90,7 @@ async function fileDraft(b: Awaited<ReturnType<typeof bench>>): Promise<DraftAtt
 describe('plain-send divert with attachments', () => {
   const SUCCEED: AnswerSink = () => Promise.resolve({ kind: 'success' })
 
-  it('settles the question with the text, then sends the attachments as the following message', async () => {
+  it('settles the question with its text and attachments as one message', async () => {
     const b = await bench(SUCCEED)
     try {
       const id = await fileDraft(b)
@@ -98,14 +99,13 @@ describe('plain-send divert with attachments', () => {
       b.shell.submit()
       await b.runtime.flush()
 
+      // The serialized attachment travels INTO the answer: the message that
+      // carries the answer text carries it too (ask-answer-attachments-1216).
       expect(b.answerFn).toHaveBeenCalledWith(
         's1', '点1 的截图在 web UI 正文里', [{ type: 'file', receiptId: 'send-receipt' }],
       )
-      await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
-      // The text settled the question; only the attachment rides the message.
-      expect(b.prompt).toHaveBeenCalledWith(
-        [{ type: 'file', receiptId: 'send-receipt' }], 'queue', expect.any(AbortSignal), expect.any(String),
-      )
+      // ONE message: no ordinary prompt follows the settled question.
+      expect(b.prompt).not.toHaveBeenCalled()
       await vi.waitFor(() => { expect(b.shell.state.getSnapshot().draft).toBe('') })
     } finally {
       await b.runtime.dispose()
@@ -122,10 +122,9 @@ describe('plain-send divert with attachments', () => {
       await b.runtime.flush()
 
       expect(b.answerFn).toHaveBeenCalledWith('s1', '', [{ type: 'file', receiptId: 'send-receipt' }])
-      await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
-      expect(b.prompt).toHaveBeenCalledWith(
-        [{ type: 'file', receiptId: 'send-receipt' }], 'queue', expect.any(AbortSignal), expect.any(String),
-      )
+      // The attachments ride the skip-shaped answer itself; nothing follows.
+      expect(b.prompt).not.toHaveBeenCalled()
+      await vi.waitFor(() => { expect(b.shell.state.getSnapshot().attachmentIds).toEqual([]) })
     } finally {
       await b.runtime.dispose()
     }
@@ -142,6 +141,8 @@ describe('plain-send divert with attachments', () => {
 
       expect(b.answerFn).toHaveBeenCalledWith('s1', '普通消息', [{ type: 'file', receiptId: 'send-receipt' }])
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
+      // A declined divert falls through to the ordinary send, which serializes
+      // the draft to the wire payload the Host's prompt path resolves.
       expect(b.prompt).toHaveBeenCalledWith(
         [{ type: 'file', receiptId: 'send-receipt' }, { type: 'text', text: '普通消息' }],
         'queue', expect.any(AbortSignal), expect.any(String),

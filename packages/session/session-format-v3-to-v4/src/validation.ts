@@ -13,13 +13,27 @@ import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
 
 /**
+ * Validate the V4-only session extension carrier's shape.
+ * Length and count bounds stay single-sourced in core/session where the
+ * extension contract is defined; this layer only refuses malformed records.
+ * @param value - untrusted extension record candidate.
+ */
+export function assertV4ExtensionsRecord(value: unknown): asserts value is Readonly<Record<string, string>> {
+  if (!isSessionFormatJsonObject(value)) throw new SessionFormatError('format v4 header extensions must be an object')
+  for (const [key, entry] of Object.entries(value)) {
+    if (key.length === 0) throw new SessionFormatError('format v4 header extensions keys must be nonempty')
+    if (typeof entry !== 'string') throw new SessionFormatError(`format v4 header extensions ${key} must be a string`)
+  }
+}
+
+/**
  * Validate the exact native V4 logical header.
  * @param header - decoded or otherwise untrusted V4 Session header candidate.
  */
 export function assertReleasedV4Header(header: unknown): void {
   if (!isSessionFormatJsonObject(header) || header['version'] !== 4) throw new SessionFormatError('expected format v4 header')
   const required = ['version', 'id', 'createdAt', 'isSeeded', 'delegationDepth']
-  const allowed = new Set([...required, 'cwd', 'parentSession', 'origin', 'agentPreset'])
+  const allowed = new Set([...required, 'cwd', 'parentSession', 'origin', 'agentPreset', 'extensions'])
   const missing = required.find(key => !Object.hasOwn(header, key))
   const unexpected = Object.keys(header).find(key => !allowed.has(key))
   if (missing !== undefined) throw new SessionFormatError(`format v4 header lacks required field ${missing}`)
@@ -39,6 +53,7 @@ export function assertReleasedV4Header(header: unknown): void {
   if (header.origin !== undefined && header.origin !== 'subagent') {
     throw new SessionFormatError('format v4 header origin must be "subagent"')
   }
+  if (header['extensions'] !== undefined) assertV4ExtensionsRecord(header['extensions'])
 }
 
 /**

@@ -4,7 +4,7 @@ import {
   DisclosureRow, IconInspectOutlineRegular, IconQuestionOutlineRegular, MarkdownText, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
-import type { AskCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/client'
+import type { AskCardOrdinal, AskQuestionRange } from '@deepseek-ai/dsh-session-turn-outline/client'
 import type { ToolRowProps } from './ToolRow.tsx'
 import { markdownLabels } from '../models/primitive-labels.ts'
 import css from './ToolRow.module.css'
@@ -17,6 +17,8 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
   readonly hint: string
   /** Where this call sits in its Turn, when the outline knows it: printed before the row title. */
   readonly ordinal: AskCardOrdinal | undefined
+  /** The numbers this card's questions carry in their Turn, when the outline can derive them. */
+  readonly range: AskQuestionRange | undefined
 }
 
 /**
@@ -33,7 +35,8 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
  * (ask-plain-panel-1130 rejects the duplicate card).
  *
  * ask-pending-stem-1129 (修正①③④⑤) still holds: no answer button — the
- * composer input panel is the answering entry; background-only amber, never a
+ * ordinary chat input's plain send is the answering entry
+ * (ask-native-input-1128); background-only amber, never a
  * stroke; stems and options render through Markdown, unclipped; the row opens
  * by default so a stem reads without interaction, local state owning the
  * toggle so the stem survives a seat reset the disclosure hook would collapse.
@@ -41,7 +44,7 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
  * @returns The question's summary, readable question area, and record jump.
  */
 export function QuestionToolRow({
-  t, summary, state, inspect, questions, hint, ordinal,
+  t, summary, state, inspect, questions, hint, ordinal, range,
 }: QuestionToolRowProps) {
   const [open, setOpen] = useState(true)
   const toggle = useCallback(() => {
@@ -52,11 +55,19 @@ export function QuestionToolRow({
   const shown = open && expandable
   // ask-card-number-1214: several asks look alike (the row title is always the
   // same words), so the card carries its within-Turn number ahead of the title —
-  // the number the reader matches an answer against. No outline record of the
-  // call (an older log) leaves the title exactly as it was.
-  const title = ordinal === undefined
-    ? t('ask.rowTitle')
-    : `${t('ask.cardOrdinal', { turn: ordinal.turn, ordinal: ordinal.ordinal })} · ${t('ask.rowTitle')}`
+  // the number the reader matches an answer against. ask-question-number-1216:
+  // the reader addresses a QUESTION, so the title leads with the question span
+  // (a one-question card prints the single number); a log the count never
+  // reached falls back to the card ordinal, and a call with no outline record
+  // at all keeps the title exactly as it was.
+  const number = range !== undefined
+    ? (range.from === range.to
+      ? t('ask.questionOrdinal', { turn: range.turn, ordinal: range.from })
+      : t('ask.cardRange', { turn: range.turn, from: range.from, to: range.to }))
+    : (ordinal !== undefined
+      ? t('ask.cardOrdinal', { turn: ordinal.turn, ordinal: ordinal.ordinal })
+      : undefined)
+  const title = number === undefined ? t('ask.rowTitle') : `${number} · ${t('ask.rowTitle')}`
   return (
     <div className={css.root} data-variant="others" data-tool="ask_user_question" data-state={state}>
       {state === 'running' && <span className={css.visuallyHidden}>{t('row.running')}</span>}
@@ -78,6 +89,14 @@ export function QuestionToolRow({
             {questions.map((item, index) => (
               <div key={item.id !== '' ? item.id : `q${index}`} className={questionCss.entry}>
                 <div className={questionCss.stem}>
+                  {/* ask-question-number-1216: the number rides ahead of the
+                      stem it belongs to — the address a batch of look-alike
+                      questions is pointed at. No derivable span, no badge. */}
+                  {range !== undefined && (
+                    <span className={questionCss.badge} data-question-badge>
+                      {t('ask.questionOrdinal', { turn: range.turn, ordinal: range.from + index })}
+                    </span>
+                  )}
                   <MarkdownText text={item.question} labels={labels} />
                 </div>
                 {item.options !== undefined && item.options.length > 0 && (

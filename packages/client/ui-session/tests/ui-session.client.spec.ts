@@ -1312,6 +1312,58 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     expect(jobsBench.released[0]).toBeDefined()
   })
 
+  it('keeps the last framed job count across the roster gap a sidebar collapse leaves, and retires it with the row', () => {
+    const ctx = new Context()
+    const bench = createSessionsBench(ctx)
+    const id = sessionId('job-gap')
+    bench.binding(id)
+    // The row joins the catalog first, so the list folds below read it present.
+    bench.list.update((draft) => {
+      draft.ids.push(id)
+      draft.byId[id] = { id, displayTitle: id, running: false, retainedBy: {}, blank: false, updatedAt: 0 }
+    })
+    const jobsBench = createJobsBench()
+    ctx.provide('slots', { bindStoreScope: vi.fn() } as never)
+    const service = new UiSession(ctx, bench.sessions, jobsBench.jobs)
+    const status = () => service.sessionStatus.getSnapshot().get(id)
+
+    // The mounted row's watch delivers a framed roster with one live own job.
+    const release = service.watchSessionJobs(id)
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    expect(status()?.activeJobCount).toBe(1)
+
+    // Collapsing the sidebar unmounts the row: its release drops the roster
+    // and the framed mark (the bench mirrors `rowsDropped`). An unframed gap
+    // proves nothing, so the last framed count stands instead of folding to
+    // zero — the status table does not even republish across the collapse.
+    release()
+    jobsBench.setDropped(id)
+    expect(status()?.activeJobCount).toBe(1)
+
+    // Re-expanding remounts the row before the reopened stream's first frame:
+    // the count is already on the status, so the row paints its spinner at
+    // once instead of falling back to the green completion dot.
+    service.watchSessionJobs(id)
+    expect(status()?.activeJobCount).toBe(1)
+
+    // A list fold while the row stays present leaves the held count alone.
+    bench.list.update((draft) => { draft.byId[id]!.updatedAt = 1 })
+    expect(status()?.activeJobCount).toBe(1)
+
+    // The catalog prune retires the count with the row: the Session leaves,
+    // and the same id returning later never resurrects the stale count.
+    bench.list.update((draft) => {
+      draft.ids = draft.ids.filter(candidate => candidate !== id)
+      Reflect.deleteProperty(draft.byId, id)
+    })
+    expect(service.sessionStatus.getSnapshot().has(id)).toBe(false)
+    bench.list.update((draft) => {
+      draft.ids.push(id)
+      draft.byId[id] = { id, displayTitle: id, running: false, retainedBy: {}, blank: false, updatedAt: 2 }
+    })
+    expect(status()?.activeJobCount).toBeUndefined()
+  })
+
   it('offers a no-op watch and never a count when the assembly carries no jobs service', () => {
     const ctx = new Context()
     const bench = createSessionsBench(ctx)

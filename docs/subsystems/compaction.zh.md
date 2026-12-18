@@ -256,6 +256,56 @@ Source: [`packages/compaction/compaction-tool-result-pruner/src/index.ts`](../..
 
 ### `compaction/*` events
 
+<a id="compactionafter-summary--parallel"></a>
+
+#### `compaction/after-summary` — parallel
+
+The transaction committed its summary, replacement, and closing marker: the `PostCompact` hook window, before the entry path returns and the next request runs. Listener failures are logged by the backend and never fail the transaction.
+
+```ts cordis-catalog
+/**
+ * The transaction committed its summary, replacement, and closing marker:
+ * the `PostCompact` hook window, before the entry path returns and the next
+ * request runs. Listener failures are logged by the backend and never fail
+ * the transaction.
+ * @param payload.session - session whose surface now holds the summary replacement.
+ * @param payload.compactionId - identity of the finished compaction transaction.
+ * @param payload.turn - owning open turn, or `null` for a standalone manual transaction.
+ * @param payload.trigger - `manual` (an explicit compact command) or `auto` (pressure or overflow recovery).
+ * @param payload.signal - compaction cancellation signal, when the entry path supplied one.
+ * @param payload.summary - summary content blocks the transaction committed.
+ * @mode parallel
+ */
+'compaction/after-summary'(payload: CompactionAfterSummaryPayload): void | Promise<void>
+```
+
+Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
+
+<a id="compactionbefore-summary--parallel"></a>
+
+#### `compaction/before-summary` — parallel
+
+The transaction committed its `compaction/start` marker and is about to ask the summarizer: the `PreCompact` hook window. Awaited before the summary call starts, so a listener records state that compaction is about to replace. Listener failures are logged by the backend and never fail the transaction.
+
+```ts cordis-catalog
+/**
+ * The transaction committed its `compaction/start` marker and is about to
+ * ask the summarizer: the `PreCompact` hook window. Awaited before the
+ * summary call starts, so a listener records state that compaction is
+ * about to replace. Listener failures are logged by the backend and never
+ * fail the transaction.
+ * @param payload.session - session whose selected span is about to be summarized.
+ * @param payload.compactionId - identity of the running compaction transaction.
+ * @param payload.turn - owning open turn, or `null` for a standalone manual transaction.
+ * @param payload.trigger - `manual` (an explicit compact command) or `auto` (pressure or overflow recovery).
+ * @param payload.signal - compaction cancellation signal, when the entry path supplied one.
+ * @mode parallel
+ */
+'compaction/before-summary'(payload: CompactionBeforeSummaryPayload): void | Promise<void>
+```
+
+Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
+
 <a id="compactionsummary-error--waterfall"></a>
 
 #### `compaction/summary-error` — waterfall

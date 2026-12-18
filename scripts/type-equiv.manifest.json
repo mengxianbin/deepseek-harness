@@ -978,6 +978,11 @@
     },
     {
       "doc": "docs/subsystems/user-questions.md",
+      "symbol": "AskUserQuestionAnswerContentPart",
+      "source": "packages/interaction/user-questions/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/user-questions.md",
       "symbol": "AskUserQuestionAnswer",
       "source": "packages/interaction/user-questions/src/types.ts"
     },

@@ -12,6 +12,10 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-attachment'
+import type { AdmittedPromptContentPart, AttachmentAdmissionPart } from '@deepseek-ai/dsh-attachment/types'
+// Type-only: pulls the `ctx.fileUploads` Context merge `admitAnswerContent` reads.
+import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload'
 import { createUserMessage, HarnessError, type MessageId, type ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -30,13 +34,14 @@ declare module '@deepseek-ai/cordis' {
 }
 
 import type {
-  AskUserQuestionAnswer, AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, AskUserQuestionRequestEvent,
+  AskUserQuestionAnswer, AskUserQuestionAnswerAttachmentSource, AskUserQuestionAnswerContentPart,
+  AskUserQuestionItem, AskUserQuestionRequestEvent,
   PendingUserQuestion,
 } from './types.ts'
 
 export type {
   AskUserQuestionAnswer, AskUserQuestionAnswerAttachment, AskUserQuestionAnswerAttachmentSource,
-  AskUserQuestionAnswerItem, AskUserQuestionAttachment,
+  AskUserQuestionAnswerContentPart, AskUserQuestionAnswerItem, AskUserQuestionAttachment,
   AskUserQuestionIntent, AskUserQuestionItem, AskUserQuestionOption, PendingUserQuestion, SettledUserQuestion,
   UserQuestionProjectionView, UserQuestionState,
 } from './types.ts'
@@ -148,6 +153,13 @@ export class UserQuestionService extends TypertRemoteService {
     // `.optional()` exists here; an absent reportDir means the default root.
     reportDir: z.string(),
   })
+  /**
+   * `answer()` admits the wire-only content an attachment answer carries
+   * (ask-answer-attachments-1216), so the attachment service must exist
+   * before this seam loads — every composition that loads user-questions
+   * loads `attachment-local` beside it.
+   */
+  static inject = ['attachments']
   private userQuestionProjectionHandle: ProjectionHandle<UserQuestionProjectionState> | undefined
   private readonly waits = new Map<Agent, Map<ToolCallId, TimedQuestionWait>>()
   private readonly queuedReplies = new WeakMap<Session, Map<ToolCallId, QueuedReply>>()
@@ -245,28 +257,34 @@ export class UserQuestionService extends TypertRemoteService {
    * form makes an approval answerable by a share viewer.
    * @param agent - Live root agent for the owning Session.
    * @param callId - Continued question identity.
-   * @param answer - Complete structured answer batch, one item per question of the call.
+   * @param answer - Complete structured answer batch, one item per question of
+   *   the call; its wire-only `content` (when present) is resolved and
+   *   admitted into the reply message this call builds
+   *   (ask-answer-attachments-1216), so the answer text and its attachments
+   *   leave as ONE message.
    * @param sources - Wire-only attachment sources to materialize into stored
    *   paths (ask-attach-producer-1212): a single-question batch only, recorded
    *   on `answers[0]`. Stored attachments come only from these sources —
    *   client-supplied `attachments` on the batch are replaced when sources
    *   arrive and dropped when they do not.
-   * @returns Whether the question is still continued (`false` when this Session
-   *   lists no such continued call, or its composition carries no Session
-   *   projections); an accepted reply stays queued until the agent admits its
-   *   user message.
+   * @returns Resolves to whether the question is still continued (`false` when
+   *   this Session lists no such continued call, or its composition carries no
+   *   Session projections); an accepted reply stays queued until the agent
+   *   admits its user message.
    * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
-   *   question of the call exactly once, or when `sources` meet a batch that is
-   *   not exactly one question, or `REPLY_QUEUED` when a reply is
-   *   already waiting for admission.
+   *   question of the call exactly once, when `sources` meet a batch that is
+   *   not exactly one question, or when `content` cites a file receipt this
+   *   Session did not upload; `REPLY_QUEUED` when a reply is already waiting
+   *   for admission. Rejects with the attachment service's `AttachmentError`
+   *   when `answer.content` is refused, before any reply is queued.
    */
   @Remote
-  answer(
+  async answer(
     agent: Agent,
     callId: ToolCallId,
     answer: AskUserQuestionAnswer,
     sources?: readonly AskUserQuestionAnswerAttachmentSource[],
-  ): boolean {
+  ): Promise<boolean> {
     this.assertLiveRoot(agent)
     // The projection is the authorization: its `continued` entries are exactly the
     // timed asks still answerable, and an approval ask never enters it. Reading the
@@ -290,6 +308,12 @@ export class UserQuestionService extends TypertRemoteService {
         `the answer batch for ${callId} must name each of its ${String(question.questions.length)} questions exactly once`,
         'BAD_ANSWER')
     }
+    // Admit the answer's wire-only content (ask-answer-attachments-1216): the
+    // Host is the only side that can turn encoded bytes into durable
+    // references, and this reply is the message that must carry them, so the
+    // send stays ONE message. Runs before any source is written — refused
+    // content starts no writes.
+    const attachmentBlocks = await this.admitAnswerContent(agent, answer.content)
     // Materialize plain-send attachment sources (ask-attach-producer-1212): the
     // Host is the only side that can mint absolute paths, so stored attachments
     // come only from here — a client-supplied `attachments` field on the batch
@@ -321,7 +345,11 @@ export class UserQuestionService extends TypertRemoteService {
     }
     const message = createUserMessage({
       source: { kind: 'user-question-reply', callId, outcome: 'answered' },
-      content: [{
+      // ask-answer-attachments-1216: the admitted attachment blocks ride the
+      // same message as the envelope, in ordinary message order — attachment
+      // row first, then the text — so this reply presents exactly like an
+      // ordinary message carrying attachments.
+      content: [...attachmentBlocks, {
         type: 'text',
         text: JSON.stringify({
           kind: 'answer_to_pending_question', tool: 'ask_user_question', callId,
@@ -342,6 +370,86 @@ export class UserQuestionService extends TypertRemoteService {
       throw error
     }
     return true
+  }
+
+  /**
+   * Resolve the wire-only content one answer carries on its message face
+   * (ask-answer-attachments-1216) into parts `ctx.attachments` can admit, so
+   * the reply this call builds carries the attachments beside the answer text
+   * and the send stays ONE message.
+   *
+   * File parts arrive as the opaque receipts the composer's upload already
+   * staged — the only file vocabulary the wire carries — and are resolved
+   * against THIS Agent's own staged uploads first, exactly as `session/prompt`
+   * resolves them, so the attachment service's rule that "a wire caller can
+   * never cite an attachment it did not upload" holds on this face too. An
+   * image part is then checked against the current model's input modalities
+   * the same way `session/prompt` checks an ordinary message, so a model that
+   * cannot read images refuses the answer before anything is settled instead
+   * of failing the turn that follows it.
+   *
+   * A resolved receipt is left staged rather than bound and retired: this path
+   * has no prompt request id and no retry window (`REPLY_QUEUED` already
+   * guards a second reply), the staged entry is session-scoped and tiny, and
+   * leaving it staged lets a re-send of the same draft resolve again instead
+   * of failing as unstaged.
+   * @param agent - Live root agent whose staged uploads and model answer for this content.
+   * @param content - Wire-only content the answer carries, if any.
+   * @returns The resolved admission parts in message order; empty when the answer carries none.
+   * @throws {UserQuestionError} `BAD_ANSWER` when a file receipt is unknown to
+   *   this Session, or the current model refuses image input.
+   */
+  async resolveAnswerContent(
+    agent: Agent,
+    content: readonly AskUserQuestionAnswerContentPart[] | undefined,
+  ): Promise<readonly AttachmentAdmissionPart[]> {
+    if (content === undefined || content.length === 0) return []
+    const staged = content.some(part => part.type === 'file') ? this.ctx.get('fileUploads') : undefined
+    const admission: readonly AttachmentAdmissionPart[] = content.map((part): AttachmentAdmissionPart => {
+      if (part.type !== 'file') return part
+      if (staged === undefined) {
+        throw new UserQuestionError(
+          'this composition stages no upload receipts, so an answer cannot carry file attachments',
+          'BAD_ANSWER')
+      }
+      const stored = staged.resolve(agent, part.receiptId as FileUploadReceiptId)
+      if (stored === undefined) {
+        throw new UserQuestionError('the answer cites a file receipt this Session did not upload', 'BAD_ANSWER')
+      }
+      return stored
+    })
+    if (!admission.some(part => part.type === 'image')) return admission
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return admission
+    const current = agent.model.current()
+    if (current === undefined) return admission
+    const info = await llm.resolveModelInfo(current.provider, current.model)
+    if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
+      throw new UserQuestionError(
+        `the current model "${current.model}" does not accept image input, so the answer cannot carry images`,
+        'BAD_ANSWER')
+    }
+    return admission
+  }
+
+  /**
+   * Resolve and admit the wire-only content one answer carries, returning the
+   * non-text blocks its message face must carry (ask-answer-attachments-1216).
+   * Text parts are dropped: the envelope the reply builds is that message's
+   * only text block, and the answer text already travels inside it (as
+   * `custom`/`note`).
+   * @param agent - Live root agent whose staged uploads and model answer for this content.
+   * @param content - Wire-only content the answer carries, if any.
+   * @returns The admitted non-text blocks in message order; empty when the answer carries none.
+   */
+  private async admitAnswerContent(
+    agent: Agent,
+    content: readonly AskUserQuestionAnswerContentPart[] | undefined,
+  ): Promise<readonly AdmittedPromptContentPart[]> {
+    const admission = await this.resolveAnswerContent(agent, content)
+    if (admission.length === 0) return []
+    const admitted = await this.ctx.attachments.admitPromptContent(admission)
+    return admitted.filter((part): part is Exclude<AdmittedPromptContentPart, { type: 'text' }> => part.type !== 'text')
   }
 
   /**

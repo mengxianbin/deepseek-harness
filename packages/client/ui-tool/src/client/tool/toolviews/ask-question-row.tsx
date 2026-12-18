@@ -11,7 +11,7 @@ import { questionsOf } from '@deepseek-ai/dsh-user-questions/src/questions-parse
 // printed number is derived from the log, never from a surface this card owns.
 // Source-leaf import (same shape as questions-parse.ts above): a browser bundle
 // inlines the pure helper instead of requesting a shared module-table row.
-import { askCardOrdinal } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
+import { askCardOrdinal, askQuestionRange } from '@deepseek-ai/dsh-session-turn-outline/src/client.ts'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { singleResultText } from '../models/raw-tool-call.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -61,8 +61,13 @@ function answerBatchOf(text: string): { answers: AskUserQuestionAnswerItem[] } |
 /** Answers from a submitted steer that still awaits admission to a step. */
 function queuedAnswerBatch(message: unknown, callId: string): { answers: AskUserQuestionAnswerItem[] } | null {
   if (!isRecord(message) || !Array.isArray(message.content)) return null
-  const content: unknown = message.content[0]
-  if (!isRecord(content) || content.type !== 'text' || typeof content.text !== 'string') return null
+  // ask-answer-attachments-1216: the envelope is the FIRST text block — a
+  // reply carrying attachments has its attachment blocks in front of it.
+  const content = message.content.find(
+    (item): item is { readonly type: 'text'; readonly text: string } =>
+      isRecord(item) && item.type === 'text' && typeof item.text === 'string',
+  )
+  if (content === undefined) return null
   const parsed = parseJson(content.text)
   if (!isRecord(parsed) || parsed.kind !== 'answer_to_pending_question' || parsed.callId !== callId) return null
   return answerBatchOf(content.text)
@@ -113,8 +118,9 @@ type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & Inj
  * are retired — the row keeps its summary/state and falls back to the raw
  * input/output sections.
  * ask-pending-stem-1129 (修正①): an answerable call renders the readable
- * question row instead of an answer button — the composer input panel is the
- * answering entry, so the injected `revealPanel` face stays registered (the
+ * question row instead of an answer button — the ordinary chat input is the
+ * answering entry: ask-native-input-1128 diverts a plain send into this
+ * question's answer, so the injected `revealPanel` face stays registered (the
  * toolview declaration, 登记层) while this row no longer calls it.
  * ask-plain-panel-1130 (方案二): that readable ground now covers every ask
  * verdict, settled ones included, so the conversation body carries no IN/OUT
@@ -137,6 +143,16 @@ export function AskQuestionRow({
     'turnOutline',
     view => (view === undefined ? undefined : askCardOrdinal(view, callId)),
     (a, b) => a?.turn === b?.turn && a?.ordinal === b?.ordinal,
+  )
+  // The number the reader points at each QUESTION with (ask-question-number-1216):
+  // the card's span among its Turn's questions, derived from the same outline
+  // at the same time. Same object-with-equality selector shape as above; a
+  // span the outline cannot derive stays `undefined` and the row degrades to
+  // the card ordinal.
+  const range = useProjection(
+    'turnOutline',
+    view => (view === undefined ? undefined : askQuestionRange(view, callId)),
+    (a, b) => a?.turn === b?.turn && a?.from === b?.from && a?.to === b?.to,
   )
   // The `userQuestions` projection lists exactly the timed calls that can still
   // take an answer — the running ones and the ones the agent continued past —
@@ -254,7 +270,7 @@ export function AskQuestionRow({
   // or absent argument record leaves only the raw record itself to fall back on.
   if (questionRow && questions.length > 0) return (
     <QuestionToolRow t={t} summary={summary} state={state} inspect={inspect}
-      questions={questions} hint={hint} ordinal={ordinal} />
+      questions={questions} hint={hint} ordinal={ordinal} range={range} />
   )
   return (
     <ToolRow
