@@ -78,6 +78,7 @@ describe('assertReleasedV4Header', () => {
     expect(() => { assertReleasedV4Header(header({
       cwd: '/work', parentSession: 'parent', origin: 'subagent', agentPreset: 'headless', isSeeded: true,
     })) }).not.toThrow()
+    expect(() => { assertReleasedV4Header({ ...header(), extensions: { taskRef: 'tasks.md#anchor' } }) }).not.toThrow()
   })
 
   it('refuses malformed headers', () => {
@@ -91,6 +92,10 @@ describe('assertReleasedV4Header', () => {
       ['non-string parentSession', { ...header(), parentSession: 3 }, /parentSession must be a string/],
       ['non-string agentPreset', { ...header(), agentPreset: 3 }, /agentPreset must be a string/],
       ['invalid origin', { ...header(), origin: 'other' }, /origin must be "subagent"/],
+      ['non-object extensions', { ...header(), extensions: null }, /extensions must be an object/],
+      ['array extensions', { ...header(), extensions: [] }, /extensions must be an object/],
+      ['non-string extensions value', { ...header(), extensions: { key: 1 } }, /extensions key must be a string/],
+      ['empty extensions key', { ...header(), extensions: { '': 'x' } }, /extensions keys must be nonempty/],
     ]
     for (const [name, value, message] of malformed) {
       expect(() => { assertReleasedV4Header(value) }, name).toThrow(message)

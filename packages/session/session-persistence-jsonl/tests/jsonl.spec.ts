@@ -449,6 +449,7 @@ describe('JsonlSessionPersistence: format helpers', () => {
       origin: 'subagent',
       delegationDepth: 2,
       agentPreset: 'minimal',
+      extensions: { taskRef: 'tasks.md#anchor' },
     }
     const events = [
       ...Array.from({ length: 3 }, (_, seq) => ({
@@ -461,6 +462,20 @@ describe('JsonlSessionPersistence: format helpers', () => {
     ))
     expect(scan.meta).toEqual(full)
     expect(scan.inheritedEventCount).toBe(3)
+  })
+
+  it('refuses malformed extensions carriers in the header line', () => {
+    const base = toHeaderLine({
+      version: SESSION_FORMAT_VERSION,
+      id: brandString<SessionId>('ext-corrupt'),
+      createdAt: 5,
+      isSeeded: false,
+      delegationDepth: 0,
+    })
+    for (const extensions of [[], { key: 1 }, { '': 'x' }, null]) {
+      expect(() => scanLog(Buffer.from(`${JSON.stringify({ ...base, extensions })}\n`)))
+        .toThrow(/session header/)
+    }
   })
 
   it.each([

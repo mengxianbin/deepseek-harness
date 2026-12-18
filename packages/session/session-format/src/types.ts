@@ -23,6 +23,8 @@ export interface SessionFormatHeader extends SessionFormatJsonObject {
   readonly origin?: 'subagent'
   readonly delegationDepth: number
   readonly agentPreset?: string
+  /** V4-only session extension records (e.g. `taskRef`); carried by the current format. */
+  readonly extensions?: Readonly<Record<string, string>>
 }
 
 /** One decoded logical Session event. */

@@ -35,6 +35,20 @@ describe('V4 framing and restoration', () => {
     expect(restoreReleasedV4Artifact(artifact, types)).toBe(artifact)
   })
 
+  it('carries the V4-only extensions carrier through physical framing', () => {
+    const bound = { ...header, extensions: { taskRef: 'tasks.md#anchor' } }
+    const physical = releasedV4SessionFormatCodec.encodeHeader(bound, 0)
+    expect(physical).toEqual({ type: 'session', ...bound })
+    expect(releasedV4SessionFormatCodec.decodeHeader(physical)).toEqual(bound)
+    expect(releasedV4SessionFormatCodec.createDecoder(physical, 'strict').header).toEqual(bound)
+    expect(() => releasedV4SessionFormatCodec.decodeHeader({ type: 'session', ...header, extensions: [] }))
+      .toThrow('extensions must be an object')
+    expect(() => releasedV4SessionFormatCodec.decodeHeader({ type: 'session', ...header, extensions: { key: 1 } }))
+      .toThrow('extensions key must be a string')
+    expect(() => { assertReleasedV4Header({ ...header, extensions: null }) }).toThrow('extensions must be an object')
+    expect(() => { assertReleasedV4Header({ ...header, extensions: { '': 'x' } }) }).toThrow('extensions keys must be nonempty')
+  })
+
   it('rejects mismatched versions and malformed logical and physical metadata', () => {
     expect(() => { assertReleasedV4Header({ ...header, version: 3 }) }).toThrow('v4 header')
     expect(() => { assertReleasedV4Header({ ...header, createdAt: -1 }) }).toThrow('createdAt')

@@ -91,10 +91,11 @@ interface HeaderLine {
   origin?: 'subagent'
   delegationDepth: number
   agentPreset?: string
+  extensions?: Record<string, string>
 }
 
 const HEADER_REQUIRED_KEYS = ['type', 'version', 'id', 'createdAt', 'isSeeded', 'delegationDepth'] as const
-const HEADER_OPTIONAL_KEYS = ['cwd', 'parentSession', 'origin', 'agentPreset'] as const
+const HEADER_OPTIONAL_KEYS = ['cwd', 'parentSession', 'origin', 'agentPreset', 'extensions'] as const
 const HEADER_KEYS = new Set<string>([...HEADER_REQUIRED_KEYS, ...HEADER_OPTIONAL_KEYS])
 
 /**
@@ -150,6 +151,7 @@ function fromHeaderLine(line: HeaderLine): SessionStorageMetadata {
       ...line.origin !== undefined ? { origin: line.origin } : {},
       delegationDepth: line.delegationDepth,
       ...line.agentPreset !== undefined ? { agentPreset: line.agentPreset } : {},
+      ...line.extensions !== undefined ? { extensions: line.extensions } : {},
     },
     inheritedEventCount: SessionLogOffset(0),
   }
@@ -182,6 +184,12 @@ function isHeaderLine(value: unknown): value is HeaderLine {
       || (value as { origin?: unknown }).origin === 'subagent')
     && ((value as { agentPreset?: unknown }).agentPreset === undefined
       || typeof (value as { agentPreset?: unknown }).agentPreset === 'string')
+    && ((value as { extensions?: unknown }).extensions === undefined
+      || (typeof (value as { extensions?: unknown }).extensions === 'object'
+        && (value as { extensions?: unknown }).extensions !== null
+        && !Array.isArray((value as { extensions?: unknown }).extensions)
+        && Object.entries(value as { extensions: Record<string, unknown> })
+          .every(([key, entry]) => key.length > 0 && typeof entry === 'string')))
   )
 }
 
