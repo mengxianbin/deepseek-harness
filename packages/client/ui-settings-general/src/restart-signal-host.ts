@@ -28,6 +28,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the ctx.connection merge (exact Fetch-route registry).
 import type {} from '@deepseek-ai/dsh-client-connection'
+// Type-only: the `settings/document-updated` event signature the restamp
+// wiring listens on (P2 热写后重拍).
+import type {} from '@deepseek-ai/dsh-settings'
 // Loopback fence for the anonymous exact leg (auth-anonymous-fix-1129) — same
 // probe predicate the event-loop and unit-scheduler state routes serve behind.
 import { isLoopbackProbeRequest } from '@deepseek-ai/dsh-unit-scheduler'
@@ -40,6 +43,7 @@ import {
   RestartSignalStateUnavailableError,
   type RestartSignalJudgment,
 } from './restart-signal.ts'
+import { restampRuntimeConfig } from './restart-stamp.ts'
 import { RESTART_SIGNAL_STATE_PATH } from './restart.ts'
 
 /** Ceiling for one state answer: past it the route serves the last fresh
@@ -59,6 +63,9 @@ export interface RestartSignalInternals {
   readonly emitChanged?: () => void
   /** Persist this process's runtime capture for the collector; defaults to the production writer. Tests observe. */
   readonly persistRuntime?: () => void
+  /** Re-photograph R's S_cfg segment after a hot settings write; defaults to
+   * the production restamp + re-persist pair. Tests observe. */
+  readonly restampRuntime?: () => void
 }
 
 /** The wire body of one judgment: the two axes plus the display seats the
@@ -82,6 +89,9 @@ function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> 
     ...(seat.linkedRepo === undefined ? {} : { linkedRepo: seat.linkedRepo }),
     ...(seat.linkedBuild === undefined ? {} : { linkedBuild: seat.linkedBuild }),
     ...(seat.linkedBuildFailures === undefined ? {} : { linkedBuildFailures: seat.linkedBuildFailures }),
+    // P2 刷新粗分: the classified config action rides only on a config-carrying
+    // host NEED_ACTIVATE; an absent seat reaches the browser as absent.
+    ...(seat.configAction === undefined ? {} : { configAction: seat.configAction }),
   })
   return {
     host: axis(judgment.host),
@@ -90,6 +100,8 @@ function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> 
     ...(judgment.version === undefined ? {} : { version: judgment.version }),
     ...(judgment.effectiveVersion === undefined ? {} : { effectiveVersion: judgment.effectiveVersion }),
     ...(judgment.buildVersion === undefined ? {} : { buildVersion: judgment.buildVersion }),
+    // P3 配置加载回执: pass-through only, fail-soft to absent.
+    ...(judgment.configLoad === undefined ? {} : { configLoad: judgment.configLoad }),
   }
 }
 
@@ -116,6 +128,28 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   // once, so the collector's judgment can keep its NEED_ACTIVATE['built'] branch.
   const persistRuntime = internals.persistRuntime ?? ((): void => { persistRestartSignalRuntime() })
   persistRuntime()
+  // Off-host wiring ③ (P2 热写后重拍, prod-version-mgmt-1211): a settings
+  // write path that hot-applied its own documents re-photographs R's S_cfg
+  // segment (R's semantics: 已生效) and re-persists the capture, so a hot
+  // write stops demanding a restart while hand edits of cold files — which
+  // fire no event — keep demanding one. The listener rides the application's
+  // single events bus (one EventsService per root), so the settings
+  // service's `ownerContext` emit reaches this context regardless of which
+  // fiber registered either side; failures degrade to one stderr line and
+  // never take the route down.
+  const restampRuntime = internals.restampRuntime ?? ((): void => {
+    if (process.env.VITEST !== undefined && process.env.DSH_HOME === undefined) return
+    if (restampRuntimeConfig() === undefined) return
+    persistRestartSignalRuntime()
+  })
+  const offSettings = ctx.on('settings/document-updated', () => {
+    try {
+      restampRuntime()
+    } catch (error) {
+      process.stderr.write(`ui-settings-general: config restamp failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  })
+  ctx.effect(() => () => { offSettings() }, 'ui-settings-general: config restamp on settings write')
   // The browser rides its own running-count report on the state pull (P3
   // attestation): the disposition compares it against the host count and a
   // missing or malformed body simply leaves the slot unrefreshed, which

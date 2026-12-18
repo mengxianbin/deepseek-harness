@@ -227,6 +227,19 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => detached.drain(), 'hooks-claude-code: drain detached hook runs')
 
   /**
+   * SessionStart context held for the first real turn instead of queued
+   * (`empty-session-wake-1213`): `agent/created` fires on creation AND on every
+   * restart resume, so an `agent.inject` here parked a hook message in the
+   * durable inbox — an empty session then opened a turn on restart purely to
+   * consume it (stale-date noise; c91b3732). The hold is process-local: no
+   * disk, keyed by agent so a vanished agent drops it with the WeakMap entry;
+   * a restart regenerates fresh content rather than replaying an old date.
+   * Consumed (and cleared) by the first `agent/pre-step` that enters a turn —
+   * a hold that loses that race simply carries to the next real turn.
+   */
+  const heldSessionStart = new WeakMap<Agent, UserMessage[]>()
+
+  /**
    * Run every command hook configured for `point` whose matcher selects
    * `matchQuery`, with the per-event `payload` on stdin, and fold the results.
    * Writes a `hook/invoked`/`hook/result` pair per hook when `opts.turn` names
@@ -331,7 +344,9 @@ export function apply(ctx: Context, config: Config): void {
     const run = runPoint('SessionStart', source, sessionStartPayload(agent, source), { agent, signal: ownerSignal })
       .then((merged) => {
         const context = contextFrom(merged)
-        if (context) agent.inject(context)
+        if (!context) return
+        const held = heldSessionStart.get(agent)
+        heldSessionStart.set(agent, held === undefined ? [context] : [...held, context])
       })
       .catch((error: unknown) => {
         ctx.logger.warn(`hooks-claude-code: SessionStart hook failed: ${String(error)}`)
@@ -349,14 +364,20 @@ export function apply(ctx: Context, config: Config): void {
     if (merged.decision === 'deny') {
       return { kind: 'reject' }
     }
-    // Delegate so later listeners may still rewrite or reject, then prepend our
-    // context only to a downstream enter decision.
+    // Delegate so later listeners may still rewrite or reject, then fold our
+    // context into the downstream enter decision — held SessionStart context
+    // first (it was produced at agent/created), then this prompt's own
+    // context. The hold clears only when it actually ships: a non-enter
+    // downstream leaves it for the next real turn (never blocks this one).
     const downstream = await next()
+    if (downstream.kind !== 'enter') return downstream
+    const held = heldSessionStart.get(agent)
     const ours = contextFrom(merged)
-    if (!ours || downstream.kind !== 'enter') return downstream
+    if (held !== undefined && held.length > 0) heldSessionStart.delete(agent)
+    if ((held === undefined || held.length === 0) && !ours) return downstream
     return {
       ...downstream,
-      messages: [...downstream.messages, ours],
+      messages: [...downstream.messages, ...(held ?? []), ...ours ? [ours] : []],
     }
   })
 

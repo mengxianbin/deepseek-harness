@@ -16,6 +16,11 @@ import type { SettingsNamespace } from './types.ts'
 export { redactSecrets } from './redact.ts'
 export type { RedactedSecret, RedactedValue } from './redact.ts'
 export type { SettingsNamespace } from './types.ts'
+/** The settings document parser, re-exported for the restart-signal config
+ * probe and the S_cfg section split (P2/P3, prod-version-mgmt-1211): one YAML
+ * parser across the loader and the probe, so a file this package parses is
+ * exactly a file the probe can check. */
+export { parse as parseYaml } from 'yaml'
 
 /** One Loader entry's live Config fields. */
 export interface SettingsDescriptor {

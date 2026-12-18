@@ -53,7 +53,9 @@
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
-    "website/.vitepress/theme/media-viewer.ts"
+    "website/.vitepress/theme/media-viewer.ts",
+    "scripts/prepush-typecheck.ts",
+    "scripts/release/process.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

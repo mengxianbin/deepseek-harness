@@ -224,12 +224,17 @@ function statusJob(over: Partial<JobView> = {}): JobView {
 /** Minimal jobs-service double: one roster table, change notifications, and a watchRows log. */
 function createJobsBench() {
   const rows: Record<string, readonly JobView[]> = {}
+  // Mirrors the real model's framed mark: a setRows frame proves the Host
+  // authoritatively delivered the roster (even an empty one); a setDropped
+  // step takes the key away without a frame, the transitional absence a dead
+  // generation leaves (statusdot-falsered-1214).
+  const framed = new Set<string>()
   const listeners = new Set<() => void>()
   const watched: SessionId[] = []
   const released: (() => void)[] = []
   const jobs = {
     state: {
-      getSnapshot: () => ({ rows, observed: {} }),
+      getSnapshot: () => ({ rows, observed: {}, framed }),
       subscribe: (listener: () => void) => {
         listeners.add(listener)
         return () => { listeners.delete(listener) }
@@ -245,11 +250,17 @@ function createJobsBench() {
     kill: async () => ({ ok: true }),
   } as unknown as IJobs
   const setRows = (sessionId: SessionId, roster: readonly JobView[]): void => {
+    framed.add(String(sessionId))
     if (roster.length === 0) Reflect.deleteProperty(rows, String(sessionId))
     else rows[String(sessionId)] = roster
     for (const listener of listeners) listener()
   }
-  return { jobs, setRows, watched, released }
+  const setDropped = (sessionId: SessionId): void => {
+    Reflect.deleteProperty(rows, String(sessionId))
+    framed.delete(String(sessionId))
+    for (const listener of listeners) listener()
+  }
+  return { jobs, setRows, setDropped, watched, released }
 }
 
 /** Connection-state double: one mutable snapshot plus subscribers. */
@@ -1301,6 +1312,58 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     expect(jobsBench.released[0]).toBeDefined()
   })
 
+  it('keeps the last framed job count across the roster gap a sidebar collapse leaves, and retires it with the row', () => {
+    const ctx = new Context()
+    const bench = createSessionsBench(ctx)
+    const id = sessionId('job-gap')
+    bench.binding(id)
+    // The row joins the catalog first, so the list folds below read it present.
+    bench.list.update((draft) => {
+      draft.ids.push(id)
+      draft.byId[id] = { id, displayTitle: id, running: false, retainedBy: {}, blank: false, updatedAt: 0 }
+    })
+    const jobsBench = createJobsBench()
+    ctx.provide('slots', { bindStoreScope: vi.fn() } as never)
+    const service = new UiSession(ctx, bench.sessions, jobsBench.jobs)
+    const status = () => service.sessionStatus.getSnapshot().get(id)
+
+    // The mounted row's watch delivers a framed roster with one live own job.
+    const release = service.watchSessionJobs(id)
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    expect(status()?.activeJobCount).toBe(1)
+
+    // Collapsing the sidebar unmounts the row: its release drops the roster
+    // and the framed mark (the bench mirrors `rowsDropped`). An unframed gap
+    // proves nothing, so the last framed count stands instead of folding to
+    // zero — the status table does not even republish across the collapse.
+    release()
+    jobsBench.setDropped(id)
+    expect(status()?.activeJobCount).toBe(1)
+
+    // Re-expanding remounts the row before the reopened stream's first frame:
+    // the count is already on the status, so the row paints its spinner at
+    // once instead of falling back to the green completion dot.
+    service.watchSessionJobs(id)
+    expect(status()?.activeJobCount).toBe(1)
+
+    // A list fold while the row stays present leaves the held count alone.
+    bench.list.update((draft) => { draft.byId[id]!.updatedAt = 1 })
+    expect(status()?.activeJobCount).toBe(1)
+
+    // The catalog prune retires the count with the row: the Session leaves,
+    // and the same id returning later never resurrects the stale count.
+    bench.list.update((draft) => {
+      draft.ids = draft.ids.filter(candidate => candidate !== id)
+      Reflect.deleteProperty(draft.byId, id)
+    })
+    expect(service.sessionStatus.getSnapshot().has(id)).toBe(false)
+    bench.list.update((draft) => {
+      draft.ids.push(id)
+      draft.byId[id] = { id, displayTitle: id, running: false, retainedBy: {}, blank: false, updatedAt: 2 }
+    })
+    expect(status()?.activeJobCount).toBeUndefined()
+  })
+
   it('offers a no-op watch and never a count when the assembly carries no jobs service', () => {
     const ctx = new Context()
     const bench = createSessionsBench(ctx)
@@ -1556,6 +1619,105 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     bench.emitStatus(id, true)
     expect(status()?.completionOutcome).toBe('completed')
     expect(status()?.completionInterrupted).toBeUndefined()
+    release()
+  })
+
+  it('keeps an outage pin through a frameless generation drop (假红·对账腿)', () => {
+    const ctx = new Context()
+    const bench = createSessionsBench(ctx)
+    const id = sessionId('outage-gap')
+    bench.binding(id)
+    const jobsBench = createJobsBench()
+    const connection = createConnectionBench()
+    ctx.provide('slots', { bindStoreScope: vi.fn() } as never)
+    const service = new UiSession(ctx, bench.sessions, jobsBench.jobs, connection.source)
+    const status = () => service.sessionStatus.getSnapshot().get(id)
+    const release = service.watchSessionJobs(id)
+
+    // The row's main turn ended clean — the ordinary green promise.
+    bench.list.update((draft) => {
+      if (!draft.ids.includes(id)) draft.ids.push(id)
+      draft.byId[id] = {
+        id, displayTitle: id, running: false, retainedBy: {}, blank: false, updatedAt: 0,
+        projectionValues: { lastTurnOutcome: { kind: 'completed', at: 5 } },
+      }
+    })
+    expect(status()?.completionOutcome).toBe('completed')
+
+    // A live own job rides the roster while the link is up.
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    expect(status()?.activeJobCount).toBe(1)
+    connection.set('disconnected')
+
+    // The Host's row stream dies and drops its roster wholesale: no frame
+    // arrives, only absence. Absence proves nothing — convicting the pin on
+    // it lit「停机打断」red on a row whose Host held zero failure facts
+    // (statusdot-falsered-1214), so the pin survives the gap.
+    connection.set('connected')
+    jobsBench.setDropped(id)
+    expect(status()?.completionOutcome).toBe('completed')
+    expect(status()?.completionInterrupted).toBeUndefined()
+
+    // The next authoritative frame still carries the verdict: a framed empty
+    // roster proves the Host reports the job gone with no successor — killed
+    // with the Host (聚合红·job 腿), and the conviction lands late, not never.
+    jobsBench.setRows(id, [])
+    expect(status()?.completionOutcome).toBe('failed')
+    expect(status()?.completionInterrupted).toBe(true)
+
+    // The job re-registers under the same deterministic id after the Host
+    // restart: the fresh framed roster falsifies the kill verdict and the red
+    // retracts (job再现即清, 验收判据③ 腿②负例) — the row reads as the live
+    // work it is.
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    expect(status()?.completionOutcome).toBe('completed')
+    expect(status()?.completionInterrupted).toBeUndefined()
+    expect(status()?.activeJobCount).toBe(1)
+    release()
+  })
+
+  it('lets a durable clean end refute a remembered failed stop while the job still runs (假红·记忆腿)', () => {
+    const ctx = new Context()
+    const bench = createSessionsBench(ctx)
+    const id = sessionId('refute-stop')
+    bench.binding(id)
+    const jobsBench = createJobsBench()
+    const connection = createConnectionBench()
+    ctx.provide('slots', { bindStoreScope: vi.fn() } as never)
+    const service = new UiSession(ctx, bench.sessions, jobsBench.jobs, connection.source)
+    const status = () => service.sessionStatus.getSnapshot().get(id)
+    const release = service.watchSessionJobs(id)
+
+    // The incident shape (验收判据① 假红夹具): a live background job rides
+    // the roster while the stop is read as failed — red over running work.
+    jobsBench.setRows(id, [statusJob({ owner: id })])
+    bench.emitStatus(id, true)
+    bench.emitError(id, 'transient read before the turn/end landed')
+    bench.emitStatus(id, false)
+    expect(status()?.completionOutcome).toBe('failed')
+    expect(status()?.activeJobCount).toBe(1)
+
+    // The durable projection then folds the same turn clean: the fresher fact
+    // is green, so the stale red goes with it and the row reads as live work
+    // (ongoing), never error. Crash red survives the same gate — an error /
+    // interrupted durable end never folds to `completed`, so `durableFailed`
+    // keeps its verdict; the live-verdict rank stays pinned by the
+    // durable-green assertion above (stop recorded with the projection
+    // already clean keeps its red).
+    bench.list.update((draft) => {
+      const row = draft.byId[id]
+      if (row === undefined) throw new Error(`unknown test Session ${id}`)
+      draft.byId[id] = {
+        ...row,
+        projectionValues: { lastTurnOutcome: { kind: 'completed', at: 6 } },
+      }
+    })
+    expect(status()?.completionOutcome).toBe('completed')
+    // The green mark itself is still unread — refutation swaps the stale red
+    // for the durable green, it does not acknowledge it.
+    expect(status()?.completionUnread).toBe(true)
+    expect(status()?.completionInterrupted).toBeUndefined()
+    expect(status()?.activeJobCount).toBe(1)
     release()
   })
 })

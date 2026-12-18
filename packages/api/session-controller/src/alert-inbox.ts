@@ -31,6 +31,14 @@
  *   The second pull source `reaper-alert-source.json` (m-note
  *   `scripts/worktree/worktree-reaper.py`, 三轮未过才写) folds as ONE aggregated
  *   `worktree-reaper-fail` category entry — a badge cause is a fixed human name, never a path.
+ * - **红灯推送腿 (shield-push-leg-1213 件②)**: the third pull source
+ *   `shield-alert-source.json` (m-note `scripts/dsh/shield-alert-source.py`,
+ *   duty tick) carries the shield's RED episodes with their first-seen age.
+ *   The fold READS it every tick but DELIVERS only while `push.mode === 'full'`
+ *   (fail-closed): the shadow period — `mode: "shadow"`, the default — records
+ *   `records`/`pushes`/`mode` into `shield-push-shadow.json` and pushes
+ *   nothing until the T2 ruling sets the threshold (阈值未裁不开全量). 接旧链:
+ *   ONE more category entry on the same envelope + 通知位, never a new lamp.
  * - **修复工单信封 (期3, auto-repair-impl-1201)**: the m-note repair-signal
  *   ledger rides the SAME 15s tick as a fifth input (read through
  *   repair-signals.ts `readRepairSignals` — the ledger keeps its single
@@ -68,6 +76,28 @@ export const RESTART_ALERT_SOURCE_FILE = 'restart-alert-source.json'
 
 /** The m-note worktree-reaper source filename (信源契约, reaper-retry-inbox-1207 leg ⑤). */
 export const REAPER_ALERT_SOURCE_FILE = 'reaper-alert-source.json'
+
+/** The m-note shield-red source filename (信源契约, shield-push-leg-1213 件①). */
+export const SHIELD_ALERT_SOURCE_FILE = 'shield-alert-source.json'
+
+/**
+ * The fold's own shadow-accounting filename (shield-push-leg-1213 件③影子期):
+ * the consumption reading the acceptance greps — `records` (shield facts read),
+ * `pushes` (shield entries actually delivered; 恒 0 while the switch is not
+ * `full`) and `mode` (the switch value). Written ONLY by this fold,
+ * change-only; a source never touches it.
+ */
+export const SHIELD_PUSH_SHADOW_FILE = 'shield-push-shadow.json'
+
+/** The shadow document's schema stamp (twin: m-note writer contract in the taskbook). */
+export const SHIELD_PUSH_SHADOW_SCHEMA = 'shield-push-shadow/1'
+
+/**
+ * The shield-red category key for the whole `shield-alert-source.json` document
+ * (same aggregation rule as {@link REAPER_FAIL_CAUSE}): a badge cause is a
+ * static human name (zh/en), never a repo or a path.
+ */
+export const SHIELD_RED_CAUSE = 'shield-red'
 
 /** Cooling window (§八 已定: 冷却 10 分钟) — twin of the state machine's cooldown policy. */
 export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
@@ -215,6 +245,37 @@ export interface ReaperAlertSourceDocument {
   readonly at?: unknown
   readonly schema?: unknown
   readonly facts?: unknown
+}
+
+/** One fact object inside the shield-alert-source document (episode 首见龄期, 信源契约). */
+export interface ShieldAlertSourceFact {
+  /** Epoch ms of the episode's FIRST sighting — stable per episode, never "now". */
+  readonly lastAt?: unknown
+  /** The collector's first-sighting stamp (string form; `firstSeen ≠ mtime`). */
+  readonly firstSeen?: unknown
+  /** Minutes since first sighting — the 来迟了 reading (no threshold, no judgement). */
+  readonly ageMin?: unknown
+  readonly kind?: unknown
+  readonly target?: unknown
+  readonly entries?: unknown
+}
+
+/** The m-note shield source document (`{ at, schema, push, facts }`, pull 型). */
+export interface ShieldAlertSourceDocument {
+  readonly at?: unknown
+  readonly schema?: unknown
+  /** The push switch (`mode: "shadow" | "full"`, `thresholdMin` = N/A until T2). */
+  readonly push?: unknown
+  readonly facts?: unknown
+}
+
+/** The fold's shadow-accounting document (`{ at, schema, records, pushes, mode }`). */
+export interface ShieldPushShadowDocument {
+  readonly at?: number
+  readonly schema?: string
+  readonly records?: number
+  readonly pushes?: number
+  readonly mode?: string
 }
 
 /** One fold's outcome: the next document plus whether its content flipped. */
@@ -512,7 +573,7 @@ function deliverSourceFact(
         // 类内计数 = 本窗读数（count24h / rle24），刷新而非累加 —— 逐次证据留各源日志。
         attempts: count,
         ...(rearm
-          ? { unread: true, archived: false, endedAt: null, heal: null as null }
+          ? { unread: true, archived: false, endedAt: null, heal: null }
           : {}),
       }
       : entry))
@@ -576,6 +637,36 @@ export function readReaperFacts(source: ReaperAlertSourceDocument): Array<{ last
     lastAt = Math.max(lastAt, at)
   }
   return count > 0 ? [{ lastAt, count }] : []
+}
+
+/**
+ * Parse the shield source document into the fold's reading (tolerant reader):
+ * `records` = facts present, `lastAt` = the NEWEST episode first-sighting
+ * (epoch ms), `mode` = the push switch. A missing/unknown `mode` reads as
+ * `shadow`, so the delivery gate below fails CLOSED — 影子期零投递, and no
+ * malformed document can ever push (阈值未裁不开全量).
+ */
+export function readShieldFacts(source: ShieldAlertSourceDocument): {
+  records: number
+  lastAt: number
+  mode: string
+} {
+  const raw = source.facts
+  let records = 0
+  let lastAt = 0
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    for (const key of Object.keys(raw)) {
+      const fact = (raw as Record<string, unknown>)[key]
+      if (typeof fact !== 'object' || fact === null || Array.isArray(fact)) continue
+      records += 1
+      lastAt = Math.max(lastAt, numberOr((fact as ShieldAlertSourceFact).lastAt, 0))
+    }
+  }
+  const push = source.push
+  const mode = typeof push === 'object' && push !== null && !Array.isArray(push)
+    ? (stringOr((push as { mode?: unknown }).mode) ?? 'shadow')
+    : 'shadow'
+  return { records, lastAt, mode }
 }
 
 /** One repair state-class fact derived from the shield fold's per-signal rows. */
@@ -743,6 +834,7 @@ export function foldAlertInbox(
   source?: RestartAlertSourceDocument,
   repairSignals?: RepairSignalReport,
   reaperSource?: ReaperAlertSourceDocument,
+  shieldSource?: ShieldAlertSourceDocument,
 ): AlertInboxFoldResult | undefined {
   if (
     state === undefined
@@ -750,6 +842,7 @@ export function foldAlertInbox(
     && source === undefined
     && repairSignals === undefined
     && reaperSource === undefined
+    && shieldSource === undefined
   ) return undefined
   let entries: readonly AlertInboxEntry[] = base?.entries ?? []
   let seen: Record<string, SeenFact> = { ...(base?.seen ?? {}) }
@@ -819,6 +912,20 @@ export function foldAlertInbox(
   if (reaperSource !== undefined) {
     for (const fact of readReaperFacts(reaperSource)) {
       entries = deliverSourceFact(entries, REAPER_FAIL_CAUSE, fact.lastAt, fact.count, now)
+    }
+  }
+
+  // --- 第三信源 (shield-push-leg-1213 件②): the m-note shield-red source —
+  // the facts are READ every tick, but delivery is gated on the push switch:
+  // `mode === 'full'` only (fail-closed — missing/unknown mode reads shadow).
+  // 影子期 therefore delivers NOTHING: the shadow state file carries the
+  // `records`/`pushes` reading and the push count stays 0 until the T2 ruling
+  // flips the switch (阈值未裁不开全量; 接旧链 — one more category entry on the
+  // SAME envelope/通知位, never a new lamp).
+  if (shieldSource !== undefined) {
+    const shield = readShieldFacts(shieldSource)
+    if (shield.mode === 'full' && shield.records > 0) {
+      entries = deliverSourceFact(entries, SHIELD_RED_CAUSE, shield.lastAt, shield.records, now)
     }
   }
 
@@ -904,6 +1011,16 @@ function isReaperSourceDoc(value: unknown): value is ReaperAlertSourceDocument {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Shape guard for the shield-red source document (pull 型信源, same quiet discipline). */
+function isShieldSourceDoc(value: unknown): value is ShieldAlertSourceDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Shape guard for the fold's own shadow document (change-only reader). */
+function isShieldPushShadowDoc(value: unknown): value is ShieldPushShadowDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
  * One sweep tick: read the input documents (state export, restart source,
  * reaper source, repair ledger), fold, write `alert-inbox.json` only on a
@@ -960,12 +1077,23 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
   } catch {
     reaperSource = undefined
   }
+  // 第三信源 (shield-push-leg-1213 件②): `<dsh-home>/shield-alert-source.json`
+  // — absent or malformed reads as quiet absence, the same discipline as the
+  // restart/reaper sources (面消失 ≠ 面变坏), never a throw. The document's
+  // `push.mode` is the 全量开关 (default `shadow`); this fold only ever reads it.
+  let shieldSource: ShieldAlertSourceDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dshHomePath(SHIELD_ALERT_SOURCE_FILE), 'utf8'))
+    if (isShieldSourceDoc(parsed)) shieldSource = parsed
+  } catch {
+    shieldSource = undefined
+  }
   // 修复工单信面 (期3): the SAME tick's repair-signal fold — the ledger keeps
   // its single reader (repair-signals.ts) and its quiet detach; an unwired
   // ledger skips the repair plane (面消失 ≠ 面变坏, never an auto-clear).
   const repairSignals = readRepairSignals(now)
 
-  const result = foldAlertInbox(state, base, now, source, repairSignals, reaperSource)
+  const result = foldAlertInbox(state, base, now, source, repairSignals, reaperSource, shieldSource)
   if (result === undefined) return undefined
   if (result.changed) {
     try {
@@ -977,7 +1105,62 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
       // consistent with it); the badge keeps the fold's truth for this tick.
     }
   }
+  // 影子期状态 (shield-push-leg-1213 件③): this fold's OWN consumption
+  // reading — `records` = shield facts read, `pushes` = shield entries actually
+  // delivered (恒 0 while the switch is not `full`), `mode` = the switch value.
+  // Change-only on the payload (`at` excluded, inbox canonical-compare style),
+  // so a live red episode does not rewrite it every tick; absent source = no
+  // file at all (面消失 ≠ 面变坏), and a source never writes this document.
+  if (shieldSource !== undefined) {
+    const shield = readShieldFacts(shieldSource)
+    const pushes = result.doc.entries.filter(
+      entry => entry.cause === SHIELD_RED_CAUSE && entry.deliveredAt !== null,
+    ).length
+    writeShieldShadow(dshHomePath(SHIELD_PUSH_SHADOW_FILE), shield, pushes, now)
+  }
   return reportOf(result.doc, now)
+}
+
+/**
+ * Write `<dsh-home>/shield-push-shadow.json` (the fold's shadow reading),
+ * temp + rename, ONLY when the payload flipped — an unchanged shadow costs no
+ * write. A failed write is quiet: the reading is evidence for the acceptance,
+ * never a duty breaker.
+ */
+function writeShieldShadow(
+  path: string,
+  reading: { records: number; lastAt: number; mode: string },
+  pushes: number,
+  now: number,
+): void {
+  let previous: ShieldPushShadowDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (isShieldPushShadowDoc(parsed)) previous = parsed
+  } catch {
+    previous = undefined
+  }
+  if (
+    previous !== undefined
+    && previous.schema === SHIELD_PUSH_SHADOW_SCHEMA
+    && previous.records === reading.records
+    && previous.pushes === pushes
+    && previous.mode === reading.mode
+  ) return
+  try {
+    const temp = `${path}.tmp`
+    const doc: ShieldPushShadowDocument = {
+      at: now,
+      schema: SHIELD_PUSH_SHADOW_SCHEMA,
+      records: reading.records,
+      pushes,
+      mode: reading.mode,
+    }
+    writeFileSync(temp, `${JSON.stringify(doc)}\n`, 'utf8')
+    renameSync(temp, path)
+  } catch {
+    // quiet — evidence only, never a duty breaker
+  }
 }
 
 /**

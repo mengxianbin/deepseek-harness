@@ -43,6 +43,9 @@
     },
     {
       "path": "../../util/home-paths"
+    },
+    {
+      "path": "../../client/file-upload/tsconfig.host.json"
     }
   ]
 }

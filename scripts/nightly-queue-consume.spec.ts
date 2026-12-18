@@ -1,0 +1,119 @@
+/**
+ * 判据③（nightly-defer-expand-1215）：合并夹具（同型 3 条 → 夜里恰跑 1 次）+
+ * main-only 夹具（worktree 条目不进夜跑）+ 反例（不同参同型不互吞）+ 流水线序 +
+ * 起跑窗机检。全测纯函数 `planNightlyConsumption` / `mergeKey`（零 IO、零时钟依赖）。
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  mergeKey,
+  nightlyStartDeadlineOk,
+  planNightlyConsumption,
+  stripLeadingCd,
+  type NightlyQueueRow,
+} from './nightly-queue-consume.ts'
+
+const MAIN = 'D:\\tech\\deepseek-harness'
+const WT = 'D:\\tech\\deepseek-harness\\.wt\\some-other-task'
+
+function row(command: string, ts: string, cwd: string = MAIN): NightlyQueueRow {
+  return { ts, signal: 'S2', detail: 'fixture', command, cwd }
+}
+
+describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', () => {
+  it('merges same-operation rows into one nightly execution (同型 3 条 → 恰 1 条)', () => {
+    const rows = [
+      row('tsx scripts/build.ts --scope artifacts', '2026-12-14T20:12:21.980Z'),
+      row('  tsx   scripts/build.ts --scope artifacts  ', '2026-12-14T21:00:00.000Z'),
+      row('pnpm exec tsx scripts/build.ts --scope artifacts', '2026-12-15T01:00:00.000Z'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(1)
+    expect(plan.execute[0].members).toHaveLength(3)
+    // 代表 = 组内首见行（ts FIFO）剥前缀后的原命令；键只分组，不改写执行体。
+    expect(plan.execute[0].command).toBe('tsx scripts/build.ts --scope artifacts')
+    expect(plan.execute[0].cwd).toBe(MAIN)
+    expect(plan.dropped).toHaveLength(0)
+  })
+
+  it('keeps different-argument same-shape commands apart (反例：合并键吞掉不同参同型 → 打回)', () => {
+    const rows = [
+      row('vitest run --config vitest.fast.config.ts a.spec.ts', '2026-12-15T01:00:00.000Z'),
+      row('vitest run --config vitest.fast.config.ts b.spec.ts', '2026-12-15T02:00:00.000Z'),
+      row('pnpm run lint', '2026-12-15T03:00:00.000Z'),
+      row('pnpm run lint:fix', '2026-12-15T04:00:00.000Z'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(4)
+  })
+
+  it('re-judges worktree rows to main (worktree cwd / cd 前缀 → 执行 cwd 恒 = main 检出)', () => {
+    const rows = [
+      row('pnpm exec vitest run --config vitest.web.config.ts', '2026-12-16T20:48:00.000Z', WT),
+      row(`cd /d ${WT} && pnpm exec tsx scripts/build.ts --scope typecheck`, '2026-12-16T21:00:00.000Z'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(2)
+    for (const entry of plan.execute) {
+      expect(entry.cwd).toBe(MAIN)
+      // 级 1：前导 cd 前缀已剥（执行体不再携带 worktree 路径）。
+      expect(entry.command).not.toContain('.wt')
+    }
+    expect(plan.dropped).toHaveLength(0)
+  })
+
+  it('drops hard-pinned worktree rows (级 2：命令体硬编码 .wt/ 路径 → 丢弃留痕，不进执行列表)', () => {
+    const rows = [
+      row('node D:\\tech\\deepseek-harness\\.wt\\other-task\\run.ts --fix', '2026-12-16T21:10:00.000Z'),
+      row('pnpm exec tsx scripts/build.ts --scope artifacts', '2026-12-16T21:11:00.000Z'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(1)
+    expect(plan.execute[0].command).toBe('pnpm exec tsx scripts/build.ts --scope artifacts')
+    expect(plan.dropped).toHaveLength(1)
+    expect(plan.dropped[0].reason).toBe('worktree-pinned')
+    expect(plan.dropped[0].row.command).toContain('.wt')
+  })
+
+  it('orders execution build → typecheck → lint → test → other (组内 FIFO，构建暖后续)', () => {
+    const rows = [
+      // 故意让 test 最早进队、build 最晚：排序必须按流水线序而不是 ts 序。
+      row('vitest run --config vitest.fast.config.ts', '2026-12-15T01:00:00.000Z'),
+      row('run-oxlint.ts ui-conversation ui-user-questions', '2026-12-15T02:00:00.000Z'),
+      row('tsx scripts/build.ts --scope artifacts', '2026-12-15T03:00:00.000Z'),
+      row('tsx scripts/build.ts --scope typecheck', '2026-12-15T04:00:00.000Z'),
+      row('echo pnpm run build', '2026-12-15T05:00:00.000Z'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute.map(entry => entry.command)).toEqual([
+      'tsx scripts/build.ts --scope artifacts', // build (0)
+      'echo pnpm run build', // build (0)，组内 FIFO：ts 早于 typecheck 之外的同 stage 保序
+      'tsx scripts/build.ts --scope typecheck', // typecheck (1)
+      'run-oxlint.ts ui-conversation ui-user-questions', // lint (2)
+      'vitest run --config vitest.fast.config.ts', // test (3)
+    ])
+  })
+
+  it('mergeKey normalizes cd / env / executor prefixes but never pnpm run or node', () => {
+    expect(stripLeadingCd(`cd /d ${WT} && tsx scripts/build.ts`)).toBe('tsx scripts/build.ts')
+    expect(mergeKey(`cd /d ${WT} && tsx scripts/build.ts --scope artifacts`))
+      .toBe('scripts/build.ts --scope artifacts')
+    expect(mergeKey('DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts'))
+      .toBe('vitest run --config vitest.web.config.ts')
+    expect(mergeKey('tsx a.ts')).toBe(mergeKey('pnpm exec tsx a.ts'))
+    // ⛔ 不剥：脚本键自带包装与闸语义；node 运行参数可能携带内存差异。
+    expect(mergeKey('pnpm run lint')).toBe('pnpm run lint')
+    expect(mergeKey('pnpm run lint')).not.toBe(mergeKey('npm run lint'))
+    expect(mergeKey('node --max-old-space-size=8192 x.js')).toBe('node --max-old-space-size=8192 x.js')
+    expect(mergeKey('node a.js')).not.toBe(mergeKey('node b.js'))
+  })
+
+  it('nightlyStartDeadlineOk = local [05:00, 05:55) — 白日不执行夜间队列条目', () => {
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 0).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 54).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 55).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 0).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 4, 59).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 14, 0).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 0, 30).getTime())).toBe(false)
+  })
+})

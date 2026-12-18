@@ -1099,8 +1099,12 @@ describe('web e2e: resident question composer round trip', () => {
 
       await setChatWidth(1680, 1000)
       const wide = await settle()
+      // The column fills the body now instead of stopping at 880px (fork patch
+      // 2026-12-11), so this stop is far wider than it was. The claims keep
+      // their exact line counts — a wider column must not need more lines for
+      // the same copy — plus the clip-free state the width change is about.
       expect(wide.card.width).toBeGreaterThan(narrow.card.width)
-      expect(wide.question).toMatchObject({ clipped: false, overflows: false, toggle: undefined })
+      expect(wide.question).toEqual({ lines: 2, clipped: false, overflows: false, toggle: undefined })
       expect(wide.staged).toEqual({ lines: 2, clipped: false, overflows: false, toggle: undefined })
       expect(wide.short).toEqual({ lines: 1, clipped: false, overflows: false, toggle: undefined })
 

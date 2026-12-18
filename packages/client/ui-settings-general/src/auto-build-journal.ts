@@ -42,7 +42,7 @@
  * the sub-millisecond critical section (availability gate ①).
  * @module @deepseek-ai/dsh-client-ui-settings-general/auto-build-journal
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import {
@@ -240,4 +240,157 @@ export function defaultAutoBuildJournalLine(
   }
 
   return sink
+}
+
+// ── P2 拒建/失职分流 (prod-version-mgmt-1211) ──────────────────────────────
+// Two readers over the same stamp directory: the refusal marker the executor
+// writes when it declines a dirty tree, and the journal's own debt/response
+// timeline that tells a queued build from a silent one.
+
+/** Refusal marker file inside the stamp directory (P2 拒建): written when the
+ * executor declines to bake a dirty tree, cleared when a build dispatches. */
+export const AUTO_BUILD_REFUSAL_FILE = 'auto-build.refused'
+
+/** Grace window before an unanswered journal debt reads as `missed` (P2
+ * 失职分流): long enough to cover the watchdog's minute ticks plus a cold
+ * executor start, short enough that a genuinely dead leg surfaces within the
+ * same sitting. */
+export const AUTO_BUILD_MISSED_GRACE_MS = 10 * 60 * 1000
+
+/** One recorded build refusal. */
+export interface AutoBuildRefusal {
+  /** Instant the refusal was recorded (ISO 8601). */
+  readonly at: string
+  /** Machine reason; `dirty` = the working tree owed a commit first. */
+  readonly reason: string
+}
+
+/**
+ * Record a build refusal (atomic write; never throws at the caller — a
+ * marker the lamp cannot read degrades to the plain NEED_BUILD copy, not to
+ * a dead executor).
+ * @param directory - Stamp directory (`.dsh-build`) holding the journal.
+ * @param reason - Machine reason, e.g. `dirty`.
+ */
+export function writeAutoBuildRefusal(directory: string, reason: string): void {
+  try {
+    mkdirSync(directory, { recursive: true })
+    const target = join(directory, AUTO_BUILD_REFUSAL_FILE)
+    const tempPath = `${target}.tmp-${String(process.pid)}`
+    writeFileSync(tempPath, JSON.stringify({ at: new Date().toISOString(), reason }))
+    renameSync(tempPath, target)
+  } catch (error) {
+    process.stderr.write(`auto-build-journal: refusal marker write failed (${errorText(error)}); the lamp falls back to the plain build-gap copy\n`)
+  }
+}
+
+/**
+ * Drop the refusal marker (a dispatch happened or the tree went clean);
+ * absence is the normal state, so a missing file is not an error.
+ * @param directory - Stamp directory holding the marker.
+ */
+export function clearAutoBuildRefusal(directory: string): void {
+  try {
+    unlinkSync(join(directory, AUTO_BUILD_REFUSAL_FILE))
+  } catch {
+    // ENOENT (already clear) and any read-only oddity both mean: nothing to
+    // clear — the reader fails soft to "not refused" either way.
+  }
+}
+
+/**
+ * Read the refusal marker; a malformed body reads as `undefined` (the plain
+ * copy — never a half-named refusal).
+ * @param directory - Stamp directory holding the marker.
+ * @returns The refusal, or `undefined` when absent or unreadable.
+ */
+export function readAutoBuildRefusal(directory: string): AutoBuildRefusal | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(directory, AUTO_BUILD_REFUSAL_FILE), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const at: unknown = Reflect.get(parsed, 'at')
+    const reason: unknown = Reflect.get(parsed, 'reason')
+    if (typeof at !== 'string' || typeof reason !== 'string' || reason === '') return undefined
+    return { at, reason }
+  } catch {
+    return undefined
+  }
+}
+
+/** The journal's debt/response timeline behind the `missed` reason. */
+export interface BuildOwedStatus {
+  /** True when the newest debt line went unanswered past the grace window. */
+  readonly missed: boolean
+  /** The newest debt line's instant (ISO 8601); present whenever `missed`. */
+  readonly debtAt?: string
+}
+
+/** Bytes read from the journal's tail — enough for minutes of ticks, bounded
+ * so a multi-megabyte journal never loads whole. */
+const JOURNAL_TAIL_BYTES = 256 * 1024
+
+/** One journal line's parsed head: `ISO [writer] text`. */
+const JOURNAL_LINE = /^(\S+) \[([^\]]+)\] (.*)$/u
+
+/** Debt lines: the watchdog/host owing a build (kick or need-build). */
+const DEBT_TEXT = /^(?:need-build|kick)\b/u
+
+/** Executor responses: it answered the debt (dispatch, deliberate defer, a
+ * busy/failed judge — any of these proves the leg is alive; a bare
+ * `heartbeat` does NOT count, or a hung judgment would never surface). */
+const RESPONSE_TEXT = /^(?:dispatch|defer|judge-unavailable|single-instance|failed-anchor)\b/u
+
+/**
+ * Read the tail of the auto-build journal and decide whether the newest build
+ * debt went unanswered past the grace window (P2 失职分流): a debt followed
+ * by any executor response — dispatch or deliberate defer — is queued work,
+ * not silence. A missing or unreadable journal is NOT silence either (the
+ * executor's own loud lines carry that failure); it answers `missed: false`.
+ * @param directory - Stamp directory (`.dsh-build`) holding `auto-build.log`.
+ * @param nowMs - Current epoch milliseconds (injected — the collector owns its clock).
+ * @returns The debt timeline.
+ */
+export function readBuildOwedStatus(directory: string, nowMs: number): BuildOwedStatus {
+  const text = readJournalTail(join(directory, JOURNAL_FILE))
+  if (text === undefined) return { missed: false }
+  let debtMs: number | undefined
+  let debtAt: string | undefined
+  let answered = false
+  for (const line of text.split(/\r?\n/u)) {
+    const match = JOURNAL_LINE.exec(line)
+    if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) continue
+    const [, iso, writer, body] = match
+    const isDebt = (writer === 'watchdog' || writer === 'host') && DEBT_TEXT.test(body)
+    const isResponse = writer === 'exec' && RESPONSE_TEXT.test(body)
+    if (isDebt) {
+      const at = Date.parse(iso)
+      if (!Number.isFinite(at)) continue
+      debtMs = at
+      debtAt = iso
+      answered = false
+    } else if (isResponse && debtMs !== undefined) {
+      answered = true
+    }
+  }
+  if (debtMs === undefined || answered) return { missed: false }
+  if (nowMs - debtMs <= AUTO_BUILD_MISSED_GRACE_MS) return { missed: false }
+  return { missed: true, ...(debtAt === undefined ? {} : { debtAt }) }
+}
+
+/** Last `maxBytes` of the journal as text; `undefined` when unreadable. */
+function readJournalTail(path: string): string | undefined {
+  try {
+    const fd = openSync(path, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const start = Math.max(0, size - JOURNAL_TAIL_BYTES)
+      const buffer = Buffer.alloc(size - start)
+      readSync(fd, buffer, 0, buffer.length, start)
+      return buffer.toString('utf8')
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return undefined
+  }
 }

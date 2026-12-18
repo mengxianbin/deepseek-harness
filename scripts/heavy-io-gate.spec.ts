@@ -14,9 +14,13 @@ import {
   breakStaleHeavyIoLock,
   defaultHistoryFile,
   defaultLockDirectory,
+  fullScanBandStatus,
+  fullScanForm,
   fullcheckTicketPath,
   fullcheckTicketStatus,
+  inNightlyWindow,
   isFullColdCommand,
+  isNonEssentialCommand,
   isProcessAlive,
   readHeavyIoLock,
   releaseHeavyIoLock,
@@ -57,9 +61,9 @@ function writeTicket(name: string, overrides: Record<string, unknown> = {}): str
   return path
 }
 
-function runGate(args: readonly string[], env: Record<string, string>) {
+function runGate(args: readonly string[], env: Record<string, string>, cwd: string = repositoryRoot) {
   return spawnSync(process.execPath, [tsxCli, gateScript, ...args], {
-    cwd: repositoryRoot,
+    cwd,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -96,6 +100,12 @@ function runGate(args: readonly string[], env: Record<string, string>) {
       // machine must not flip refuse cases. Cases needing a ticket override
       // this with a scratch file from writeTicket().
       DSH_FULLCHECK_TICKET: ticketPath('nonexistent-default'),
+      // full-scan admission isolation (heavyio-admit-gate-1214): the S2 band
+      // reader and the q5 nightly queue ledger point at paths that never exist
+      // unless a case writes its own — a real machine metrics/queue seat must
+      // not flip pass/defer cases (same isolation class as the pins above).
+      DSH_GATE_RUN_METRICS: join(tmpdir(), 'heavy-io-gate-spec-metrics.jsonl'),
+      DSH_FULLSCAN_QUEUE: join(tmpdir(), 'heavy-io-gate-spec-nightly-queue.jsonl'),
       ...env,
     },
   })
@@ -1108,4 +1118,404 @@ describe('heavy-io gate POSIX env prefix (test-key-builtin-red-1210)', () => {
       rmSync(directory, { recursive: true, force: true })
     }
   })
+})
+
+describe('full-scan admission (heavyio-admit-gate-1214)', () => {
+  const noon = String(new Date(2026, 11, 15, 12, 0).getTime())
+  const nightly = String(new Date(2026, 11, 15, 5, 30).getTime())
+
+  /** Fresh tmp git repo (+ linked worktree) so S4 sees a real mainline/worktree. */
+  async function gitFixture(name: string): Promise<{ root: string; worktree: string }> {
+    const root = join(tmpdir(), `heavy-io-gate-spec-repo-${name}`)
+    const worktree = `${root}-wt`
+    await rm(root, { recursive: true, force: true })
+    await rm(worktree, { recursive: true, force: true })
+    await mkdir(root, { recursive: true })
+    const git = (args: readonly string[], cwd = root): void => {
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
+    }
+    git(['init', '-q'])
+    git(['-c', 'user.email=spec@example.com', '-c', 'user.name=spec', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    git(['worktree', 'add', '-q', worktree, '-b', `spec-${name}`])
+    return { root, worktree }
+  }
+
+  it('classifies S1 families, whitelist forms, install and unclassified commands', () => {
+    expect(fullScanForm('pnpm run typecheck')).toEqual({ kind: 'full', family: 'typecheck' })
+    expect(fullScanForm('scripts/build.ts --scope typecheck')).toEqual({ kind: 'full', family: 'typecheck' })
+    expect(fullScanForm('tsc -b tsconfig.client.json')).toEqual({ kind: 'full', family: 'typecheck' })
+    expect(fullScanForm('tsx scripts/build.ts')).toEqual({ kind: 'full', family: 'build' })
+    expect(fullScanForm('scripts/build.ts --scope check')).toEqual({ kind: 'full', family: 'build' })
+    expect(fullScanForm('pnpm run build')).toEqual({ kind: 'full', family: 'build' })
+    expect(fullScanForm('pnpm run test:all')).toEqual({ kind: 'full', family: 'test' })
+    expect(fullScanForm('pnpm run test:e2e')).toEqual({ kind: 'full', family: 'test' })
+    expect(fullScanForm('vitest run --config vitest.e2e.config.ts')).toEqual({ kind: 'full', family: 'test' })
+    expect(fullScanForm('npm run lint:contracts-ready')).toEqual({ kind: 'full', family: 'lint' })
+    expect(fullScanForm('run-oxlint.ts .')).toEqual({ kind: 'full', family: 'lint' })
+    expect(fullScanForm('pnpm run check:all')).toEqual({ kind: 'full', family: 'check-all' })
+    expect(fullScanForm('pnpm run doc-sync')).toEqual({ kind: 'full', family: 'doc-sync' })
+    // Whitelisted split faces pass S1 with no band opinion — their q1 band is
+    // the model/budget seam (per-shard instrument; probe tree peaks would
+    // over-block the daily driver)…
+    expect(fullScanForm('pnpm run typecheck:split')).toBeNull()
+    expect(fullScanForm('scripts/build.ts --scope check-split')).toBeNull()
+    expect(fullScanForm('vitest run --shard 1/4')).toBeNull()
+    // …staged/targeted oxlint keeps queue semantics too (q1 instrument ruling
+    // extended 2026-12-15: the probe pool for that script is full-repo runs —
+    // caught live when this gate deferred its own commit's lint hook)…
+    expect(fullScanForm('run-oxlint.ts --config .oxlintrc.staged.json --fix scripts/a.ts scripts/b.ts')).toBeNull()
+    // …a chain containing a full form stays full (whitelist never rescues)…
+    expect(fullScanForm('pnpm run typecheck:split && pnpm run typecheck')).toEqual({ kind: 'full', family: 'typecheck' })
+    // …install is q2-exempt, unknown commands keep today's queueing semantics.
+    expect(fullScanForm('pnpm install')).toBeNull()
+    expect(fullScanForm('pnpm install && pnpm run typecheck')).toEqual({ kind: 'full', family: 'typecheck' })
+    expect(fullScanForm('node -e "process.exit(7)"')).toBeNull()
+  })
+
+  it('reads the S3 nightly window as local [05:00, 06:00)', () => {
+    expect(inNightlyWindow(new Date(2026, 11, 15, 5, 0).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 5, 59).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 4, 59).getTime())).toBe(false)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(false)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 14, 0).getTime())).toBe(false)
+  })
+
+  it('judges the S2 band: over-p95 violates, in-band passes, width trips, thin/stale pools fail open', async () => {
+    const metrics = join(tmpdir(), `heavy-io-gate-spec-band-${Date.now()}.jsonl`)
+    const key = 'script:scripts/build.ts:artifacts'
+    const rows = (peaks: readonly number[], ageDays = 0): string =>
+      `${peaks.map(peak => JSON.stringify({
+        ts: new Date(Date.now() - ageDays * 86_400_000).toISOString(),
+        cmd: 'tsx scripts/build.ts --scope artifacts',
+        peakWS_MB: peak,
+      })).join('\n')}\n`
+    const env = { DSH_GATE_RUN_METRICS: metrics }
+    try {
+      writeFileSync(metrics, rows(Array.from({ length: 12 }, () => 3000)))
+      const over = await fullScanBandStatus(env, key)
+      expect(over.violated).toBe(true)
+      expect(over.detail).toContain('p95=3000')
+
+      writeFileSync(metrics, rows(Array.from({ length: 12 }, () => 800)))
+      expect((await fullScanBandStatus(env, key)).violated).toBe(false)
+
+      // Only the width line trips: p95/p99 sit inside the band, p50 is tiny.
+      writeFileSync(metrics, rows([...Array.from({ length: 11 }, () => 100), 1300]))
+      const wide = await fullScanBandStatus(env, key)
+      expect(wide.violated).toBe(true)
+      expect(wide.detail).toContain('width=13.0')
+
+      // Fewer than BAND_MIN_ROWS = no opinion (无账不判 ≠ 0).
+      writeFileSync(metrics, rows([800, 800, 800]))
+      expect((await fullScanBandStatus(env, key)).violated).toBe(false)
+
+      // Stale pre-refactor rows (older than the window) never poison the pool:
+      // 11 fresh in-band rows + 5 stale 5000MB rows must read as in-band.
+      writeFileSync(metrics, rows([...Array.from({ length: 11 }, () => 800)], 0)
+        + rows(Array.from({ length: 5 }, () => 5000), 30))
+      expect((await fullScanBandStatus(env, key)).violated).toBe(false)
+    } finally {
+      rmSync(metrics, { force: true })
+    }
+  })
+
+  it('defers a daytime full-scan form on the mainline with S3 (queue ledger + nightly-defer line)', async () => {
+    const name = `fs-daytime-${Date.now()}`
+    const { root } = await gitFixture(name)
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      }, root)
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      const output = `${result.stdout}${result.stderr}`
+      expect(output).toContain('deferred to the nightly window (S3)')
+      expect(output).toContain('nightly window')
+      // 排队前 defer：锁从未被取、命令从未被跑。
+      expect(existsSync(directory)).toBe(false)
+      expect(readFileSync(history, 'utf8')).toMatch(/ nightly-defer pid=\d+ .*signal=S3 .*cmd=node -e /)
+      expect(readFileSync(history, 'utf8')).not.toContain(' acquire ')
+      // q5 转 nightly 队列：append-only 落账（无取消操作）。
+      const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
+      expect(queued.signal).toBe('S3')
+      expect(queued.command).toContain('pnpm run typecheck')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(`${root}-wt`, { recursive: true, force: true })
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a whitelisted split form in daytime (S1 miss + whitelist face keeps queue semantics)', () => {
+    const name = `fs-split-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+      expect(text).not.toContain(' refused ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  it('defers a worktree full-scan form even inside the nightly window (S4), mainline passes the same window', async () => {
+    const name = `fs-worktree-${Date.now()}`
+    const { root, worktree } = await gitFixture(name)
+    const directoryWt = lockDir(`${name}-wt`)
+    const historyWt = historyPath(`${name}-wt`)
+    const directoryMain = lockDir(`${name}-main`)
+    const historyMain = historyPath(`${name}-main`)
+    try {
+      const blocked = runGate(['node -e "process.exit(7)" pnpm run typecheck'], {
+        DSH_HEAVY_IO_LOCK_DIR: directoryWt,
+        DSH_HEAVY_IO_HISTORY: historyWt,
+        DSH_FULLSCAN_NOW_MS: nightly,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      }, worktree)
+
+      expect(blocked.error).toBeUndefined()
+      expect(blocked.status).toBe(2)
+      expect(`${blocked.stdout}${blocked.stderr}`).toContain('deferred to the nightly window (S4)')
+      expect(existsSync(directoryWt)).toBe(false)
+      expect(readFileSync(historyWt, 'utf8')).toMatch(/ nightly-defer pid=\d+ .*signal=S4 /)
+
+      // 对照：同一时刻、mainline 检出 → S3 窗放行，命令真跑（exit 7）。
+      const admitted = runGate(['node -e "process.exit(7)" pnpm run typecheck'], {
+        DSH_HEAVY_IO_LOCK_DIR: directoryMain,
+        DSH_HEAVY_IO_HISTORY: historyMain,
+        DSH_FULLSCAN_NOW_MS: nightly,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      }, root)
+
+      expect(admitted.error).toBeUndefined()
+      expect(admitted.status).toBe(7)
+      expect(readFileSync(historyMain, 'utf8')).toMatch(/ acquire pid=\d+ cmd=node -e /)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(`${root}-wt`, { recursive: true, force: true })
+      rmSync(directoryWt, { recursive: true, force: true })
+      rmSync(historyWt, { force: true })
+      rmSync(directoryMain, { recursive: true, force: true })
+      rmSync(historyMain, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a full-scan form on the mainline with a valid fullcheck ticket (S3 token path)', async () => {
+    const name = `fs-ticket-${Date.now()}`
+    const { root } = await gitFixture(name)
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const ticket = writeTicket(name)
+    try {
+      // Real clock (no NOW pin): daytime runs admit on the ticket, proving the
+      // S3 人工令牌 path independently of the window.
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLCHECK_TICKET: ticket,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      }, root)
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(`${root}-wt`, { recursive: true, force: true })
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(ticket, { force: true })
+    }
+  }, 90_000)
+
+  it('defers an over-band form with S2 in daytime (probe rows judge the pool)', async () => {
+    const name = `fs-band-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const metrics = join(tmpdir(), `heavy-io-gate-spec-fsmetrics-${name}.jsonl`)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    try {
+      writeFileSync(metrics, `${Array.from({ length: 12 }, () => JSON.stringify({
+        ts: new Date().toISOString(),
+        cmd: 'tsx scripts/build.ts --scope artifacts',
+        peakWS_MB: 3000,
+      })).join('\n')}\n`)
+      const result = runGate(['node -e "process.exit(7)" tsx scripts/build.ts --scope artifacts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_GATE_RUN_METRICS: metrics,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      expect(`${result.stdout}${result.stderr}`).toContain('deferred to the nightly window (S2)')
+      expect(`${result.stdout}${result.stderr}`).toContain('p95=3000')
+      expect(existsSync(directory)).toBe(false)
+      expect(readFileSync(history, 'utf8')).toMatch(/ nightly-defer pid=\d+ .*signal=S2 /)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(metrics, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  // ── N1 非刚需 backstop（nightly-defer-expand-1215 · 判据② 准入负例 ≥3）──
+
+  it('classifies the non-essential blacklist v1 (4 rows + essential escapes)', () => {
+    // 1 fast 全扫 → N1；带 spec/test 路径 = targeted dev-loop 刚需不列
+    expect(isNonEssentialCommand('vitest run --config vitest.fast.config.ts')).toBe('vitest-fast-bare')
+    expect(isNonEssentialCommand('pnpm run build:native-system && vitest run --config vitest.fast.config.ts')).toBe('vitest-fast-bare')
+    expect(isNonEssentialCommand('vitest run --config vitest.fast.config.ts src/foo.spec.ts')).toBeUndefined()
+    // 2 web 扫 → N1；快照刷新（提交链）与 e2e 专项不列
+    expect(isNonEssentialCommand('vitest run --config vitest.web.config.ts')).toBe('vitest-web-scan')
+    expect(isNonEssentialCommand('DSH_SNAPSHOT=refresh vitest run --config vitest.web.config.ts')).toBeUndefined()
+    expect(isNonEssentialCommand('vitest run --config vitest.web.config.ts e2e/login.spec.ts')).toBeUndefined()
+    // 3 run-oxlint.ts 多目录扫 → N1；staged 提交反馈与裸 `.`（S1 已管）不列
+    expect(isNonEssentialCommand('tsx scripts/run-oxlint.ts ui-conversation ui-user-questions')).toBe('oxlint-multi-dir')
+    expect(isNonEssentialCommand('run-oxlint.ts --config .oxlintrc.staged.json --fix scripts/a.ts')).toBeUndefined()
+    expect(isNonEssentialCommand('run-oxlint.ts .')).toBeUndefined()
+    // 4 pnpm exec oxlint <path…> 目录扫 → N1；无位置参不列
+    expect(isNonEssentialCommand('pnpm exec oxlint packages/dsh-task-fsm')).toBe('oxlint-dir-scan')
+    expect(isNonEssentialCommand('pnpm exec oxlint --version')).toBeUndefined()
+    // 黑名单外 = 刚需（反例「刚需也拦」钉死：今天语义一字不变）
+    expect(isNonEssentialCommand('pnpm run typecheck:split')).toBeUndefined()
+    expect(isNonEssentialCommand('node -e "process.exit(7)"')).toBeUndefined()
+  })
+
+  it('defers a non-essential daytime form with N1 (backstop after S1/S2 admit; queue ledger + nightly-defer line)', async () => {
+    const name = `fs-n1-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      const output = `${result.stdout}${result.stderr}`
+      expect(output).toContain('deferred to the nightly window (N1)')
+      expect(output).toContain('N1 backstop')
+      // 排队前 defer：锁从未被取、命令从未被跑。
+      expect(existsSync(directory)).toBe(false)
+      expect(readFileSync(history, 'utf8')).toMatch(/ nightly-defer pid=\d+ .*signal=N1 .*cmd=node -e /)
+      expect(readFileSync(history, 'utf8')).not.toContain(' acquire ')
+      // N1 与 S2/S3/S4 同队列同形（渲染路径复用，队列账零新形）。
+      const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
+      expect(queued.signal).toBe('N1')
+      expect(queued.command).toContain('vitest run --config vitest.fast.config.ts')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  it('keeps an essential (targeted) form on the queue path — blacklist miss = today’s semantics', async () => {
+    const name = `fs-n1-essential-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts src/foo.spec.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+      expect(text).not.toContain(' refused ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a non-essential form with a valid fullcheck ticket (N1 escape hatch = 票)', async () => {
+    const name = `fs-n1-ticket-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const ticket = writeTicket(name)
+    try {
+      // Real clock (no NOW pin) — same trap as the S3 ticket case above: a pinned
+      // past `noon` would judge the fresh fixture ticket as future-dated/invalid.
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLCHECK_TICKET: ticket,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(ticket, { force: true })
+    }
+  }, 90_000)
+
+  it('admits a non-essential form inside the nightly window (夜里就是给它们的)', async () => {
+    const name = `fs-n1-window-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" vitest run --config vitest.fast.config.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: nightly,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
 })

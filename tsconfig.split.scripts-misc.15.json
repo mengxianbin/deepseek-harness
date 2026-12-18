@@ -48,7 +48,8 @@
     "website/docs.ts",
     "website/raw-markdown.ts",
     "website/.vitepress/theme/media-viewer.ts",
-    "website/.vitepress/theme/table-filter.ts"
+    "website/.vitepress/theme/table-filter.ts",
+    "scripts/prepush-typecheck.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

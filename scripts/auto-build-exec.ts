@@ -51,8 +51,11 @@
  *    §七 偏差 5).
  * 5. **Failout + heartbeat + seq journal.** Stdio is captured to files (fd
  *    redirection, not pipes — a pipe dying with us must not fail a live
- *    build), a non-zero exit folds both tails into ONE `build-failed` line,
- *    exit 0 stays silent; for the WHOLE execution period a `heartbeat` line
+ *    build), a non-zero exit folds both tails into ONE `build-failed` line
+ *    (a heavy-io gate DEFER — exit 2 plus the gate's marker — never ran the
+ *    build at all: it lands `build-defer` instead and the run still exits 0,
+ *    auto-build-exit2-defer-1217), exit 0 stays silent; for the WHOLE
+ *    execution period a `heartbeat` line
  *    lands every `heartbeatMs` (⑤③ — the kernel handle defines the period);
  *    every line rides the shared seq protocol (⑤) as `[exec]`.
  *
@@ -84,7 +87,7 @@ import type { Server } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { withDirLock } from '../packages/client/ui-settings-general/src/dir-lock.ts'
-import { defaultAutoBuildJournalLine } from '../packages/client/ui-settings-general/src/auto-build-journal.ts'
+import { defaultAutoBuildJournalLine, clearAutoBuildRefusal, writeAutoBuildRefusal } from '../packages/client/ui-settings-general/src/auto-build-journal.ts'
 import { readBuildingCapture } from '../packages/client/ui-settings-general/src/build-start-liveness.ts'
 import { collectRestartSignal, type RestartSignalJudgment } from '../packages/client/ui-settings-general/src/restart-signal.ts'
 import { defaultRepositoryRoot } from '../packages/client/ui-settings-general/src/restart-stamp.ts'
@@ -110,6 +113,13 @@ export const STDOUT_CAPTURE_FILE = 'auto-build.stdout.tmp'
 
 /** Build stderr capture file inside the stamp directory (failout). */
 export const STDERR_CAPTURE_FILE = 'auto-build.stderr.tmp'
+
+/** auto-build-leg-rejudge-1216: pending marker a busy-rejected rejudge request
+ *  leaves behind — pure audit trail, zero admission semantics. The rejecting
+ *  run writes it; the next run that actually acquires the period honors it
+ *  (journal + consume) before re-judging, so 「被拒的复判请求在管线结束后补判」
+ *  is a visible, dated account line instead of interleaved log noise. */
+export const REJECTED_REJUDGE_FILE = 'auto-build.rejected.json'
 
 /** Bytes of each captured stream kept in a `build-failed` journal line. */
 const FAILURE_TAIL_BYTES = 4 * 1024
@@ -265,6 +275,11 @@ export interface AutoBuildExecOptions {
   readonly currentFaceHashes?: () => FaceHashes | undefined
   /** Own build command; defaults to the gate-wrapped umbrella build. */
   readonly command?: string
+  /** Working-tree dirty probe (P2 拒建, prod-version-mgmt-1211); defaults to
+   * `git status --porcelain` in this tree (any output = dirty; ignored files
+   * never count). A throw fails open to clean — an unreadable git must not
+   * wedge the build leg; the dirty gate only ever refuses, never enables. */
+  readonly worktreeDirty?: () => boolean
   /** Linked build command (run inside the linked tree); defaults to `pnpm build`. */
   readonly linkedCommand?: string
   /** Stability window in ms (0 disables); default 15s. */
@@ -752,6 +767,26 @@ async function decide(fresh: RestartSignalJudgment, o: NormalizedExec): Promise<
   return { kind: 'linked' }
 }
 
+/** The heavy-io gate's deferral marker (heavy-io-gate.ts prints
+ * `heavy-io-gate: full-scan command deferred to the nightly window (S…)` on
+ * stderr and exits 2 — the command was QUEUED, never run). */
+const GATE_DEFER_MARKER = 'deferred to the nightly window'
+
+/** Gate-defer detection needs BOTH readings: exit 2 alone would swallow a real
+ * exit-2 failure, the marker alone would swallow any build that happens to
+ * print the same words (auto-build-exit2-defer-1217 判据② 反向夹具钉死). The
+ * tails are the ones already folded for the journal — zero extra IO. */
+function isGateDefer(code: number | null, stdoutTail: string, stderrTail: string): boolean {
+  return code === 2
+    && (stdoutTail.includes(GATE_DEFER_MARKER) || stderrTail.includes(GATE_DEFER_MARKER))
+}
+
+/** `runOwnBuild`'s third outcome: a gate defer. Distinct from 0 (built) and 1
+ * (failed) so the close handler can journal `build-defer` without falling into
+ * the `build-done` audit branch; the caller still maps it to exit 0 (benign —
+ * `runAutoBuildExec` documents `0 = ran/deferred/owned elsewhere`). */
+const OWN_BUILD_DEFERRED = 2
+
 /** One gated own-tree build: failout capture, terminal journal line
  * (failout判据 4 verbatim). The period heartbeat lives in `runAutoBuildExec`. */
 async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
@@ -808,11 +843,29 @@ async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
       const stdoutTail = capture === undefined ? '' : foldTail(capture.stdoutPath)
       const stderrTail = capture === undefined ? '' : foldTail(capture.stderrPath)
       if (capture !== undefined) removeCapture(capture.stdoutPath, capture.stderrPath)
-      o.journal(`build-failed exit=${code ?? 'null'} cmd=${command} stdout-tail=${stdoutTail} stderr-tail=${stderrTail}`)
+      const tails = `stdout-tail=${stdoutTail} stderr-tail=${stderrTail}`
+      // Gate defer (auto-build-exit2-defer-1217): the gate queued the build for
+      // the nightly window instead of running it — a benign deferral, so it is
+      // journaled as `build-defer` and the run exits 0 (which keeps the
+      // watchdog's kick-failed alarm chain out of it). Everything else keeps
+      // the verbatim `build-failed` line — no real failure is ever swallowed.
+      if (isGateDefer(code, stdoutTail, stderrTail)) {
+        o.journal(`build-defer exit=${code ?? 'null'} cmd=${command} ${tails}`)
+        o.say(`auto-build-exec: build deferred exit=${code ?? 'null'}`)
+        done(OWN_BUILD_DEFERRED)
+        return
+      }
+      o.journal(`build-failed exit=${code ?? 'null'} cmd=${command} ${tails}`)
       o.say(`auto-build-exec: build failed exit=${code ?? 'null'}`)
       done(1)
     })
   })
+  if (exit === OWN_BUILD_DEFERRED) {
+    // The `build-defer` line above IS the terminal record: no `build-done`
+    // (nothing was built — that audit line would be a false green) and no
+    // second terminal line.
+    return 0
+  }
   if (exit === 0) {
     o.journal(`build-done exit=0 cmd=${command}`)
     o.say('auto-build-exec: build done')
@@ -1002,6 +1055,68 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
 
 /* ── one execution period ───────────────────────────────────────────────── */
 
+/** Shape of {@link REJECTED_REJUDGE_FILE}: one busy-episode account. `firstAt`
+ *  is the first rejection of the episode (the pending age anchor), `count` how
+ *  many kicks were rejected inside it. */
+export interface RejectedRejudgeMarker {
+  readonly firstAt: string
+  readonly lastAt: string
+  readonly count: number
+  readonly lastPid: number
+  readonly name: string
+}
+
+/**
+ * auto-build-leg-rejudge-1216: record that a kicked rejudge request was
+ * rejected by the single-instance gate — the rejection semantics themselves
+ * stay byte-identical (still one journal line, still exit without
+ * re-judging); this only turns the swallowed request into a durable pending
+ * marker the watchdog can observe. Fail-open: an unwritable marker must never
+ * break the rejection path.
+ * @param stampDirectory - The tree's `.dsh-build` directory.
+ * @param name - Single-instance pipe name the rejection came from.
+ * @param pid - pid of the rejected (second) executor.
+ * @param at - Injection seam for tests; defaults to now.
+ */
+export function noteRejectedRejudge(stampDirectory: string, name: string, pid: number, at: Date = new Date()): void {
+  try {
+    const path = join(stampDirectory, REJECTED_REJUDGE_FILE)
+    mkdirSync(stampDirectory, { recursive: true })
+    let firstAt = at.toISOString()
+    let count = 1
+    if (existsSync(path)) {
+      try {
+        const prior = JSON.parse(readFileSync(path, 'utf8')) as Partial<RejectedRejudgeMarker>
+        if (typeof prior.firstAt === 'string') firstAt = prior.firstAt
+        if (typeof prior.count === 'number' && Number.isFinite(prior.count)) count = prior.count + 1
+      } catch { /* corrupt marker = restart the episode; the fresh write wins */ }
+    }
+    const tmp = `${path}.tmp`
+    writeFileSync(tmp, JSON.stringify({ firstAt, lastAt: at.toISOString(), count, lastPid: pid, name } satisfies RejectedRejudgeMarker))
+    renameSync(tmp, path)
+  } catch { /* audit must never alter the rejection path (fail-open) */ }
+}
+
+/**
+ * auto-build-leg-rejudge-1216: honor a pending rejected-rejudge marker right
+ * after the period is acquired — consume it and report how long the rejected
+ * request waited, so 「管线结束后补判」 lands as one dated journal line; the
+ * ordinary ② re-judgment that follows IS the re-judge (no second code path).
+ * @param stampDirectory - The tree's `.dsh-build` directory.
+ * @returns Seconds the marker waited, or `undefined` when none was present.
+ */
+export function consumeRejectedRejudge(stampDirectory: string): number | undefined {
+  try {
+    const path = join(stampDirectory, REJECTED_REJUDGE_FILE)
+    if (!existsSync(path)) return undefined
+    const marker = JSON.parse(readFileSync(path, 'utf8')) as Partial<RejectedRejudgeMarker>
+    rmSync(path, { force: true })
+    const firstAtMs = Date.parse(typeof marker.firstAt === 'string' ? marker.firstAt : '')
+    return Number.isFinite(firstAtMs) ? Math.max(0, Math.round((Date.now() - firstAtMs) / 1000)) : undefined
+  } catch { return undefined /* consume is best-effort; the re-judge never depends on it */ }
+}
+
+
 interface NormalizedExec extends AutoBuildExecOptions {
   readonly repositoryRoot: string
   readonly stampDirectory: string
@@ -1019,6 +1134,8 @@ interface NormalizedExec extends AutoBuildExecOptions {
   readonly ownBaseline: () => boolean
   readonly failedMarkerAgeMs: () => number | undefined
   readonly currentFaceHashes: () => FaceHashes | undefined
+  /** P2 拒建 gate: true = the working tree owes a commit, not a bake. */
+  readonly worktreeDirty: () => boolean
   readonly command: string
   readonly linkedCommand: string
   readonly stableMs: number
@@ -1057,6 +1174,19 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
     readGitHead: options.readGitHead ?? defaultReadGitHead,
     acquireInstance: options.acquireInstance ?? ((): Promise<InstanceLease | undefined> => acquireSingleInstance(repositoryRoot)),
     buildingMarker: options.buildingMarker ?? ((): boolean => readBuildingCapture(repositoryRoot)),
+    worktreeDirty: options.worktreeDirty ?? ((): boolean => {
+      try {
+        const status = spawnSync('git', ['status', '--porcelain'], {
+          cwd: repositoryRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+        if (status.error !== undefined) return false
+        return status.stdout.trim() !== ''
+      } catch {
+        return false
+      }
+    }),
     ownBaseline: options.ownBaseline ?? ((): boolean => {
       try {
         const parsed: unknown = JSON.parse(readFileSync(join(stampDirectory, MANIFEST_FILE), 'utf8'))
@@ -1090,6 +1220,10 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
   if (lease === undefined) {
     const name = instanceNameFor(repositoryRoot)
     o.journal(`single-instance busy name=${name} selfPid=${String(process.pid)} (another executor holds the execution period; exit without re-judging)`)
+    // auto-build-leg-rejudge-1216: rejection semantics unchanged (above line +
+    // exit 0, still no re-judge) — only leave the pending marker so the
+    // swallowed request stays visible and can be honored after the release.
+    noteRejectedRejudge(stampDirectory, name, process.pid)
     o.say(`auto-build-exec: single-instance busy (${name}); exiting`)
     await journal.flush?.()
     return 0
@@ -1109,6 +1243,13 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
   }
   try {
     say(`auto-build-exec: instance acquired pid=${String(process.pid)} root=${repositoryRoot}`)
+    // auto-build-leg-rejudge-1216: a busy-rejected rejudge request from the
+    // previous period is honored here — consume its marker and book the wait;
+    // the ② re-judgment right below IS the promised post-release re-judge.
+    const rejectedWaitSec = consumeRejectedRejudge(stampDirectory)
+    if (rejectedWaitSec !== undefined) {
+      journal(`rejudge-pending honored waitSec=${String(rejectedWaitSec)} (rejected request re-judged after period release)`)
+    }
     // ② re-judge from the state machine's single source; stale/absent = LOUD, never a guess.
     let fresh: RestartSignalJudgment
     try {
@@ -1127,9 +1268,24 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
         say(`auto-build-exec: ${decision.line}`)
         code = 0
         break
-      case 'build':
+      case 'build': {
+        // P2 拒建 (prod-version-mgmt-1211): a dirty tree owes a commit, not a
+        // bake — baking uncommitted state would bake a hash nothing tracks,
+        // and the next commit immediately moves it again. The marker is what
+        // the judgment reads to say 被 dirty 拦 instead of guessing 失职; a
+        // dispatch clears it, so a stale refusal can never outlive a build.
+        if (o.worktreeDirty()) {
+          const line = 'defer reason=dirty-refused (working tree dirty; commit first — the machine refuses to bake uncommitted state)'
+          journal(line)
+          say(`auto-build-exec: ${line}`)
+          writeAutoBuildRefusal(o.stampDirectory, 'dirty')
+          code = 0
+          break
+        }
+        clearAutoBuildRefusal(o.stampDirectory)
         code = await runOwnBuild(decision.reason, o)
         break
+      }
       case 'linked':
         // Own face agrees; the per-tree leg decides (and journals) per repo —
         // a clean cohort legitimately ends with no new line beyond the judge say.

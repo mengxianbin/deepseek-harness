@@ -18,6 +18,30 @@
   gap: 6px;
 }
 
+/* ask-question-number-1216: the stem becomes a row so the question's own
+   number can ride ahead of its text; baseline keeps the two aligned and
+   wrap keeps a long stem readable on narrow widths. */
+.stem {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+/* The number chip: dark ink of the amber ground inverted, so it reads as a
+   label ON the panel rather than a second panel. Background only — the
+   no-stroke rule of 修正③ holds for it too. */
+.badge {
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-static-amber-900);
+  color: var(--dsw-alias-state-warn-secondary);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  font-weight: 600;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
 .options {
   display: flex;
   flex-direction: column;

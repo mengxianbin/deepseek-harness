@@ -2379,6 +2379,37 @@ describe('ChatView', () => {
     expect(flow()).toEqual(['s1', 's2', 'next', 'title', 'status'])
   })
 
+  // echo-order-1213: the opening prompt's Inbox row is consumed by turn/start long before its
+  // durable message lands (compaction / slow admission), so the prompt survives only as a local
+  // echo while a later steer still holds its next-step Inbox row. Bucketing the Inbox rows ahead
+  // of every unmatched echo then renders the later steer above the earlier prompt (2026-12-13
+  // 用户截图：22:50 压在 22:49 之上) even though both clocks say the prompt came first.
+  it('keeps an earlier opening echo above a later steer that still holds its Inbox row (echo-order-1213)', () => {
+    const opening = {
+      requestId: 'opening' as never, placement: 'transcript' as const,
+      time: 1_000, text: 'first prompt', attachments: [],
+    }
+    const steer = {
+      requestId: 'steer' as never, placement: 'steering' as const,
+      time: 2_000, text: 'later steer', attachments: [],
+    }
+    const inbox: InboxState = { 'next-turn': [], 'next-step': [{
+      id: 'steer-occurrence' as never, role: 'user',
+      source: { kind: 'user', rpcId: 'steer' as never },
+      content: [{ type: 'text', text: 'later steer' }],
+    }] }
+    const h = makeHarness({}, { running: true, pendingSubmissions: [opening, steer], testInbox: inbox })
+    const view = render(<h.ChatView {...h.props} />)
+    const flow = () => [...view.container.querySelectorAll<HTMLElement>(
+      '[data-submission-echo], [data-chat-running]',
+    )].map(element => element.hasAttribute('data-chat-running') ? 'status'
+      : element.textContent?.includes(opening.text) ? 'opening' : 'steer')
+    expect(flow()).toEqual(['opening', 'status', 'steer'])
+    // One bubble per message: the Inbox row never doubles the local echo.
+    expect(view.getAllByText(opening.text)).toHaveLength(1)
+    expect(view.getAllByText(steer.text)).toHaveLength(1)
+  })
+
   it('keeps the rest of a stopped Turn\'s claim as echoes after the empty control as its rows become durable', () => {
     const local = (requestId: string, placement: 'steering' | 'transcript', text: string) => ({
       requestId: requestId as never, placement, time: 1_000, text, attachments: [],

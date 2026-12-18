@@ -103,7 +103,8 @@
     "scripts/restart-signal/signal-cli.ts",
     "scripts/restart-signal/version-label.ts",
     "scripts/restart-signal/signal-collect.ts",
-    "scripts/restart-signal/explain.ts"
+    "scripts/restart-signal/explain.ts",
+    "scripts/prepush-typecheck.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

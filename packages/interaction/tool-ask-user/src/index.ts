@@ -9,6 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
+import { createAnswerContentCarrier } from './answer-content.ts'
 import { registerTimedAskUser, skippedAnswerGuidance } from './timed.ts'
 import '@deepseek-ai/dsh-user-questions'
 
@@ -26,7 +27,10 @@ export const Config: z<Config> = z.object({
 })
 
 export const name = 'tool-ask-user'
-export const inject = ['tools', 'userQuestions']
+// `attachments` joins the injection (ask-answer-attachments-1216): `execute`
+// admits the wire-only content an answer carries before its tool result is
+// built, so the attachment service must exist before this tool loads.
+export const inject = ['tools', 'userQuestions', 'attachments']
 
 const description = 'Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. '
   + skippedAnswerGuidance
@@ -55,6 +59,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     registerTimedAskUser(ctx, config.timeout)
     return
   }
+  // ask-answer-attachments-1216: the legacy tool presents an answer's
+  // attachments on its own tool result exactly as the timed one does.
+  const contentCarrier = createAnswerContentCarrier(ctx)
   ctx.tools.register(defineTool({
     name: 'ask_user_question',
     description,
@@ -121,6 +128,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
+    projectContent: contentCarrier.projectContent,
     async execute(args, exec) {
       const result = await ctx.userQuestions.ask({
         questions: args.questions.map(question => ({
@@ -133,6 +141,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...exec.agent !== undefined ? { agent: exec.agent } : {},
         signal: exec.signal,
       })
+      await contentCarrier.retain(exec.agent, exec.callId, result)
       return {
         answers: result.answers.map(answer => ({
           id: answer.id,

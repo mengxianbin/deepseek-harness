@@ -24,7 +24,7 @@ import {
   onRestartSignalStateRefresh,
   resetRestartSignalForTest,
 } from '../../packages/client/ui-settings-general/src/restart-signal.ts'
-import { computeConfigStamp, readRestartStamp, resetRestartStampForTest } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
+import { computeConfigParts, computeConfigStamp, readRestartStamp, resetRestartStampForTest } from '../../packages/client/ui-settings-general/src/restart-stamp.ts'
 import { formatVersionLabel } from '../../packages/client/ui-settings-general/src/restart.ts'
 import { beginBuild, endBuild } from './build-stamp.ts'
 import { readHarnessManifest, writeHarnessManifest } from './manifest.ts'
@@ -378,6 +378,119 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery, runStampCli })
     expect(state.judgment.host.state).toBe('NEED_ACTIVATE')
     expect(state.judgment.host.reasons).toEqual(['config'])
+  })
+
+  it('appends refused when the executor refusal marker sits in the stamp directory (P2 拒建)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    writeFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.refused'), JSON.stringify({
+      at: '2026-12-13T00:00:00.000Z', reason: 'dirty',
+    }))
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: 'z'.repeat(64), client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['source', 'refused'])
+  })
+
+  it('appends missed when a journal debt went unanswered past the grace window (P2 失职)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    const stale = new Date(Date.now() - 20 * 60 * 1000).toISOString()
+    writeFileSync(join(repositoryRoot, '.dsh-build', 'auto-build.log'), `${stale} [watchdog] need-build reason=source seq=1\n`)
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: 'z'.repeat(64), client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('NEED_BUILD')
+    expect(state.judgment.host.reasons).toEqual(['source', 'missed'])
+  })
+
+  it('probes a moved config file: config becomes config-invalid and the failed receipt names it (P3 加载失败)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    const profileDir = join(dshHome, 'profiles', 'web')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'cordis.yml'), '[plugin]\n')
+    // R froze the GOOD bytes (parts ride the capture since P2)…
+    const raw = JSON.parse(readFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), 'utf8')) as Record<string, unknown>
+    raw.sCfg = 'old-config'
+    raw.sCfgParts = computeConfigParts(dshHome, '')
+    writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify(raw))
+    // …then the file breaks: the fresh read sees the broken bytes, the probe
+    // names the file, and the restart suggestion stays 压住.
+    writeFileSync(join(profileDir, 'cordis.yml'), '[plugin\n')
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(state.judgment.host.reasons).toEqual(['config-invalid'])
+    expect(state.judgment.host.configAction).toBeUndefined()
+    expect(state.judgment.configLoad?.status).toBe('failed')
+    expect(state.judgment.configLoad?.file).toContain('cordis.yml')
+    expect(state.judgment.configLoad?.reason).toBeTruthy()
+  })
+
+  it('classifies a hot ui-* settings move as refresh: configAction + pending-refresh receipt (P2 刷新粗分)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    const profileDir = join(dshHome, 'profiles', 'web')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: dark\n')
+    const raw = JSON.parse(readFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), 'utf8')) as Record<string, unknown>
+    raw.sCfg = 'old-config'
+    raw.sCfgParts = computeConfigParts(dshHome, '')
+    writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify(raw))
+    // The hot write moved exactly one ui-* section (and it parses cleanly).
+    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: light\n')
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(state.judgment.host.reasons).toEqual(['config'])
+    expect(state.judgment.host.configAction).toBe('refresh')
+    expect(state.judgment.configLoad).toEqual({ status: 'pending-refresh' })
+  })
+
+  it('reports an applied receipt with R restamp instant when the comparison agrees (P3 回执)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    const raw = JSON.parse(readFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), 'utf8')) as Record<string, unknown>
+    raw.sCfgAppliedAt = '2026-12-13T09:00:00.000Z'
+    writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify(raw))
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('OK')
+    expect(state.judgment.configLoad).toEqual({ status: 'applied', at: '2026-12-13T09:00:00.000Z' })
+  })
+
+  it('carries the manifest write time on the release seat (builtAt, display only)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeHarnessManifest(repositoryRoot, {
+      version: 1,
+      kind: 'harness',
+      time: '2026-12-13T08:30:00.000Z',
+      sStartTime: '2026-12-13T08:30:00.000Z',
+      builtFaces: ['host', 'client'],
+      midBuildDirty: false,
+      hostFaceHash: HOST_HASH,
+      clientFaceHash: CLIENT_HASH,
+      commit: 'abc1234',
+      dirty: false,
+      sStart: { repo: 'r', host: HOST_HASH, client: CLIENT_HASH },
+      sEnd: { repo: 'r', host: HOST_HASH, client: CLIENT_HASH },
+    })
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.release?.commit).toBe('abc1234')
+    expect(state.judgment.release?.builtAt).toBe('2026-12-13T08:30:00.000Z')
   })
 
   it('degrades to NEED_BUILD[unavailable] with one stderr line when the stamp CLI fails', async () => {

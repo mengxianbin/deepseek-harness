@@ -46,7 +46,7 @@ async function bench(): Promise<{ ctx: Context; fiber: ReturnType<Context['plugi
     },
   } as never, () => null)
   ctx.provide('jobs', {
-    state: { getSnapshot: () => ({ rows: {}, observed: {} }), subscribe: () => () => {} },
+    state: { getSnapshot: () => ({ rows: {}, observed: {}, framed: new Set() }), subscribe: () => () => {} },
     watchRows: (sessionId: string) => {
       watched.push(sessionId)
       return () => {}

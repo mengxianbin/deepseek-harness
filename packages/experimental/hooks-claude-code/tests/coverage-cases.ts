@@ -659,7 +659,7 @@ export function defineCoverageCases(group: CoverageGroup): void {
   })
 
   if (group === 'edge-paths') describe('hooks-claude-code coverage — lifecycle error handling', () => {
-    it('a throwing SessionStart inject is contained (logged, agent still runs)', async () => {
+    it('a failing SessionStart run is contained (logged, agent still runs)', async () => {
       const d = dir()
       const s = sh(d, 'start.sh', '#!/usr/bin/env bash\necho \'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"x"}}\'\n')
       const path = hooks(d, { SessionStart: [{ hooks: [{ type: 'command', command: s }] }] })
@@ -667,12 +667,17 @@ export function defineCoverageCases(group: CoverageGroup): void {
       const ctx = await harness(path, adapter)
       const warn = vi.fn(); ctx.logger.warn = warn as never
       try {
+        // SessionStart's runPoint is the first (and, with only this event
+        // configured, the only) hook to resolve the session directory — and
+        // runHook itself never throws (hook-protocol runner swallows every
+        // executor fault). Since empty-session-wake-1213 leg A took
+        // agent.inject off this path, the reachable rejection is the
+        // directory resolution: fail that one call so the agent/created
+        // chain rejects into the containment arm this test pins.
+        vi.spyOn(ctx.get('workingDirectory')!, 'ensure').mockRejectedValueOnce(new Error('directory ensure down'))
         const { agent } = await ctx.agents.create({
           sessionId: brandString<SessionId>('a1'),
           agentOptions: { provider: 'mock', model: 'mock' },
-          setup(_agentCtx, agent) {
-            vi.spyOn(agent, 'inject').mockImplementationOnce(() => { throw new Error('inject boom') })
-          },
         })
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('SessionStart hook failed'))
         agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))

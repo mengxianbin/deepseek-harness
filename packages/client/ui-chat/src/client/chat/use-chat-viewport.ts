@@ -72,6 +72,12 @@ interface PagingPosition {
 
 const READING_INTENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'beforematch'] as const
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+/**
+ * The viewport-relative y the width realignment anchors: a line low enough that rewrap inside the
+ * top band cannot move it, high enough to stay clear of the composer — the band a reader watches
+ * (a measured 224px sidebar toggle drifted this line 8–22px before realignment existed).
+ */
+const READING_LINE = 120
 
 /** Owns one Chat scrollport's DOM operations, event listeners, and size observer. */
 export class ChatViewport {
@@ -94,6 +100,10 @@ export class ChatViewport {
   private closingFrame: number | null = null
   /** Content height without fold room at the latest size observation: the content that frame painted. */
   private settledContent = 0
+  /** Reading line sampled before the transcript's width changed; see {@link realignWidth}. */
+  private widthAnchor: ChatScrollPosition | null = null
+  /** Content width {@link widthAnchor} was sampled at; -1 until the first sample. */
+  private widthAnchorWidth = -1
   /** The pending or running fold batch lands at the tail. */
   private tailRequested = false
   /** The tail request came from the reader's own input rather than from a content change. */
@@ -121,6 +131,8 @@ export class ChatViewport {
     const spacer = list.querySelector<HTMLElement>('[data-chat-turn-spacer]')
     const elements = { list, column, scroller, composer, spacer }
     this.elements = elements
+    this.widthAnchor = this.capturePosition(READING_LINE)
+    this.widthAnchorWidth = scroller.clientWidth
     if (spacer !== null) spacer.style.height = ''
     scroller.addEventListener('scroll', this.onHistoryScroll, { passive: true, capture: true })
     scroller.addEventListener('pointerdown', this.onHistoryPointerDown, { passive: true, capture: true })
@@ -141,6 +153,7 @@ export class ChatViewport {
         this.keepAboveClosing()
         this.reclaimBelow()
         this.invalidate()
+        this.realignWidth(elements)
         this.pruneHistoryScrolling()
         this.events?.resize()
       })
@@ -154,6 +167,8 @@ export class ChatViewport {
   detach(): void {
     this.historyPrepend = null
     this.stopPreserving()
+    this.widthAnchor = null
+    this.widthAnchorWidth = -1
     this.motion.clear()
     if (this.elements !== null) this.elements.scroller.style.overflowAnchor = ''
     this.dropClosing()
@@ -627,6 +642,33 @@ export class ChatViewport {
   }
 
   /**
+   * Carry the reader through a transcript width change.
+   *
+   * Toggling the sidebar or resizing the window reflows the whole column, and native scroll anchoring
+   * does not follow it: a measured 224px sidebar toggle left `scrollTop` byte-identical while the row
+   * under the reading line moved 8-22px (2026-12-13), so the reader's place quietly slid and had to be
+   * found again. The position sampled before the layout change is therefore written back with the same
+   * correction paging and history prepends already use.
+   *
+   * @param elements - bound scrollport whose content width just changed.
+   */
+  private realignWidth(elements: ViewportElements): void {
+    const width = elements.scroller.clientWidth
+    const previous = this.widthAnchorWidth
+    this.widthAnchorWidth = width
+    const position = this.widthAnchor
+    // No width change, no sample yet, or paging already owns the correction.
+    if (previous < 0 || previous === width || position === null) return
+    if (this.preserving || this.motion.foldActive()) return
+    const row = this.anchor(position.anchorKey)
+    if (row === null) return
+    const paging = this.measurePaging(row, position)
+    if (paging === null) return
+    this.applyPaging(paging)
+    this.widthAnchor = this.capturePosition(READING_LINE)
+  }
+
+  /**
    * Stop an outstanding native follow animation at its current position before a reading gesture.
    * @param follow - follow controller bound to this scrollport.
    */
@@ -679,20 +721,24 @@ export class ChatViewport {
 
   /**
    * Capture visible transcript content, excluding Turn controls that relocate when history expands.
+   * @param lineOffset - viewport-relative y of the reading line to anchor; the default keeps the
+   * top edge that paging and history prepends already hold, while width realignment samples the
+   * line a reader actually watches so rewrap inside the top band cannot move it.
    * @returns a visible semantic anchor, or null when no anchor can be resolved.
    */
-  capturePosition(): ChatScrollPosition | null {
+  capturePosition(lineOffset = 1): ChatScrollPosition | null {
     const elements = this.elements
     if (elements === null) return null
     const { list, scroller, composer } = elements
     const viewport = scroller.getBoundingClientRect()
+    const line = viewport.top + lineOffset
     const bottom = composer?.getBoundingClientRect().top ?? viewport.bottom
     let anchor: HTMLElement | null = null
     if (typeof document.elementsFromPoint === 'function' && bottom > viewport.top) {
       const content = list.getBoundingClientRect()
       const left = Math.max(viewport.left, content.left)
       const right = Math.min(viewport.right, content.right)
-      for (const element of document.elementsFromPoint(left + Math.max(0, right - left) / 2, viewport.top + 1)) {
+      for (const element of document.elementsFromPoint(left + Math.max(0, right - left) / 2, line)) {
         const row = element instanceof HTMLElement ? element.closest<HTMLElement>('[data-chat-anchor-key]') : null
         if (row !== null && row.dataset.chatFlowKind !== 'turn-process' && list.contains(row)) {
           // An open group's header stays put while older members enter above its body content.
@@ -711,7 +757,7 @@ export class ChatViewport {
       let high = rows.length
       while (low < high) {
         const middle = (low + high) >>> 1
-        if (rows.item(middle).getBoundingClientRect().bottom > viewport.top) high = middle
+        if (rows.item(middle).getBoundingClientRect().bottom > line) high = middle
         else low = middle + 1
       }
       const row = rows[low]
@@ -1147,6 +1193,9 @@ export class ChatViewport {
     if (event.target === this.elements?.scroller) {
       this.events?.scrollEnd(true)
       this.reclaimBelow()
+      // The reading line the next width change restores: sampled once scrolling settles so a
+      // resize never costs a hit test per frame.
+      this.widthAnchor = this.capturePosition(READING_LINE)
     } else if (event.target instanceof HTMLElement && event.target.hasAttribute('data-step-process-body')) this.events?.scrollEnd(false)
   }
 

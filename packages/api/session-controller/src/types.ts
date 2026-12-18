@@ -375,6 +375,13 @@ export interface SessionCreateRequest {
   readonly sessionId?: SessionId
   /** Preset the Session runs, replacing a reused Session's recorded preset; the configured default when omitted. */
   readonly agentPreset?: string
+  /**
+   * Caller-supplied extension key-values recorded on a NEW Session's header
+   * (shape contract = SessionHeader.extensions; the protocol itself stays free
+   * of business vocabulary — session-ext-area-design-1217). Ignored when the
+   * request reuses a stored or live Session.
+   */
+  readonly extensions?: Readonly<Record<string, string>>
 }
 
 /** Session creation response value. */
