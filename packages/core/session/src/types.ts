@@ -89,6 +89,13 @@ export type OptionalSessionSeq = SessionSeq | null
  */
 export const SESSION_FORMAT_VERSION = 4
 
+/** Bounds for {@link SessionHeader.extensions}: short key-values, never blobs. */
+export const SESSION_EXTENSIONS_KEY_MAX = 64
+/** Longest accepted {@link SessionHeader.extensions} value (characters). */
+export const SESSION_EXTENSIONS_VALUE_MAX = 500
+/** Most accepted {@link SessionHeader.extensions} entries per session. */
+export const SESSION_EXTENSIONS_COUNT_MAX = 16
+
 /**
  * Immutable validated storage metadata, kept outside the conversation event log.
  */
@@ -137,6 +144,15 @@ export interface SessionHeader {
    * would replay history the model can no longer act on.
    */
   readonly agentPreset?: string
+  /**
+   * Caller-supplied extension key-values riding the session, reached through
+   * the native session face. Infrastructure owns only the shape (non-empty
+   * string keys, string values, bounded); business layers own their keys and
+   * semantics — no business vocabulary enters this schema
+   * (session-ext-area-design-1217; bindings ride the session so readers use
+   * the native face instead of a side ledger — r-bind-landing principle).
+   */
+  readonly extensions?: Readonly<Record<string, string>>
 }
 
 /**
@@ -151,6 +167,11 @@ export interface SessionHeaderMeta {
   readonly origin?: 'subagent'
   readonly delegationDepth?: number
   readonly agentPreset?: string
+  /**
+   * Caller-supplied extension key-values folded into the new header
+   * (see {@link SessionHeader.extensions} for the shape contract).
+   */
+  readonly extensions?: Readonly<Record<string, string>>
 }
 
 /**

@@ -542,9 +542,18 @@ describe('session.list projections column', () => {
     expect(row?.projections?.kind).toBe('sequenced')
     expect(Object.keys(row?.projections?.values ?? {})).toEqual([...ctx.sessionProjections.summaryKeys()])
     // The merged registry also folds the fork's durable-cause units, so the
-    // pinned set is the five summary keys in registration order.
+    // pinned set is the summary keys in registration order. `attentionTier`
+    // (abcd-attention-landing-1206) registers after the list's own units, so
+    // it rides last.
     expect(Object.keys(row?.projections?.values ?? {})).toEqual(
-      ['sessionListMetadata', 'turnBoundary', 'conversationContinuation', 'lastTurnOutcome', 'lastReceipt'],
+      [
+        'sessionListMetadata',
+        'turnBoundary',
+        'conversationContinuation',
+        'lastTurnOutcome',
+        'lastReceipt',
+        'attentionTier',
+      ],
     )
     expect(row?.projections?.values.conversationContinuation).toBeNull()
   })

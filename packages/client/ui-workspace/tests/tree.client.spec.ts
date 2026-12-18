@@ -1271,6 +1271,49 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(folded.sessions).toEqual([])
   })
 
+  it('tallies resting members for the header — the running tier, busy rows included, folded groups keep it (header-count-1213)', () => {
+    const sessions: SessionListState = {
+      ...list(
+        summary('running-now', 50), summary('stopped-failed', 45),
+        summary('stopped-ask', 40), summary('stopped-rest', 10),
+        summary('busy-subagent', 30), summary('busy-job', 20),
+        { ...summary('busy-child', 29), parentId: sid('busy-subagent'), origin: 'subagent' as const, running: true },
+      ),
+      projectionsBySession: { [sid('busy-subagent')]: catalog('busy-child') },
+    }
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('running-now'), status(undefined, { running: true })],
+      [sid('stopped-failed'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('stopped-ask'), status({ key: 'question:1', kind: 'question', sessionId: sid('stopped-ask') } as SessionPendingInteraction)],
+      [sid('stopped-rest'), status(undefined)],
+      // 已停轮口径 (busy 修正 2026-12-16): an own turn that is stopped but still
+      // carries a live subagent or background job draws the spinner and sorts
+      // under 运行中, so it must not be tallied as stopped — reading only
+      // `!running` counted both rows and made the header outnumber the rows
+      // that read as stopped (m-note folder: 4 shown vs 3 read).
+      [sid('busy-subagent'), status(undefined)],
+      [sid('busy-job'), status(undefined, { activeJobCount: 1 })],
+    ])
+    const members = ['running-now', 'stopped-failed', 'stopped-ask', 'stopped-rest', 'busy-subagent', 'busy-job']
+    const group = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view(['project']), new Map(),
+    )[0]!
+    // 已停轮口径 = resting tier ≠ running（完成 / 失败 / 等人 / 空闲同类计入，
+    // 自身在跑与旁路在跑都不计）: 6 members, 1 running + 2 busy → stoppedCount 3;
+    // running = total − stopped.
+    expect(group.sessionCount).toBe(6)
+    expect(group.stoppedCount).toBe(3)
+    expect(group.sessions.find(node => node.id === sid('busy-subagent')))
+      .toMatchObject({ running: false, runningSubagentCount: 1 })
+    // Folded: tallied from the UNFILTERED members, so the folded header
+    // carries the count too (it never hides behind a click).
+    const folded = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view([]), new Map(),
+    )[0]!
+    expect(folded.stoppedCount).toBe(3)
+    expect(folded.sessions).toEqual([])
+  })
+
   it('leaves a group without queued rows in its ordinary order and reports zero bands', () => {
     const sessions = list(summary('b', 2), summary('a', 1))
     const groups = deriveGroups(

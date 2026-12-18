@@ -42,7 +42,10 @@ export interface SessionStatus {
   readonly completionInterrupted?: true
   /**
    * Live background jobs this Session owns; present exactly while the count is
-   * positive (a roster the row watches supplies it; no watch, no number).
+   * positive. Folded from the fork table unchanged: a framed roster settles
+   * the count, an unframed roster gap (row-unmount watch release, dead
+   * generation) keeps the last framed one, so a remounted row repaints it
+   * before the reopened stream's first frame lands.
    */
   readonly activeJobCount?: number
   /**

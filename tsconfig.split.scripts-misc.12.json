@@ -54,7 +54,9 @@
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
-    "scripts/ssh-helper/worker-probe.ts"
+    "scripts/ssh-helper/worker-probe.ts",
+    "scripts/prepush-typecheck.ts",
+    "scripts/release/process.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

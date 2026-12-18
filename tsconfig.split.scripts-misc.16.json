@@ -104,7 +104,8 @@
     "scripts/repo-files.ts",
     "scripts/package-dependency-policy.ts",
     "scripts/bundle-input-isolation.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/prepush-typecheck.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

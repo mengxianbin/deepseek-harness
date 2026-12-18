@@ -17,15 +17,17 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ScopedLayers, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
-import { JobError, JobRegistry, type JobId } from '@deepseek-ai/dsh-jobs'
+import { JobError, JobRegistry, jobSpoolDir, type JobId } from '@deepseek-ai/dsh-jobs'
 import type {
-  JobAppendOptions, JobEvent, JobEvents, JobHandle, JobKind, JobOutcome, JobOutputRead, JobOutputSource,
+  JobAppendOptions, JobEvent, JobEvents, JobHandle, JobHooks, JobKind, JobOutcome, JobOutputRead, JobOutputSource,
   JobRead, JobRegisteredData, JobSettleCause, JobSettledData, JobSpec, JobStatus, JobToolCall, JobView,
 } from '@deepseek-ai/dsh-jobs'
 import { JobEventHub, JobLayer } from './events.ts'
 import { startPump } from './pump.ts'
 import type { PumpHandle } from './pump.ts'
 import { OutputRing } from './ring.ts'
+import { SpoolHub } from './spool.ts'
+import type { SpoolWriter } from './spool.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 /** Timeout code that distinguishes a bounded wait from caller cancellation. */
@@ -42,6 +44,18 @@ const DEFAULT_SETTLED_RETAIN_BYTES = 16 * 1024
 
 /** Default poll interval for pull sources, in milliseconds. */
 const DEFAULT_PUMP_POLL_MS = 150
+
+/** Default spool flush cadence for a dirty buffer, in milliseconds. */
+const DEFAULT_SPOOL_FLUSH_MS = 500
+
+/** Default pending bytes that trigger an immediate spool flush. */
+const DEFAULT_SPOOL_FLUSH_BYTES = 64 * 1024
+
+/** Default per-job spool file cap in bytes; the head compacts away to keep the tail (ruled 2026-12-17). */
+const DEFAULT_SPOOL_MAX_BYTES = 10 * 1024 * 1024
+
+/** Default age at which the boot sweep removes orphaned spool files, in milliseconds (ruled 2026-12-17). */
+const DEFAULT_SPOOL_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 /** Configuration for the process-local job registry. */
 export interface Config {
@@ -60,6 +74,14 @@ export interface Config {
   settledRetainBytes?: number
   /** Poll interval for a job's pull sources, in milliseconds; omission defaults to 150. */
   pumpPollMs?: number
+  /** Spool flush cadence for a dirty buffer, in milliseconds; omission defaults to 500. */
+  spoolFlushIntervalMs?: number
+  /** Pending spool bytes that trigger an immediate flush instead of waiting for the cadence; omission defaults to 65536. */
+  spoolFlushBytes?: number
+  /** Per-job spool file byte cap; crossing it compacts the head away and keeps the tail. Omission defaults to 10 MiB. */
+  spoolMaxBytes?: number
+  /** Age at which the boot sweep removes orphaned spool files, in milliseconds; omission defaults to 7 days. */
+  spoolTtlMs?: number
 }
 
 /**
@@ -86,6 +108,8 @@ interface TrackedJob {
   cancel: (reason?: string) => void
   status: JobStatus
   ring: OutputRing
+  /** The registry-owned disk spool mirroring this job's accepted bytes. */
+  spool: SpoolWriter
   /** The model's consuming cursor; {@link JobRegistry.readAt} never moves it. */
   modelCursor: number
   /** Whether the first post-settlement read already handed out `result`. */
@@ -159,6 +183,26 @@ export class LocalJobRegistry extends JobRegistry {
       .min(1)
       .max(Number.MAX_SAFE_INTEGER)
       .default(DEFAULT_PUMP_POLL_MS),
+    spoolFlushIntervalMs: z.number()
+      .step(1)
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_SPOOL_FLUSH_MS),
+    spoolFlushBytes: z.number()
+      .step(1)
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_SPOOL_FLUSH_BYTES),
+    spoolMaxBytes: z.number()
+      .step(1)
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_SPOOL_MAX_BYTES),
+    spoolTtlMs: z.number()
+      .step(1)
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_SPOOL_TTL_MS),
   })
 
   /** Schemastery-defaulted active-job limit. */
@@ -169,6 +213,8 @@ export class LocalJobRegistry extends JobRegistry {
   private readonly settledRetainBytes: number
   /** Schemastery-defaulted pull-source poll interval. */
   private readonly pumpPollMs: number
+  /** The batched disk copy of every job's output; one shared flush timer, armed only while a writer is dirty. */
+  private readonly spoolHub: SpoolHub
   private store = new Map<JobId, TrackedJob>()
   /**
    * Controllers and scoped subscriptions layered by the scope that registered
@@ -200,6 +246,21 @@ export class LocalJobRegistry extends JobRegistry {
     this.pumpPollMs = resolved.pumpPollMs
     this.selfCtx = ctx
     this.hub = new JobEventHub(this.layers, (message) => { ctx.logger.warn(message) })
+    this.spoolHub = new SpoolHub(
+      {
+        dir: jobSpoolDir(),
+        ttlMs: resolved.spoolTtlMs,
+        flushIntervalMs: resolved.spoolFlushIntervalMs,
+        flushBytes: resolved.spoolFlushBytes,
+        maxBytes: resolved.spoolMaxBytes,
+      },
+      undefined,
+      (message) => { ctx.logger.warn(message) },
+    )
+    // Crash orphans from a previous host outlive their TTL: remove them before
+    // this process's jobs add more (best-effort — an absent directory no-ops).
+    void this.spoolHub.sweep(id => this.store.has(id as JobId))
+      .catch((error: unknown) => { ctx.logger.warn(`jobs: spool boot sweep failed: ${String(error)}`) })
     ctx.effect(() => () => this.disposeAll(), 'jobs teardown')
   }
 
@@ -246,13 +307,21 @@ export class LocalJobRegistry extends JobRegistry {
     } while (this.store.has(id))
     const toolCall = spec.toolCall === undefined ? undefined : { ...spec.toolCall }
     const ring = new OutputRing()
+    const spool = this.spoolHub.open(id)
     const state: ProducerState = { progress: undefined, job: undefined }
     const handle: JobHandle = {
       id,
-      append: (text, options) => { this.appendRing(state, ring, text, options, 'producer') },
+      append: (text, options) => { this.appendRing(state, ring, spool, text, options, 'producer') },
       updateProgress: (line) => { this.updateProgress(state, line) },
     }
-    const hooks = spec.run(handle)
+    let hooks: JobHooks
+    try {
+      hooks = spec.run(handle)
+    } catch (error: unknown) {
+      // A starter that throws never registers; its staged bytes die with the spool.
+      void spool.cleanup()
+      throw error
+    }
 
     let markSettled!: () => void
     const settled = new Promise<void>((resolve) => { markSettled = resolve })
@@ -266,6 +335,7 @@ export class LocalJobRegistry extends JobRegistry {
       cancel: hooks.cancel.bind(hooks),
       status: 'running',
       ring,
+      spool,
       modelCursor: 0,
       resultDelivered: false,
       state,
@@ -308,7 +378,7 @@ export class LocalJobRegistry extends JobRegistry {
       job.pump = startPump(
         spec.output.map(source => this.guardSource(job, source)),
         {
-          append: (text, options) => { this.appendRing(state, ring, text, options, 'pump') },
+          append: (text, options) => { this.appendRing(state, ring, spool, text, options, 'pump') },
           spill: (index, path) => { job.spillPaths[index] = path },
         },
         this.pumpPollMs,
@@ -553,6 +623,7 @@ export class LocalJobRegistry extends JobRegistry {
   private appendRing(
     state: ProducerState,
     ring: OutputRing,
+    spool: SpoolWriter,
     text: string,
     options: JobAppendOptions | undefined,
     writer: 'producer' | 'pump',
@@ -563,6 +634,9 @@ export class LocalJobRegistry extends JobRegistry {
       return
     }
     if (!ring.append(text, options, this.retainBytes)) return
+    // The spool mirrors the ring byte for byte: the same terminal gate already
+    // ran, and a spool that cannot write must never fail the append path.
+    spool.append(text)
     if (job !== undefined) this.emitOutput(job)
   }
 
@@ -651,6 +725,10 @@ export class LocalJobRegistry extends JobRegistry {
     // The ring's stream ends with settlement; the signal follows the committed
     // settlement so an observer that wakes on it reads the terminal state.
     this.emitOutput(job)
+    // The spool exists only while the job is unsettled: a clean run leaves no
+    // file behind (the ring keeps what the model has not read), while a host
+    // killed mid-run never reaches this line and leaves the tail on disk.
+    void job.spool.cleanup()
   }
 
   /**
@@ -697,6 +775,7 @@ export class LocalJobRegistry extends JobRegistry {
     // Without the removals it keeps the rows it last received after a
     // registry reload.
     this.drop(all)
+    this.spoolHub.dispose()
     // Detach cross-fiber owner effects after the shared store is quiescent.
     const ownerCleanups = [...this.ownerCleanups.values()]
     this.ownerCleanups.clear()

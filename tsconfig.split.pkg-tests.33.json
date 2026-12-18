@@ -51,6 +51,7 @@
     "packages/experimental/forge-session/tests/reference-lookup.spec.ts",
     "packages/experimental/forge-session/tests/service.spec.ts",
     "packages/telemetry/otel/tests/session-log.spec.ts",
+    "packages/jobs/tool-jobs/tests/projection.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/subagent/subagent/tests/working-directory-fixture.ts",
     "packages/experimental/liveshare/tests/viewer-read-peers.ts",

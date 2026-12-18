@@ -85,9 +85,9 @@ export const STATE_FILE = 'event-loop-state.json'
  * The external sampler's rolling-readout micro file under the DSH home
  * (`event-loop-roll-1213`): a few hundred bytes rewritten every second,
  * carrying the trailing-60 s rolling values of the seven display fields
- * (`at` / `p50` / `p99` / `max` / `mean` / `light` / `dataMs`) only —
- * independent of {@link STATE_FILE}, whose 16-key shape and 60 s window
- * accounting it never touches.
+ * (`at` / `p50` / `p99` / `max` / `mean` / `light` / `dataMs`) plus the
+ * `windowSec` display label — independent of {@link STATE_FILE}, whose 16-key
+ * shape and 60 s window accounting it never touches.
  */
 export const ROLL_FILE = 'event-loop-roll.json'
 
@@ -96,6 +96,15 @@ export const ROLL_FRESH_MS = 5_000
 
 /** Freshness default (seconds) when the state file carries no usable `windowSec` — the design §二 window, unchanged. */
 export const DEFAULT_WINDOW_SEC = 60
+
+/**
+ * Display window (seconds) reported while a fresh roll is overlaid
+ * (eventloop-display-1s-1214): the sampler's 1 s staircase bucket, mirrored from
+ * m-note `event-loop-sampler.py::DISPLAY_SEC`. Stale/absent rolls fall through
+ * before this assignment, so the response's `windowSec` always names the window
+ * the displayed numbers actually come from (fresh → 1, fallback → the state's 60).
+ */
+export const DISPLAY_WINDOW_SEC = 1
 
 /** Freshness margin: a state file older than {@link FRESHNESS_WINDOWS} × its window reads as stale. */
 export const FRESHNESS_WINDOWS = 2
@@ -316,6 +325,10 @@ function overlayRoll(stateRaw: string): string {
     for (const key of ROLL_DISPLAY_KEYS) {
       if (key in target) target[key] = roll[key]
     }
+    // The label follows the numbers actually shown (eventloop-display-1s-1214):
+    // a fresh roll is the sampler's 1 s staircase bucket → report 1; every stale
+    // path returned above keeps the state's own 60 s accounting value.
+    if ('windowSec' in target) target['windowSec'] = DISPLAY_WINDOW_SEC
     return JSON.stringify(target)
   } catch {
     return stateRaw

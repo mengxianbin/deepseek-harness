@@ -63,22 +63,35 @@
 }
 
 /* Five-state map (五态同构同色), one rule per state:
-   OK = success 绿 · NEED_BUILD / NEED_ACTIVATE = warn 黄 (待人动手) ·
-   BUILDING = business 蓝 (机器在干活) · BUILD_FAILED = error 红.
+   OK = success 绿 · NEED_ACTIVATE = warn 黄 (待你动手) ·
+   NEED_BUILD = needbuild 青·亮 (机器要干活) · BUILDING = building 蓝·暗
+   (机器正在干活) · BUILD_FAILED = error 红.
    2026-12-12 实拍改判 (判据源 = 用户原话「等激活 应该是 黄灯，蓝灯 应该是
-   构建中」): NEED_ACTIVATE 曾误挂 business 蓝、BUILDING 曾误挂 idle 灰. */
+   构建中」): NEED_ACTIVATE 曾误挂 business 蓝、BUILDING 曾误挂 idle 灰.
+   2026-12-16 灯色改判 (判据源 = 用户原话「【need build】不应该黄灯。按设计，
+   应该是青色灯。」): NEED_BUILD 由 warn 黄 → 青——黄只留「等你动手」
+   (NEED_ACTIVATE)，欠构建是机器的活 = 词表「青 = 在跑/机器干活」
+   (collab-appearance-step3 §选型裁定 4 基色).
+   2026-12-16 定稿·明暗拉开 (判据源 = 用户原话「粉色确实有点扎眼，要不
+   building 蓝色深一点，need-build 改用青色提亮，相当于靠明暗补足对比度」+
+   「配色 这版 定稿」「尺寸维持 7+6」): 两色必须分开——NEED_BUILD 挂新别名
+   state-needbuild (深色 #22D3EE 对比度 8.0)、BUILDING 挂新别名 state-building
+   (深色 #3B82F6 对比度 4.0)，深色主题 ΔE67 / ΔL*+22.3；尺寸不动
+   (rail 7px、面 8px，帧延迟灯 6px 同步)。设计系统原无独立青色 token
+   (ui-primitives/ansi.ts:40 "the design system has no cyan")，青色阶随本次
+   落 design-platform.css (--dsw-static-cyan-400/700)。 */
 .lamp[data-lamp-state='OK'] {
   background: var(--dsw-alias-state-success-primary);
   box-shadow: none;
 }
 
 .lamp[data-lamp-state='NEED_BUILD'] {
-  background: var(--dsw-alias-state-warn-primary);
+  background: var(--dsw-alias-state-needbuild-primary);
   box-shadow: none;
 }
 
 .lamp[data-lamp-state='BUILDING'] {
-  background: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-building-primary);
   box-shadow: none;
 }
 

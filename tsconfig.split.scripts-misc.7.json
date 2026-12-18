@@ -89,7 +89,8 @@
     "scripts/workspace-batches.ts",
     "scripts/workspace-package-globs.ts",
     "scripts/restart-signal/version-label.ts",
-    "scripts/restart-signal/build-stamp.ts"
+    "scripts/restart-signal/build-stamp.ts",
+    "scripts/prepush-typecheck.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
