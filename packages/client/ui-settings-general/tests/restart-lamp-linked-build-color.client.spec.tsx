@@ -5,13 +5,17 @@
  * the old spec walked RestartServerButton.module.css for a SECOND lamp tier —
  * `data-linked-build` repainting a linked-only NEED_BUILD red — plus the
  * `.restartLit` button class. Both died with RestartServerButton.tsx: the
- * version button paints ONE lamp per axis keyed only on `data-lamp-state`, a
- * NEED_BUILD lamp carries the machine cyan regardless of the
- * linked tree's machine build state (that state moved into the panel copy),
- * and the old module file is
- * deleted. What survives is the shared five-state color map in
- * VersionButton.module.css — this spec pins that map, the hollow absent ring,
- * and the render seat (a linked failure never repaints the lamp). */
+ * version button paints ONE lamp per axis keyed on `data-lamp-state`, and the
+ * old module file is deleted.
+ * PREMISE CHANGE AGAIN (prod-version-mgmt-1211 → linked-lamp-red-reopen-1219):
+ * the 12-12 repeal above carried NO 判据源 (audit gap — 同期灯色改判都逐字记了
+ * 用户原话，唯独这条没有), and on 2026-12-19 the user ruled the tier BACK
+ * (ask 回执 note 逐字「1. Q4 恢复红档 2. Q3 全选」，date 实读 2026-12-19).
+ * The restored tier hangs on the LAMP (not the button): an optional
+ * `data-linked-build` seat beside `data-lamp-state`, repainted by ONE compound
+ * rule — linked failure red; `building` and absent seats keep the machine cyan
+ * (不假红); BUILD_FAILED keeps its own red (零回退). This spec pins that map,
+ * the hollow absent ring, the render seats, and the restored second tier. */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -60,6 +64,14 @@ function renderLamps(signal?: RestartSignalView): (string | null)[] {
   return [...button.querySelectorAll('[data-lamp-state]')].map(lamp => lamp.getAttribute('data-lamp-state'))
 }
 
+/** The host face lamp's restored `data-linked-build` tier seat (null = absent). */
+function renderLampTier(signal?: RestartSignalView): string | null {
+  render(<VersionButton {...base} signal={signal} />)
+  const button = screen.getByRole('button', { name: en['version.button'] })
+  const [hostLamp] = button.querySelectorAll('[data-lamp-state]')
+  return hostLamp?.getAttribute('data-linked-build') ?? null
+}
+
 describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构同色)', () => {
   it('paints every one of the five states from its own rule', () => {
     // 2026-12-12 实拍改判 (判据源 = 用户原话「等激活 应该是 黄灯，蓝灯 应该是
@@ -77,8 +89,9 @@ describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构�
     expect(lampPaint('BUILDING')).toBe(BUILDING)
     expect(lampPaint('BUILD_FAILED')).toBe(ERROR)
     expect(lampPaint('NEED_ACTIVATE')).toBe(WARN)
-    // One map per state — no second tier may exist beside it.
-    expect([...moduleCss.matchAll(/\.lamp\[data-lamp-state=/g)]).toHaveLength(5)
+    // One rule per state — the restored linked tier (1219) hangs off a
+    // compound selector, never a second single-state map beside it.
+    expect([...moduleCss.matchAll(/\.lamp\[data-lamp-state='[A-Z_]+'\]\s*\{/g)]).toHaveLength(5)
   })
 
   it('keeps an absent judgment as a hollow ring — fail-soft gray, never a false green', () => {
@@ -99,7 +112,10 @@ describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构�
       .toEqual(['OK', 'NEED_ACTIVATE'])
   })
 
-  it('never repaints a NEED_BUILD lamp for a linked failure — the linked tier is copy, not color (restart-lamp-buildfail-red-1201 retired)', () => {
+  it('repaints a NEED_BUILD lamp red for a linked build failure — second tier restored (linked-lamp-red-reopen-1219)', () => {
+    // 2026-12-19 恢复红档 (判据源 = ask 回执 note 逐字「1. Q4 恢复红档 2. Q3 全选」,
+    // date 实读 2026-12-19): linked 建败 = NEED_BUILD 的第二档色。12-12 废止
+    // (95636cbedb) 无判据源 = 审计缺口, 本用例补链 (spec 头注 PREMISE CHANGE AGAIN)。
     const failed: RestartSignalView = {
       host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'failed', linkedBuildFailures: 35 },
       client: { state: 'OK' },
@@ -108,14 +124,22 @@ describe('version button lamp color map (prod-version-mgmt-1211 P1 五态同构�
       host: { state: 'NEED_BUILD', linkedRepo: 'D:/tech/dsh-web', linkedBuild: 'building' },
       client: { state: 'OK' },
     }
-    // The lamp keys on the state alone: linked `failed` / `building` are no
-    // longer a second attribute, so NEED_BUILD keeps the machine colour in
-    // both shapes…
-    expect(renderLamps(failed)).toEqual(['NEED_BUILD', 'OK'])
+    // failed → the host lamp carries the tier seat AND the compound rule paints
+    // it error (色档命中 error)…
+    expect(renderLampTier(failed)).toBe('failed')
+    expect(ruleBody(".lamp[data-lamp-state='NEED_BUILD'][data-linked-build='failed']")).toContain(ERROR)
+    expect([...moduleCss.matchAll(/\.lamp\[data-lamp-state='NEED_BUILD'\]\[data-linked-build=/g)]).toHaveLength(1)
     cleanup()
-    expect(renderLamps(building)).toEqual(['NEED_BUILD', 'OK'])
+    // …building → seat present, colour untouched: stays the machine cyan
+    // (不假红也不改青)…
+    expect(renderLampTier(building)).toBe('building')
     expect(lampPaint('NEED_BUILD')).toBe(NEEDBUILD)
-    // …and the retired seats are gone from the DOM entirely.
+    cleanup()
+    // no linked reading → NO seat at all, NEED_BUILD keeps cyan (缺省不写)…
+    expect(renderLampTier({ host: { state: 'NEED_BUILD' }, client: { state: 'OK' } })).toBeNull()
+    expect(lampPaint('NEED_BUILD')).toBe(NEEDBUILD)
+    // …and the seat lives on the lamp, never on the button (per-axis honesty);
+    // the legacy `data-restart-signal` button seat stays retired too.
     const button = screen.getByRole('button', { name: en['version.button'] })
     expect(button.hasAttribute('data-restart-signal')).toBe(false)
     expect(button.hasAttribute('data-linked-build')).toBe(false)

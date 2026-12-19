@@ -105,6 +105,20 @@
   box-shadow: none;
 }
 
+/* Linked-tree build tier (restart-lamp-buildfail-red-1201 →
+   linked-lamp-red-reopen-1219): the optional `data-linked-build` seat written
+   by VersionButton.tsx splits the two NEED_BUILD readings apart — a linked
+   tree that FAILED to rebuild repaints error red, the second tier restored by
+   the user's 2026-12-19 ruling (ask 回执 note 逐字「1. Q4 恢复红档 2. Q3 全选」,
+   date 实读 2026-12-19; the 12-12 repeal in 95636cbedb carried no 判据源 —
+   audit gap补记 in the ticket detail). The compound selector is the false-red
+   guard: no attribute (or `building`), any other state, and the own-tree
+   BUILD_FAILED rule above all fall through to their own paint untouched. */
+.lamp[data-lamp-state='NEED_BUILD'][data-linked-build='failed'] {
+  background: var(--dsw-alias-state-error-primary);
+  box-shadow: none;
+}
+
 /* Dispatch outcome line, squeezed between the button and the connection pill. */
 .notice {
   flex: 1 1 auto;
