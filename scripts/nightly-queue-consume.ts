@@ -1,16 +1,20 @@
 /**
  * nightly-queue-consume — 夜间队列消费方（nightly-defer-expand-1215 · 乙′ 单入口一条龙 leg2）。
  *
- * 契约（单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §消费方形态）：
- *   1. `planNightlyConsumption`（纯函数，判据③夹具面）= 合并（规范化命令形 `mergeKey`，
- *      同型一夜至多一次）+ worktree 两级处置（级 1 剥 `cd /d <dir> && ` 前缀、执行位恒 =
- *      main 检出；级 2 命令体硬编码 `.wt/` 路径 → 丢弃留痕）+ 流水线顺序（build →
+ * 契约（单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §消费方形态 +
+ * 裁② R1 = nightly-queue-wire-1219「按行所属仓的 main 检出执行」，ask 回执「都按推荐」）：
+ *   1. `planNightlyConsumption`（判据③夹具面；IO 面 = 派生目标 existsSync 一查，其余零 IO）
+ *      = 合并（规范化命令形 `mergeKey`，同型一夜至多一次 + **同执行位才同组**）+ 执行位
+ *      解析 `resolveExecCwd`（a 空 → mainCwd / b 非 worktree 行 → 用其 row.cwd = dsh-web
+ *      main 行修正好仓 / c worktree 行 → 所属仓 main 检出 + 相对子路径 / d 派生目标不存在
+ *      → dropped 留痕，⛔ 绝不静默回退 mainCwd）+ worktree 级 2（命令体硬编码 `.wt/`
+ *      路径 → 丢弃留痕）+ 流水线顺序（build →
  *      typecheck → lint → test → 其他，组内 FIFO —— 构建中间产物暖后续）。
  *   2. 仅本地 [05:00, 05:55) 起跑新条目（`nightlyStartDeadlineOk`，单源复用
  *      `inNightlyWindow`）——「白日不执行夜间队列条目」的机检化；窗外起手 = 响亮拒跑
  *      （exit 2 + log，队列零改动）；05:55 后未起跑的行原样留队（不取消不重排，次夜续）。
  *   3. 逐条 `enterHeavyIoGate('nightly-queue-consume')` 拿锁（合成串不撞全冷形 / S1 族 /
- *      黑名单）→ spawn 代表命令（cwd = main 检出，**直跑不复过闸**——队列行本就是闸内
+ *      黑名单）→ spawn 代表命令（cwd = R1 解析后执行位，**直跑不复过闸**——队列行本就是闸内
  *      inner 形，复过闸会在 06:00 后被 S3 重排队成循环；env 透传 `splitEnvAssignments`
  *      结果 + `DSH_HEAVY_IO_HELD=1` = 父持锁防子闸自锁）→ 逐条归档
  *      `heavyio-nightly-queue.consumed.jsonl` 后才销队列行（崩中断只丢在跑行，次夜续）
@@ -37,7 +41,7 @@ export interface NightlyQueueRow {
   readonly cwd: string
 }
 
-/** 计划执行的一条：组代表 = 组内首见行（ts FIFO）剥前缀后的原命令，cwd 恒 = main 检出。 */
+/** 计划执行的一条：组代表 = 组内首见行（ts FIFO）剥前缀后的原命令；cwd = R1 解析后执行位。 */
 export interface PlannedEntry {
   readonly command: string
   readonly cwd: string
@@ -45,10 +49,10 @@ export interface PlannedEntry {
   readonly members: readonly NightlyQueueRow[]
 }
 
-/** 丢弃的行（级 2 硬 pin worktree 路径）——留档可审计，不进执行列表。 */
+/** 丢弃的行（级 2 硬 pin worktree 路径 / R1 派生目标不存在）——留档可审计，不进执行列表。 */
 export interface DroppedRow {
   readonly row: NightlyQueueRow
-  readonly reason: 'worktree-pinned'
+  readonly reason: 'worktree-pinned' | 'cwd-unresolvable'
 }
 
 /** 消费计划（纯函数产物）：execute = 当晚执行分组，dropped = 级 2 丢弃。 */
@@ -63,6 +67,47 @@ const CD_PREFIX = /^(?:cd\s+\/d\s+|cd\s+)\S+\s*&&\s+/i
 /** 硬 pin 检测：命令体内残存 worktree 绝对路径（前导 cd 已先剥除，剥后仍在 = 不可改判）。 */
 const WORKTREE_PINNED = /\.wt[\\/]|[\\/]worktrees[\\/]/
 
+/** worktree 形 cwd 检测（与 WORKTREE_PINNED 同族词面）：`.wt/` / `.claude/worktrees/` / `worktrees/`。 */
+const WORKTREE_CWD = /\.wt[\\/]|[\\/]worktrees[\\/]/
+
+/** worktree 段定位（长词面优先序无关，取最靠前命中）：`.claude\worktrees\` 先于裸 `\worktrees\` 于匹配阶段区分。 */
+const WT_MARKER_CLAUDE = /\\\.claude\\worktrees\\/i
+const WT_MARKER_FLAT = /\\\.wt\\/i
+const WT_MARKER_PLAIN = /\\worktrees\\/i
+
+/**
+ * 执行位解析（裁② R1 · nightly-queue-wire-1219「按行所属仓的 main 检出执行」）：
+ *   a) 空 → `mainCwd`（现状兜底）；
+ *   b) 非 worktree → **用其 `row.cwd`**（`D:\tech\dsh-web` main 行照其 cwd 跑 =
+ *      修掉「在 harness main 跑 dsh-web 命令」漏洞）；
+ *   c) worktree 形 → 所属仓 main 检出 + 相对子路径（剥 `.wt/<slug>` /
+ *      `.claude/worktrees/<slug>` / `worktrees/<slug>` 段，其后子路径保留）；
+ *   d) 派生目标不存在 → `null` = 调用方 dropped 留痕（响亮，⛔ 绝不静默回退 mainCwd
+ *      ——回退 = 复现错仓跑）。非 worktree 行不做存在性查（缺目录由 spawn 报错
+ *      → failures 响亮，不吞）。
+ * ⛔ 零动面 = mergeKey 归一、流水线序、deadline、级 2 命令体 pin 判定、闸本体。
+ * @param rowCwd - 队列行 cwd（可空串）。
+ * @param mainCwd - harness main 检出（空 cwd 兜底值）。
+ * @returns 可执行目录；worktree 派生目标不存在 = null（丢行留痕）。
+ */
+export function resolveExecCwd(rowCwd: string, mainCwd: string): string | null {
+  const trimmed = (rowCwd ?? '').trim()
+  if (trimmed === '') return mainCwd
+  if (!WORKTREE_CWD.test(trimmed)) return trimmed
+  const normalized = trimmed.replace(/[\\/]+$/, '').replace(/\//g, '\\')
+  // 最靠前的 worktree marker（`.claude\worktrees` 的裸 `\worktrees` 命中更靠后 → 天然让位）。
+  const candidates = [WT_MARKER_CLAUDE, WT_MARKER_FLAT, WT_MARKER_PLAIN]
+    .map(re => re.exec(normalized))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .sort((left, right) => left.index - right.index)
+  const marker = candidates[0]
+  if (marker === undefined) return null // 词面判 worktree 却定位不到 = 判不出 → 丢行（fail-loud）
+  const rest = normalized.slice(marker.index + marker[0].length)
+  const slash = rest.indexOf('\\')
+  const subPath = slash >= 0 ? rest.slice(slash) : '' // slug 之后的相对子路径（无则空）
+  const derived = normalized.slice(0, marker.index) + subPath
+  return existsSync(derived) ? derived : null
+}
 /**
  * Strip a leading `cd /d <dir> && ` segment so the execution位 can move to main
  * (级 1 改判) and the merge key compares the operation itself.
@@ -108,11 +153,14 @@ function pipelineStageIndex(command: string): number {
 }
 
 /**
- * 夜间消费计划（纯函数，判据③夹具面）：合并 + main-only 两级处置 + 流水线排序。
- * 输入行不改写、不销毁——合并只影响当晚执行分组，原始行全量进 consumed 归档账可回溯。
+ * 夜间消费计划（判据③夹具面；IO 面 = 派生目标 existsSync 一查）：合并 + 执行位解析
+ * （裁② R1）+ main-only 级 2 丢弃 + 流水线排序。**同命令异执行位 = 异组**（分组键 =
+ * mergeKey × 解析后 cwd——否则跨仓同命令被并成一组 = R1 每行执行位落空；mergeKey 归一
+ * 规则本体零改）。输入行不改写、不销毁——合并只影响当晚执行分组，原始行全量进 consumed
+ * 归档账可回溯。
  * @param rows - Parsed queue rows (any order; sorted by ts FIFO internally).
- * @param options - `mainCwd` = harness main 检出（执行位恒此值）。
- * @returns the execution plan plus level-2 drops.
+ * @param options - `mainCwd` = harness main 检出（空 cwd 兜底；worktree 行按 R1 派生）。
+ * @returns the execution plan plus drops（级 2 pin / 派生目标不存在）。
  */
 export function planNightlyConsumption(
   rows: readonly NightlyQueueRow[],
@@ -120,7 +168,7 @@ export function planNightlyConsumption(
 ): NightlyPlan {
   const sorted = [...rows].sort((left, right) => left.ts.localeCompare(right.ts))
   const dropped: DroppedRow[] = []
-  const groups = new Map<string, { command: string; members: NightlyQueueRow[] }>()
+  const groups = new Map<string, { command: string; mergeKey: string; cwd: string; members: NightlyQueueRow[] }>()
   for (const row of sorted) {
     const body = stripLeadingCd(row.command)
     // 级 2：命令体硬编码 worktree 路径（改写 = 语义不可证，跑 = 写他树 ⛔ 零接触）→ 丢弃。
@@ -128,15 +176,22 @@ export function planNightlyConsumption(
       dropped.push({ row, reason: 'worktree-pinned' })
       continue
     }
+    // 执行位（裁② R1）：解析失败（派生目标不存在）→ 丢行留痕，⛔ 绝不回退 mainCwd。
+    const execCwd = resolveExecCwd(row.cwd, options.mainCwd)
+    if (execCwd === null) {
+      dropped.push({ row, reason: 'cwd-unresolvable' })
+      continue
+    }
     const key = mergeKey(body)
-    const group = groups.get(key)
-    if (group === undefined) groups.set(key, { command: body, members: [row] })
+    const groupKey = `${key} ${execCwd.toLowerCase()}`
+    const group = groups.get(groupKey)
+    if (group === undefined) groups.set(groupKey, { command: body, mergeKey: key, cwd: execCwd, members: [row] })
     else group.members.push(row)
   }
-  const execute: PlannedEntry[] = [...groups.entries()].map(([key, group]) => ({
+  const execute: PlannedEntry[] = [...groups.values()].map(group => ({
     command: group.command,
-    cwd: options.mainCwd,
-    mergeKey: key,
+    cwd: group.cwd,
+    mergeKey: group.mergeKey,
     members: group.members,
   }))
   // 组内 FIFO：groups 按首见 ts 建序 + Array.sort 稳定 → 同 stage 保持 ts 序。
