@@ -1,7 +1,9 @@
 /**
- * 判据③（nightly-defer-expand-1215）：合并夹具（同型 3 条 → 夜里恰跑 1 次）+
- * main-only 夹具（worktree 条目不进夜跑）+ 反例（不同参同型不互吞）+ 流水线序 +
- * 起跑窗机检。全测纯函数 `planNightlyConsumption` / `mergeKey`（零 IO、零时钟依赖）。
+ * 判据③（nightly-defer-expand-1215 + 裁② R1 = nightly-queue-wire-1219）：合并夹具
+ * （同型 3 条 → 夜里恰跑 1 次）+ 执行位夹具（dsh-web 行照其 cwd 跑 / worktree 行派生
+ * 所属仓 main + 相对子路径 / 空 cwd → mainCwd / 派生目标不存在 → dropped 留痕）+
+ * 反例（不同参同型不互吞、同命令异仓不互吞）+ 流水线序 + 起跑窗机检。
+ * 除派生目标 existsSync 一查外全纯函数（零时钟依赖）。
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -46,7 +48,7 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     expect(plan.execute).toHaveLength(4)
   })
 
-  it('re-judges worktree rows to main (worktree cwd / cd 前缀 → 执行 cwd 恒 = main 检出)', () => {
+  it('re-judges harness worktree rows to the repo main (裁② R1 c：worktree cwd / cd 前缀 → 派生所属仓 main 检出)', () => {
     const rows = [
       row('pnpm exec vitest run --config vitest.web.config.ts', '2026-12-16T20:48:00.000Z', WT),
       row(`cd /d ${WT} && pnpm exec tsx scripts/build.ts --scope typecheck`, '2026-12-16T21:00:00.000Z'),
@@ -59,6 +61,63 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
       expect(entry.command).not.toContain('.wt')
     }
     expect(plan.dropped).toHaveLength(0)
+  })
+
+  it('runs dsh-web rows at their own cwd (裁② R1 b：绝不出现「在 harness main 跑 dsh-web 命令」)', () => {
+    const rows = [
+      row('pnpm build', '2026-12-19T21:00:00.000Z', 'D:\\tech\\dsh-web'),
+      row('pnpm run build', '2026-12-19T21:01:00.000Z', MAIN),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.dropped).toHaveLength(0)
+    expect(plan.execute).toHaveLength(2)
+    const dshWebEntry = plan.execute.find(entry => entry.command === 'pnpm build')
+    expect(dshWebEntry?.cwd).toBe('D:\\tech\\dsh-web')
+    const harnessEntry = plan.execute.find(entry => entry.command === 'pnpm run build')
+    expect(harnessEntry?.cwd).toBe(MAIN)
+  })
+
+  it('keeps same command in different repos apart (同命令异执行位 = 异组，否则 R1 每行执行位落空)', () => {
+    const rows = [
+      row('pnpm build', '2026-12-19T21:00:00.000Z', 'D:\\tech\\dsh-web'),
+      row('pnpm build', '2026-12-19T21:01:00.000Z', MAIN),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(2)
+    expect(plan.execute.map(entry => entry.cwd).sort())
+      .toEqual([MAIN, 'D:\\tech\\dsh-web'].sort())
+  })
+
+  it('keeps the relative subpath under the repo main (裁② R1 c：.wt/<slug>/apps/web → main\\apps\\web)', () => {
+    const rows = [
+      row('pnpm exec vitest run x.spec.ts', '2026-12-19T21:00:00.000Z',
+        'D:\\tech\\deepseek-harness\\.wt\\some-other-task\\apps\\web'),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(1)
+    expect(plan.execute[0].cwd).toBe('D:\\tech\\deepseek-harness\\apps\\web')
+    expect(plan.dropped).toHaveLength(0)
+  })
+
+  it('falls back to mainCwd for empty row.cwd (裁② R1 a)', () => {
+    const rows = [row('pnpm run lint', '2026-12-19T21:00:00.000Z', '')]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.execute).toHaveLength(1)
+    expect(plan.execute[0].cwd).toBe(MAIN)
+    expect(plan.dropped).toHaveLength(0)
+  })
+
+  it('drops rows whose derived main checkout is missing (裁② R1 d：响亮丢行，绝不回退 mainCwd)', () => {
+    const rows = [
+      row('pnpm run lint', '2026-12-19T21:00:00.000Z',
+        'D:\\tech\\no-such-repo-nightly-queue-wire-1219\\.wt\\task'),
+      row('pnpm run lint', '2026-12-19T21:01:00.000Z', MAIN),
+    ]
+    const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
+    expect(plan.dropped).toHaveLength(1)
+    expect(plan.dropped[0].reason).toBe('cwd-unresolvable')
+    expect(plan.execute).toHaveLength(1)
+    expect(plan.execute[0].cwd).toBe(MAIN)
   })
 
   it('drops hard-pinned worktree rows (级 2：命令体硬编码 .wt/ 路径 → 丢弃留痕，不进执行列表)', () => {
