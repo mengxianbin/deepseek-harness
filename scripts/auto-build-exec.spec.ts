@@ -831,7 +831,11 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
 /* ── ④ linked leg: the per-tree account moved with execution authority ───── */
 
 describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
-  function linkedHarness(root: string, runCode = 0, options: { readonly moveManifest?: boolean } = {}) {
+  function linkedHarness(
+    root: string,
+    runCode = 0,
+    options: { readonly moveManifest?: boolean; readonly stdout?: string; readonly stderr?: string } = {},
+  ) {
     const moves = { moveManifest: options.moveManifest ?? true }
     const captured: Array<{ command: string; cwd?: string; accountDuringRun?: unknown }> = []
     const runCaptured = vi.fn(async (command: string, runOptions: SpawnOptions): Promise<CapturedRun> => {
@@ -841,7 +845,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
       if (runCode === 0 && moves.moveManifest) writeLinkedManifest(tree, LINKED_NEXT_TIME)
       return runCode === 0
         ? { code: 0, stdout: 'linked ok\n', stderr: '' }
-        : { code: runCode, stdout: '', stderr: 'fake linked build failed on purpose\n' }
+        : { code: runCode, stdout: options.stdout ?? '', stderr: options.stderr ?? 'fake linked build failed on purpose\n' }
     })
     return { captured, runCaptured }
   }
@@ -914,6 +918,77 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     // The dedup token binds the TERMINAL moment, not the attempt start.
     expect(account?.failedAt).toEqual(expect.any(String))
     expect(Date.parse(account?.failedAt ?? '')).toBeGreaterThan(0)
+  })
+
+  /* ── linked-defer-fail-1219: linked 腿 defer 豁免（两路径夹具，与自树腿同款）── */
+
+  // The gate's real S3 defer text, verbatim as it lands in stderr (production
+  // reading: auto-build.log.old:3177, 2026-12-18T20:09:59Z — the misbooked row
+  // that started this task).
+  const LINKED_GATE_DEFER_STDERR = [
+    '$ tsx scripts/heavy-io-gate.ts "pnpm build"',
+    "heavy-io-gate: full-scan command deferred to the nightly window (S3): pnpm build full-scan family 'build' outside the [05:00,06:00) nightly window and without a fullcheck ticket queued append-only (no cancel op): C:\\Users\\mengx\\.dsh\\heavyio-nightly-queue.jsonl",
+  ].join('\n')
+
+  it('判据① gate defer (exit 2 + marker) → linked-build-defer 行、failures 不 +1、不落 failed、run=0', async () => {
+    const root = tempRoot('auto-build-linked-')
+    const tree = linkedTree(root)
+    const { runCaptured } = linkedHarness(root, 2, { stderr: `${LINKED_GATE_DEFER_STDERR}\n` })
+    // Seed the production misbooked count: a defer must NOT move it (不 +1、不清零).
+    mkdirSync(join(root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(root, '.dsh-build', 'linked-build-state.json'), JSON.stringify({
+      version: 1,
+      repos: { [tree]: { failures: 2, outcome: null, failedAt: null, stall: null } },
+    }), 'utf8')
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(0) // benign: leg exitCode untouched (deferred)
+    const texts = h.lines.join('\n')
+    const deferred = h.lines.find(line => line.includes(`linked-build-defer repo=${tree} `))
+    expect(deferred).toBeDefined()
+    // h.lines carries the RAW journal arg on the linked leg (sibling style:
+    // linked-build-failed asserted raw above) — the exec-layer decoration
+    // (timestamp / [exec] / seq) belongs to the own-leg journal path only.
+    expect(deferred).toMatch(/^linked-build-defer repo=.+ exit=2 output-tail=.+/)
+    expect(deferred).toContain('deferred to the nightly window (S3)')
+    // No failure account of any kind: failure line, stall (never ran → no stamp
+    // check) — and the failure branch below stays verbatim for real failures.
+    expect(texts).not.toContain(`linked-build-failed repo=${tree} `)
+    expect(texts).not.toContain(`linked-build-stall repo=${tree} `)
+    const account = accountOf(root)[tree]
+    expect(account?.failures).toBe(2) // unchanged — the whole point
+    expect(account?.outcome).toBeNull() // no seat: lamp falls back to plain owed-build
+    expect(account?.failedAt).toBeNull()
+    expect(account?.giveUp).not.toBe(true) // giveUp never fired
+    expect(typeof account?.lastFailedHead).toBe('string') // kept: content-change dispatch + no duplicate queue entry
+  })
+
+  it('判据②a linked exit 2 WITHOUT the defer marker → 照旧 linked-build-failed + failures+1（不吞真失败）', async () => {
+    const root = tempRoot('auto-build-linked-')
+    const tree = linkedTree(root)
+    const { runCaptured } = linkedHarness(root, 2, {
+      stderr: 'tsc boom\nerror TS6059: file missing, a REAL exit-2 failure\n',
+    })
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(1)
+    const texts = h.lines.join('\n')
+    expect(texts).not.toContain(`linked-build-defer repo=${tree} `)
+    const failed = h.lines.find(line => line.includes(`linked-build-failed repo=${tree} exit=2 `))
+    expect(failed).toBeDefined()
+    expect(failed).toContain('tsc boom')
+    expect(failed).toContain('error TS6059')
+    const account = accountOf(root)[tree]
+    expect(account).toMatchObject({ outcome: 'failed', failures: 1 })
+    expect(account?.failedAt).toEqual(expect.any(String))
   })
 
   it('a building pre-claim (killed/leftover attempt) lands in cooldown — no immediate re-dispatch', async () => {

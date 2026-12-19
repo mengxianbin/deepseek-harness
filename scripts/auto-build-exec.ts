@@ -1006,6 +1006,29 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
 
     const result = await o.runCaptured(linkedCommandLine(o), { cwd: repo })
     if (result.code !== 0) {
+      // Gate defer (linked-defer-fail-1219): the heavy-io gate QUEUED this build
+      // for the nightly window instead of running it — a benign deferral, so it is
+      // journaled as `linked-build-defer` with NO failure booked: `failures`
+      // untouched, `failedAt` stays null (the pre-claim's), giveUp never fires,
+      // and the in-flight `building` pre-claim resolves to `outcome=null` (no
+      // seat — the lamp falls back to the plain owed-build copy instead of a
+      // permanent false "building", and the watchdog's fire hook only opens on
+      // `failed`). `lastFailedHead` keeps the pre-claim's HEAD: dispatch is
+      // content-change driven (align-1201) and a re-kick would append a DUPLICATE
+      // queue entry (the gate's queue is append-only). Exit code: this leg's
+      // exitCode stays 0 = `ran/deferred/owned elsewhere` (runAutoBuildExec
+      // @returns doc) — the same benign mapping the own-leg defer takes. The
+      // same two-reading test (`isGateDefer`: exit 2 ∧ marker) gates it, so a
+      // REAL exit-2 failure (no marker) falls through to the verbatim
+      // `linked-build-failed` below — no real failure is ever swallowed
+      // (auto-build-exit2-defer-1217 判据② 反向夹具钉死).
+      if (isGateDefer(result.code, result.stdout, result.stderr)) {
+        o.journal(`linked-build-defer repo=${repo} exit=${String(result.code)} output-tail=${foldJournalTail(result)}`)
+        await mutateLinkedState(o.stampDirectory, (target) => {
+          target.outcome = null
+        }, repo)
+        continue
+      }
       // Terminal failure lands the journal line FIRST (the watchdog hook reads
       // the account's `failed` and then classifies THIS line's tail — journal
       // before account closes that race), then books the terminal state.
