@@ -180,7 +180,7 @@ describe('repository build steps', () => {
     // excel/pdf bundling on the client face — both exceed the 1 GB-class
     // ceiling with any stride mates, so the plan isolates them; the preview
     // package further splits per config unit (artifacts-treepeak-1219).
-    expect(planWorkspaceBatches('host', root)[0].members).toEqual(['packages/experimental/inspector'])
+    expect(planWorkspaceBatches('host', root)[0]?.members).toEqual(['packages/experimental/inspector'])
     expect(planWorkspaceBatches('client', root)[0]).toEqual({ members: ['packages/client/ui-sidebar-documentpreview'], unit: 'lib' })
     expect(planWorkspaceBatches('client', root)[1]).toEqual({ members: ['packages/client/ui-sidebar-documentpreview'], unit: 'client' })
     for (const [face, total] of [['host', 9], ['client', 10]] as const) {

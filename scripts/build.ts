@@ -126,7 +126,7 @@ export function buildGates(
           const batch = plan[index - 1]
           const batchId = `${step.id}-${String(index)}`
           const batchLabel = `${String(index)}/${String(plan.length)}`
-          const unit = batch.unit
+          const unit = batch?.unit
           const unitFlag = unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`
           gates.push({
             id: batchId,
