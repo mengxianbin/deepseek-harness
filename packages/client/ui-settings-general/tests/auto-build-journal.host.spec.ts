@@ -2,9 +2,9 @@
  * auto-build journal audit protocol (build-dispatch ⑤, five properties).
  *
  * ① single writer protocol — every line is tagged `[writer]` and passes one
- *   short mkdir lock; a REAL four-process fan-out proves the seq stream stays
- *   gapless and strictly increasing under true concurrency (the Python twin
- *   of the same protocol is proven by m-note's build-watchdog-test.py).
+ *   short mkdir lock; the REAL four-process fan-out that proves the seq stream
+ *   stays gapless under true concurrency lives in auto-build-journal-fanout.host.spec.ts
+ *   (the Python twin of the same protocol is proven by m-note's build-watchdog-test.py).
  * ② monotonic seq — contiguous 1..N on a fresh stream, unique under the fan-out,
  *   and CONTINUOUS ACROSS ROTATION (the sidecar keeps counting, so a rotated
  *   window is a visible seq jump, never a silent restart).
@@ -14,14 +14,11 @@
  *   the line on the independent fallback face; it never disappears quietly.
  * ⑤ single-line atomic append — embedded newlines fold; one append = one line.
  */
-import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
-  AUTO_BUILD_JOURNAL_FALLBACK_FILE,
   AUTO_BUILD_JOURNAL_LOCK_DIR,
   AUTO_BUILD_JOURNAL_SEQ_FILE,
   AUTO_BUILD_REFUSAL_FILE,
@@ -33,8 +30,6 @@ import {
 } from '../src/auto-build-journal.ts'
 
 const JOURNAL_FILE = 'auto-build.log'
-const TSX_CLI = fileURLToPath(new URL('../../../../node_modules/tsx/dist/cli.mjs', import.meta.url))
-const WRITER_FIXTURE = fileURLToPath(new URL('./fixtures/journal-writer.host.ts', import.meta.url))
 
 /** A throwaway tree whose `.dsh-build` is the only face we touch. */
 function tempTree(): string {
@@ -158,43 +153,6 @@ describe('auto-build journal loud degradation (⑤ ④)', () => {
     sink('any line')
     await expect(sink.flush()).resolves.toBeUndefined()
   })
-})
-
-describe('auto-build journal cross-process fan-out (① real concurrency)', () => {
-  it('four real processes × N lines each = one gapless strictly increasing seq stream', async () => {
-    const root = tempTree()
-    const writers = ['host', 'watchdog', 'exec', 'collect']
-    const perWriter = 25
-    const runs = writers.map(writer => new Promise<number>((done, fail) => {
-      const child = spawn(
-        process.execPath,
-        [TSX_CLI, WRITER_FIXTURE, root, writer, String(perWriter)],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
-      )
-      let stderr = ''
-      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
-      child.on('error', fail)
-      child.on('close', (code) => {
-        if (code === 0) done(0)
-        else fail(new Error(`journal-writer ${writer} exited ${String(code)}: ${stderr}`))
-      })
-    }))
-    await expect(Promise.all(runs)).resolves.toEqual([0, 0, 0, 0])
-    const lines = readLines(root)
-    expect(lines).toHaveLength(writers.length * perWriter)
-    const seqs = lines.map(seqOf)
-    // File order == lock order == seq order: strictly increasing, no gaps, no dups.
-    expect(seqs).toEqual(Array.from({ length: writers.length * perWriter }, (_, index) => index + 1))
-    // Every writer's tag survived the contention (归属明).
-    for (const writer of writers) {
-      expect(lines.filter(line => line.includes(`[${writer}]`))).toHaveLength(perWriter)
-    }
-    // The lock is free after the storm.
-    expect(existsSync(join(root, '.dsh-build', AUTO_BUILD_JOURNAL_LOCK_DIR))).toBe(false)
-    expect(existsSync(join(root, '.dsh-build', AUTO_BUILD_JOURNAL_SEQ_FILE))).toBe(true)
-    expect(dirname(journalPath(root))).toBe(join(root, '.dsh-build'))
-    expect(AUTO_BUILD_JOURNAL_FALLBACK_FILE).toBe('auto-build-fallback.log')
-  }, 60_000)
 })
 
 describe('P2 refusal marker + owed-status readers (拒建/失职分流)', () => {
