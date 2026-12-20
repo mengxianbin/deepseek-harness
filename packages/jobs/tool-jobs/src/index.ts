@@ -20,7 +20,9 @@ import type { GenericCallView, ToolDefinition, ToolExecution } from '@deepseek-a
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
 import { JobError, jobSpoolPath } from '@deepseek-ai/dsh-jobs'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { promises as fs } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-projection'
@@ -132,6 +134,63 @@ function fitWithSuffix(
  */
 function completionSummary(job: JobView): string {
   return boundContextSummary(`${job.kind} ${job.label} ${statusLine(publicJob(job))}`)
+}
+
+/**
+ * The notice a teardown-killed job gets. The owner's inbox dies with it, so
+ * this never addresses the owner: it names the job to the dispatcher that can
+ * re-run it (or to a takeover session when that dispatcher is gone), keeping
+ * the rerun distinct from the restart receipt's outcome-unknown report
+ * (teardown-job-silence-1220).
+ * @param job - the job its owner's teardown killed.
+ * @returns the rerun notice text.
+ */
+function teardownRerunNotice(job: JobView): string {
+  const text = job.label.trimStart()
+  const newline = text.indexOf('\n')
+  const label = boundContextSummary(newline === -1 ? text : `${text.slice(0, newline)}…`)
+  return `background job ${job.id} (${job.kind}: ${label}) was killed when its owning subagent ended its turn (cause: teardown) — the work did not finish:\nRe-run it here: ${label}`
+}
+
+/**
+ * One-line account for the teardown notice's collapsed row. Kept a distinct
+ * prefix from `background job restart receipt` so the two silence reports
+ * never blur in a transcript scan.
+ * @param job - the job its owner's teardown killed.
+ * @returns the bounded summary.
+ */
+function teardownSummary(job: JobView): string {
+  return boundContextSummary(`background job teardown receipt: ${job.id}`)
+}
+
+/** The durable routing facts a teardown report needs from an owner's session header. */
+interface OwnerLineage {
+  /** The session that dispatched a subagent owner; its agent is the rerun's first recipient. */
+  readonly parentSession?: SessionId
+  /** Only a `subagent` owner has a dispatcher to inform (and a takeover to dispatch). */
+  readonly origin?: string
+  /** The working directory a takeover session inherits so rerun paths resolve. */
+  readonly cwd?: string
+  /** The preset a takeover session should keep. */
+  readonly agentPreset?: string
+}
+
+/**
+ * @param header - an owner agent's session header.
+ * @returns the routing facts a teardown report reads from it.
+ */
+function captureLineage(header: {
+  readonly parentSession?: SessionId
+  readonly origin?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+}): OwnerLineage {
+  return {
+    ...header.parentSession !== undefined ? { parentSession: header.parentSession } : {},
+    ...header.origin !== undefined ? { origin: header.origin } : {},
+    ...header.cwd !== undefined ? { cwd: header.cwd } : {},
+    ...header.agentPreset !== undefined ? { agentPreset: header.agentPreset } : {},
+  }
 }
 
 /**
@@ -432,19 +491,94 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // the turn cannot close over, so jobs settling together cost one step. An
   // idle owner is woken instead, because an undelivered notice is a completion
   // the model never learns about. Either way, disposal before delivery
-  // discards it with the owner, and a teardown settlement has no reader left.
-  // A settlement this plugin's own released wait is about to collect is
-  // skipped too, so the model receives it once, in that tool result.
+  // discards it with the owner — except a teardown settlement, which
+  // reportTeardown below still routes to the subagent's dispatcher
+  // (teardown-job-silence-1220). A settlement this plugin's own released wait
+  // is about to collect is skipped too, so the model receives it once, in that
+  // tool result.
   //
   // The registry routes each settlement to the scope this plugin was mounted
   // under, so a mount under one preset never sees another preset's agents;
   // this listener owns delivery, not the choice of whom to deliver to.
+
+  // Owner lineage captured at registration, while the owner is alive: a
+  // teardown settlement can land after the owner unregistered, and the parent
+  // that dispatched a subagent must still be findable then.
+  const ownerLineage = new Map<SessionId, OwnerLineage>()
+
+  /**
+   * The routing facts a teardown report reads for one owner.
+   * @param owner - the settling job's owner session.
+   * @returns its lineage, from the registration-time capture or the live header.
+   */
+  const lineageOf = (owner: SessionId): OwnerLineage | undefined => {
+    const cached = ownerLineage.get(owner)
+    if (cached !== undefined) return cached
+    const header = ctx.get('agents')?.get(owner)?.session.header
+    return header === undefined ? undefined : captureLineage(header)
+  }
+
+  /**
+   * Report a teardown settlement to whoever can still act on it. The dying
+   * owner never reads its inbox, so a subagent's killed job goes to the
+   * parent that dispatched it — and when that dispatcher is gone, a fresh
+   * takeover session is dispatched to re-run the work (the ruling on
+   * teardown-job-silence-1220: "if the dispatcher is gone, dispatch
+   * another"). A top-level owner has no dispatcher and keeps the old
+   * silence; the `cause: 'teardown'` settlement itself stays untouched.
+   * @param event - the teardown settlement to report.
+   */
+  const reportTeardown = (event: SettledEvent): void => {
+    const owner = event.job.owner
+    if (owner === undefined) return
+    const lineage = lineageOf(owner)
+    if (lineage === undefined) {
+      ctx.logger.warn(`tool-jobs: cannot resolve the owner of teardown-killed job ${event.job.id}; skipping its rerun notice`)
+      return
+    }
+    if (lineage.origin !== 'subagent') return
+    const message = createUserMessage({
+      content: [{ type: 'text', text: teardownRerunNotice(event.job) }],
+      source: {
+        kind: 'tool-jobs',
+        form: 'notice',
+        summary: teardownSummary(event.job),
+      },
+    })
+    const agents = ctx.get('agents')
+    const parent = lineage.parentSession !== undefined ? agents?.get(lineage.parentSession) : undefined
+    if (parent !== undefined) {
+      deliverToOwner(parent, message)
+      return
+    }
+    // The dispatcher is gone: dispatch a fresh session on the owner's working
+    // directory and hand it the rerun as its first turn.
+    if (agents === undefined) {
+      ctx.logger.warn(`tool-jobs: no agent registry to dispatch a takeover for teardown-killed job ${event.job.id}`)
+      return
+    }
+    const meta = {
+      ...lineage.cwd !== undefined ? { cwd: lineage.cwd } : {},
+      ...lineage.agentPreset !== undefined ? { agentPreset: lineage.agentPreset } : {},
+    }
+    void agents
+      .create({ sessionId: brandString<SessionId>(`session-${randomUUID()}`), meta })
+      .then((handle) => { handle.agent.followup(message) })
+      .catch((error: unknown) => {
+        ctx.logger.warn(`tool-jobs: cannot dispatch a takeover session for teardown-killed job ${event.job.id}`, error)
+      })
+  }
+
   /**
    * Deliver one settlement that no caller already collected.
    * @param event - the settlement to announce.
    */
   const deliverSettlement = (event: SettledEvent): void => {
-    if (event.cause === 'teardown' || event.job.owner === undefined) return
+    if (event.cause === 'teardown') {
+      reportTeardown(event)
+      return
+    }
+    if (event.job.owner === undefined) return
     // The destination is the agent registered for the owner session now. An
     // owned job needed the agent registry to start, so the registry is only
     // absent here when it left before settlement — and then no inbox is left.
@@ -475,6 +609,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
 
   ctx.jobs.events.subscribe({ owners: 'scope' }, (event) => {
+    if (event.type === 'registered') {
+      // Capture the owner's lineage while it is alive, so a later teardown
+      // settlement can still find the dispatcher after the owner unregisters.
+      const owner = event.job.owner
+      if (owner !== undefined && !ownerLineage.has(owner)) {
+        const header = ctx.get('agents')?.get(owner)?.session.header
+        if (header !== undefined) ownerLineage.set(owner, captureLineage(header))
+      }
+      return
+    }
     if (event.type === 'removed') {
       killedByModel.delete(event.job.id)
       pending.delete(event.job.id)
