@@ -56,14 +56,23 @@ const artifactGraph = {
   'host-bundle-3': ['host-bundle-2'],
   'host-bundle-4': ['host-bundle-3'],
   'host-bundle-5': ['host-bundle-4'],
-  'desktop-bundle': ['host-bundle-5'],
+  'host-bundle-6': ['host-bundle-5'],
+  'host-bundle-7': ['host-bundle-6'],
+  'host-bundle-8': ['host-bundle-7'],
+  'host-bundle-9': ['host-bundle-8'],
+  'desktop-bundle': ['host-bundle-9'],
   'client-src': ['desktop-bundle'],
   'client-bundle-1': ['client-src'],
   'client-bundle-2': ['client-bundle-1'],
   'client-bundle-3': ['client-bundle-2'],
   'client-bundle-4': ['client-bundle-3'],
   'client-bundle-5': ['client-bundle-4'],
-  'web': ['client-bundle-5'],
+  'client-bundle-6': ['client-bundle-5'],
+  'client-bundle-7': ['client-bundle-6'],
+  'client-bundle-8': ['client-bundle-7'],
+  'client-bundle-9': ['client-bundle-8'],
+  'client-bundle-10': ['client-bundle-9'],
+  'web': ['client-bundle-10'],
 }
 
 function graph(gates: ReturnType<typeof buildGates>): Record<string, string[] | undefined> {
@@ -145,16 +154,23 @@ describe('repository build steps', () => {
   })
 
   it('splits each tsdown bundle face into serial workspace batches', () => {
-    const gates = buildGates(root, 'artifacts')
+    const gates = cachedGates('artifacts')
     const batches = gates.filter(gate => /^host-bundle-|^client-bundle-/.test(gate.id))
     expect(batches.map(gate => gate.id)).toEqual([
-      'host-bundle-1', 'host-bundle-2', 'host-bundle-3', 'host-bundle-4', 'host-bundle-5',
-      'client-bundle-1', 'client-bundle-2', 'client-bundle-3', 'client-bundle-4', 'client-bundle-5',
+      ...Array.from({ length: 9 }, (_, index) => `host-bundle-${String(index + 1)}`),
+      ...Array.from({ length: 10 }, (_, index) => `client-bundle-${String(index + 1)}`),
     ])
     for (const gate of batches) {
-      const label = `${gate.id.slice(gate.id.lastIndexOf('-') + 1)}/5`
-      expect(gate.args.slice(-2)).toEqual(['--env.DSH_TSDOWN_BATCH', label])
-      expect(gate.displayCommand.endsWith(`--env.DSH_TSDOWN_BATCH ${label}`)).toBe(true)
+      const total = gate.id.startsWith('host-bundle') ? 9 : 10
+      const label = `${gate.id.slice(gate.id.lastIndexOf('-') + 1)}/${String(total)}`
+      const batchAt = gate.args.indexOf('--env.DSH_TSDOWN_BATCH')
+      expect(gate.args.slice(batchAt, batchAt + 2)).toEqual(['--env.DSH_TSDOWN_BATCH', label])
+      expect(gate.displayCommand).toContain(`--env.DSH_TSDOWN_BATCH ${label}`)
+      // The document-preview heavy member splits into one batch per config unit.
+      const unitAt = gate.args.indexOf('--env.DSH_TSDOWN_UNIT')
+      if (gate.id === 'client-bundle-1') expect(gate.args.slice(unitAt, unitAt + 2)).toEqual(['--env.DSH_TSDOWN_UNIT', 'lib'])
+      else if (gate.id === 'client-bundle-2') expect(gate.args.slice(unitAt, unitAt + 2)).toEqual(['--env.DSH_TSDOWN_UNIT', 'client'])
+      else expect(unitAt).toBe(-1)
     }
   })
 
@@ -162,13 +178,21 @@ describe('repository build steps', () => {
     // Measured hogs (artifacts-tsdown-split-1202): inspector carries the
     // in-process DevTools build on the host face, document-preview the nested
     // excel/pdf bundling on the client face — both exceed the 1 GB-class
-    // ceiling with any stride mates, so the plan isolates them.
-    expect(planWorkspaceBatches('host', root)[0]).toEqual(['packages/experimental/inspector'])
-    expect(planWorkspaceBatches('client', root)[0]).toEqual(['packages/client/ui-sidebar-documentpreview'])
-    for (const face of ['host', 'client'] as const) {
+    // ceiling with any stride mates, so the plan isolates them; the preview
+    // package further splits per config unit (artifacts-treepeak-1219).
+    expect(planWorkspaceBatches('host', root)[0].members).toEqual(['packages/experimental/inspector'])
+    expect(planWorkspaceBatches('client', root)[0]).toEqual({ members: ['packages/client/ui-sidebar-documentpreview'], unit: 'lib' })
+    expect(planWorkspaceBatches('client', root)[1]).toEqual({ members: ['packages/client/ui-sidebar-documentpreview'], unit: 'client' })
+    for (const [face, total] of [['host', 9], ['client', 10]] as const) {
       const plan = planWorkspaceBatches(face, root)
-      expect(plan).toHaveLength(5)
-      expect(plan.flat()).toHaveLength(new Set(plan.flat()).size)
+      expect(plan).toHaveLength(total)
+      // Every member appears once, except a split heavy member — once per unit batch.
+      const copies = new Map<string, number>()
+      for (const member of plan.flatMap(batch => batch.members)) copies.set(member, (copies.get(member) ?? 0) + 1)
+      for (const [member, count] of copies) {
+        const units = plan.filter(batch => batch.unit !== undefined && batch.members.includes(member)).length
+        expect(count).toBe(Math.max(1, units))
+      }
     }
   })
 

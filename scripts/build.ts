@@ -123,14 +123,17 @@ export function buildGates(
         const plan = planWorkspaceBatches(step.id === 'host-bundle' ? 'host' : 'client', root)
         let previous = step.id === 'host-bundle' ? 'host-src' : 'client-src'
         for (let index = 1; index <= plan.length; index++) {
+          const batch = plan[index - 1]
           const batchId = `${step.id}-${String(index)}`
           const batchLabel = `${String(index)}/${String(plan.length)}`
+          const unit = batch.unit
+          const unitFlag = unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`
           gates.push({
             id: batchId,
             label: `${step.label} ${batchLabel}`,
-            displayCommand: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}`,
+            displayCommand: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}${unitFlag}`,
             command: step.command,
-            args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel],
+            args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel, ...(unit === undefined ? [] : ['--env.DSH_TSDOWN_UNIT', unit])],
             needs: [previous],
             env,
           })

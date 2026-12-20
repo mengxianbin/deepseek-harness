@@ -265,8 +265,8 @@ export async function buildHostContracts(root: string): Promise<void> {
 // 规则四单源照抄、不重新发明：
 //   · 可拆/不可拆 = §A/§C（聚合 `tsc -b` 全图 / `pnpm install` / electron 单目标
 //     不可拆；本文件管的引用编译与 workspace 打包 = 可拆）；
-//   · 批循环样板 = `scripts/build.ts:122-137` + `scripts/workspace-batches.ts:16-62`
-//     （1 重件独占 + `STRIDED_BATCHES=4` 条纹）；
+//   · 批循环样板 = `scripts/build.ts:122-146` + `scripts/workspace-batches.ts:26-95`
+//     （1 重件独占——client 面重件按 config unit 拆二 + `STRIDED_BATCHES=8` 条纹）；
 //   · 分组器单源 = `scripts/typecheck-split.ts` `groupReferences`（mainline-split-1130
 //     成品，只读复用）；
 //   · 杀窗/峰值判据 = `scripts/typecheck-split.ts:14-30` 冷峰模型与 1228.8MB 红线。
@@ -432,7 +432,8 @@ function chunkColdGroup(group: readonly string[]): string[][] {
  * incremental, no regression), a group missing any build info is chunked into
  * `COLD_REFS_PER_QUANTUM`-sized quanta so a cold rebuild never exceeds the 1 GB
  * class reading (定标读数见 `COLD_REFS_PER_QUANTUM`). Bundle steps are split with
- * `planWorkspaceBatches` (heavy member alone + four strided slices), the exact
+ * `planWorkspaceBatches` (heavy member alone, per config unit where split,
+ * + eight strided slices), the exact
  * plan `scripts/build.ts` feeds to its per-batch gates, so gate count and the
  * bundler's `--env.DSH_TSDOWN_BATCH` slice always agree. The Typert pass stays
  * one quantum: it is atomic (44 artifacts from one source scan).
@@ -481,14 +482,15 @@ function quantaForMode(root: string, mode: CliMode, forceCold = false): BuildQua
     if (step.id === 'host-bundle' || step.id === 'client-bundle') {
       const face = step.id === 'host-bundle' ? 'host' : 'client'
       const plan = planWorkspaceBatches(face, root)
-      plan.forEach((_, position) => {
+      plan.forEach((batch, position) => {
         const batchLabel = `${String(position + 1)}/${String(plan.length)}`
+        const unit = batch.unit
         quanta.push({
           id: `${step.id}-b${String(position + 1)}`,
           label: `${step.label} batch ${batchLabel}`,
-          display: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}`,
+          display: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}${unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`}`,
           command: step.command,
-          args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel],
+          args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel, ...(unit === undefined ? [] : ['--env.DSH_TSDOWN_UNIT', unit])],
         })
       })
       continue
