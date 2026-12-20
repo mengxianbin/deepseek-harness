@@ -306,7 +306,7 @@ function PanelRow(props: {
   return (
     <div className={css.row} data-axis={axisName}>
       <div className={css.rowHead}>
-        <span className={css.lamp} data-lamp-state={axis?.state ?? 'absent'} aria-hidden="true" />
+        <span className={css.lamp} data-lamp-state={axis?.state ?? 'absent'} data-linked-build={axis?.linkedBuild} aria-hidden="true" />
         <span className={css.rowName}>{t(axisName === 'host' ? 'version.row.host' : 'version.row.client')}</span>
         {axis !== undefined && <span className={css.rowState}>{axisSignalCopy(t, axisName, axis)}</span>}
         {action !== undefined && (
@@ -419,8 +419,17 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
           onClick={() => { setOpen(previous => !previous) }}
         >
           <span className={css.lamps} aria-hidden="true">
-            <span className={css.lamp} data-lamp-state={host?.state ?? 'absent'} />
-            <span className={css.lamp} data-lamp-state={client?.state ?? 'absent'} />
+            {/* Optional linked-tier seat (linked-lamp-red-reopen-1219): the axis's
+                confirmed linked-tree build state rides a SECOND attribute so a
+                `linkedBuild: 'failed'` NEED_BUILD lamp can repaint red (the tier
+                the 12-12 repeal dropped without a 判据源, restored by the
+                2026-12-19 user ruling). `undefined` writes NO attribute — an
+                absent seat keeps today's cyan exactly, so a degraded wire can
+                only ever be a non-red (缺省不写, never a false red). Per-axis:
+                the client axis carries no linked reading, so its lamp never gets
+                the seat. */}
+            <span className={css.lamp} data-lamp-state={host?.state ?? 'absent'} data-linked-build={host?.linkedBuild} />
+            <span className={css.lamp} data-lamp-state={client?.state ?? 'absent'} data-linked-build={client?.linkedBuild} />
           </span>
         </button>
       </Tooltip>
