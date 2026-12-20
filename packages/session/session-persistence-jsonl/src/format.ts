@@ -188,7 +188,7 @@ function isHeaderLine(value: unknown): value is HeaderLine {
       || (typeof (value as { extensions?: unknown }).extensions === 'object'
         && (value as { extensions?: unknown }).extensions !== null
         && !Array.isArray((value as { extensions?: unknown }).extensions)
-        && Object.entries(value as { extensions: Record<string, unknown> })
+        && Object.entries((value as { extensions: Record<string, unknown> }).extensions)
           .every(([key, entry]) => key.length > 0 && typeof entry === 'string')))
   )
 }
