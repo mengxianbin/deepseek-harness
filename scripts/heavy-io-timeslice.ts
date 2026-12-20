@@ -10,8 +10,9 @@
  * | ③ 执行期/租约持有 P | `recordLease` | 无（记账；同上） |
  * | ④ 分片数量与任务总耗时 | `recordShard` 内累计到任务账 | 无（喂入档审核） |
  *
- * 外加 alert-inbox **骨架**：`pushAlertInbox` 只写待办文件，P1 没有任何消费方、
- * 不触发告警/kill/拒入（骨架写入 = 判据② 明示的唯一例外）。
+ * 外加 alert-inbox **骨架**：`pushAlertInbox` 只写待办文件，**没有任何消费方、
+ * 不触发告警/kill/拒入**（骨架写入 = 判据② 明示的唯一例外）。P3（§3.6）在同一
+ * 骨架上多写一个 `family-surfaced` kind（同族窗口被杀 N 次浮出），仍是纯写入。
  *
  * 三条纪律（与 `recordHistory` 同源）：
  * - **纯观察**：任何写失败只 stderr 响亮、绝不抛——计量绝不能把闸带崩；
@@ -46,12 +47,21 @@ export interface TimesliceTaskTotals {
   readonly lastAt?: string
 }
 
-/** alert-inbox 骨架条目（P1 只写不读）。 */
+/** alert-inbox 条目（骨架写入；P3 起多一个浮出 kind，仍无消费方）。 */
 export interface AlertInboxEntry {
-  readonly kind: 'shard-killed'
-  readonly streamId: string
+  /** `shard-killed` = 单片被杀；`family-surfaced` = 同族窗口内被杀 N 次浮出（§3.6）。 */
+  readonly kind: 'shard-killed' | 'family-surfaced'
+  /** 任务票（shard-killed 必带）。 */
+  readonly streamId?: string
   readonly command: string
-  readonly durMs: number
+  /** 被杀片时长（shard-killed）。 */
+  readonly durMs?: number
+  /** 命令族（family-surfaced）。 */
+  readonly family?: string
+  /** 窗口内被杀次数（family-surfaced）。 */
+  readonly count?: number
+  /** 统计窗口长度 ms（family-surfaced）。 */
+  readonly windowMs?: number
   readonly at: string
 }
 
@@ -89,6 +99,18 @@ export function alertInboxFile(env: NodeJS.ProcessEnv): string {
   const override = env.DSH_ALERT_INBOX
   if (override !== undefined && override !== '') return override
   return join(timesliceDirectory(env), 'alert-inbox.jsonl')
+}
+
+/**
+ * Resolve the family-kill window ledger path (P3 §3.6 浮出账).
+ * Sits beside the other P1/P3 files (same isolation rules).
+ * @param env - Environment of this process.
+ * @returns the JSON state path (`DSH_ALERT_FAMILY_WINDOW` overrides).
+ */
+export function alertFamilyWindowFile(env: NodeJS.ProcessEnv): string {
+  const override = env.DSH_ALERT_FAMILY_WINDOW
+  if (override !== undefined && override !== '') return override
+  return join(timesliceDirectory(env), 'alert-family-window.json')
 }
 
 /** Shared directory for the three P1 files (beside `history.log`). */
@@ -178,6 +200,8 @@ export function recordShard(
       durMs: Math.max(0, Math.round(input.durMs)),
       at,
     })
+    // P3 §3.6：同族窗口内被杀 N 次 → 另浮出一条 family-surfaced 待办。
+    noteFamilyKill(env, { command: input.command, atMs: Date.parse(at) })
   }
 }
 
@@ -235,6 +259,105 @@ export function recordLease(
  */
 export function pushAlertInbox(env: NodeJS.ProcessEnv, entry: AlertInboxEntry): void {
   appendLine(alertInboxFile(env), jsonLine({ ...entry }), 'alert-inbox')
+}
+
+/** One family's kill-window state (P3 §3.6 浮出账). */
+export interface FamilyWindowEntry {
+  /** Epoch-ms timestamps of killed shards inside the window (pruned on write). */
+  readonly kills: number[]
+  /** True once the N-th kill has surfaced an inbox entry (one entry per crossing). */
+  readonly surfaced: boolean
+}
+
+/**
+ * 启发式命令族分类（P3 §3.6「同一命令族在窗口内被杀 N 次 → 浮出」的分组键）。
+ * ⚠️ 与 m-note `build-watchdog.py` 的 `_tier_family` **不同源**（跨仓不引），只作
+ * 分组键不作判据；匹配不上一律 `other`（宁粗勿错，浮出仍可见）。
+ * @param command - The gated command.
+ * @returns family name (`install|typecheck|lint|test|build|other`).
+ */
+export function familyOfCommand(command: string): string {
+  const patterns: readonly { readonly family: string; readonly pattern: RegExp }[] = [
+    { family: 'install', pattern: /\b(?:pnpm|npm|yarn)\s+(?:install|add|ci|update)\b/i },
+    { family: 'typecheck', pattern: /\btsc\s+-[bp]\b|(?:pnpm|npm|yarn)\s+(?:run\s+)?typecheck\b/i },
+    { family: 'lint', pattern: /run-oxlint\.ts\b|(?:pnpm|npm|yarn)\s+(?:run\s+)?lint(?::|[\s]|$)/i },
+    { family: 'test', pattern: /\bvitest\s+run\b|(?:pnpm|npm|yarn)\s+(?:run\s+)?test(?::|[\s]|$)/i },
+    { family: 'build', pattern: /scripts\/build\.ts\b|(?:pnpm|npm|yarn)\s+(?:run\s+)?build(?::|[\s]|$)/i },
+  ]
+  return patterns.find(entry => entry.pattern.test(command))?.family ?? 'other'
+}
+
+/**
+ * Read the family kill-window ledger (fixture / audit face).
+ * @param env - Environment of this process (path overrides).
+ * @returns ledger keyed by family; corrupt or absent file = empty ledger.
+ */
+export function readFamilyWindow(env: NodeJS.ProcessEnv): Record<string, FamilyWindowEntry> {
+  try {
+    const raw = readFileSync(alertFamilyWindowFile(env), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, FamilyWindowEntry>
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * P3 §3.6 浮出：同一命令族在窗口内被杀 ≥ N 次 → inbox 记一条
+ * `family-surfaced` 待办（「优化它 / 逐出日常档」的入口），消灭静默合法 G4。
+ * 只写待办文件，不弹窗、不派单、不杀——与 inbox 骨架同一条「无消费方」纪律。
+ * 读改写与任务账同款 fail-soft（并发写可能丢一次计数 = 观察面可容忍）。
+ * @param env - Environment of this process (path overrides).
+ * @param input - command（取族）/ atMs（本次被杀时刻）。
+ */
+export function noteFamilyKill(env: NodeJS.ProcessEnv, input: { command: string; atMs: number }): void {
+  try {
+    const family = familyOfCommand(input.command)
+    const windowMs = readCount(env.DSH_ALERT_FAMILY_WINDOW_MS, 86_400_000)
+    const threshold = Math.max(1, readCount(env.DSH_ALERT_FAMILY_KILL_N, 3))
+    const ledger = readFamilyWindow(env)
+    const current = ledger[family] ?? { kills: [], surfaced: false }
+    const kills = (Array.isArray(current.kills) ? current.kills : [])
+      .filter(ts => typeof ts === 'number' && Number.isFinite(ts) && input.atMs - ts < windowMs)
+      .concat(input.atMs)
+    let surfaced = current.surfaced === true
+    if (kills.length >= threshold && !surfaced) {
+      surfaced = true
+      pushAlertInbox(env, {
+        kind: 'family-surfaced',
+        family,
+        command: input.command,
+        count: kills.length,
+        windowMs,
+        at: new Date(input.atMs).toISOString(),
+      })
+    } else if (kills.length < threshold) {
+      surfaced = false
+    }
+    ledger[family] = { kills, surfaced }
+    const file = alertFamilyWindowFile(env)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, `${JSON.stringify(ledger)}\n`, 'utf8')
+  } catch (error) {
+    try {
+      process.stderr.write(`heavy-io-timeslice: family window write failed: ${(error as Error).message}\n`)
+    } catch {
+      // stderr itself unavailable: observation only.
+    }
+  }
+}
+
+/**
+ * Read one non-negative numeric env knob (empty/invalid → default, fail-open).
+ * @param raw - Raw env value (may be undefined).
+ * @param fallback - Default when unset or unusable.
+ * @returns a non-negative finite number.
+ */
+function readCount(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : fallback
 }
 
 /**

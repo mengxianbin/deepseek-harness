@@ -122,7 +122,9 @@
     "scripts/verify-v3-event-vocabulary.ts",
     "scripts/verify-version-sync.ts",
     "scripts/volatile-config.fixture.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

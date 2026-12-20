@@ -60,7 +60,8 @@
     "scripts/ssh-helper/artifact.ts",
     "website/.vitepress/theme/image-viewer.ts",
     "website/.vitepress/theme/media-viewer.ts",
-    "website/.vitepress/theme/index.ts"
+    "website/.vitepress/theme/index.ts",
+    "scripts/heavy-io-timeslice.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

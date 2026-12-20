@@ -91,7 +91,9 @@
     "scripts/compile-referenced-projects.ts",
     "scripts/gen-module-graph.ts",
     "scripts/package-dependency-policy.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

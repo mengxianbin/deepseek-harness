@@ -91,7 +91,9 @@
     "scripts/gen-module-graph.ts",
     "scripts/package-dependency-policy.ts",
     "scripts/cordis-yaml.ts",
-    "scripts/bundle-input-isolation.ts"
+    "scripts/bundle-input-isolation.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
