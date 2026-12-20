@@ -51,6 +51,7 @@
     "packages/llm/token-meter/tests/token-meter.spec.ts",
     "packages/llm/token-meter/tests/turn-usage.spec.ts",
     "packages/experimental/tool-ralph/tests/tool-ralph.spec.ts",
+    "packages/client/ui-settings-general/tests/auto-build-journal-fanout.host.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/workflow/workflow-ptc/tests/setup.ts",
     "packages/settings/settings/tests/profile-composition.ts",
