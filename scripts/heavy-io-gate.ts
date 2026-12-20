@@ -99,15 +99,17 @@ import { isBroadCommand, parseGateArgv, resolveStagePlan } from './heavy-io-stag
 import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
 import { freezeExemption, freezeStatePath, readFreezeState } from './heavy-io-freeze.ts'
 import {
+  electHead,
+  isPriorityArtifactsCommand,
   listQueueEntries,
   markServed,
-  pickQueueHead,
   queueDirectory,
   readLastServed,
   registerQueueEntry,
   removeQueueEntry,
 } from './heavy-io-queue.ts'
 import { detectCheckout } from './prepush-typecheck.ts'
+import { recordShard, recordWait, shardEndingOf } from './heavy-io-timeslice.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -120,6 +122,41 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000
  * The watchdog tier budgets (`_TIER_*`) are a separate account and untouched.
  */
 const DEFAULT_NUDGE_HOLD_MS = 258_000
+
+/**
+ * 时间片预算 N（heavy-io-timeslice-1220 §3.1/§3.3，P2）：持闸者**预算内可连续
+ * 跑多个分片**（阶段边界不再每片放锁回队），**累计到预算才 yield**（release →
+ * 回队尾 → 重新登记）——按次轮转升级为按时段轮转。
+ * 取值 = 设计 §3.3 日常档建议「20–30s」的 30s；`DSH_HEAVY_IO_TIMESLICE_BUDGET_MS`
+ * 可覆盖，**0 = 退回按片轮转**（旧语义本体，stage 回归夹具与回退通道都用它）；
+ * 实调待标定（分期 4 ≥7 天分布回填）。
+ */
+const DEFAULT_TIMESLICE_BUDGET_MS = 30_000
+
+/**
+ * 解析时间片预算（ms）。非法/负值回落默认，`0` 合法（= 按片轮转）。
+ * @param env - Environment of this process.
+ * @returns budget in milliseconds.
+ */
+function timesliceBudgetMs(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env.DSH_HEAVY_IO_TIMESLICE_BUDGET_MS ?? DEFAULT_TIMESLICE_BUDGET_MS)
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_TIMESLICE_BUDGET_MS
+}
+
+/**
+ * 票粒度（heavy-io-timeslice-1220 §3.2，P2）：**一个任务/会话一票**——
+ * `options.streamId` > `DSH_HEAVY_IO_STREAM`（host/执行器按 taskRef 注入）
+ * > `DSH_SESSION_ID` > `pid-<pid>` 兜底。空串按未设处理（与 owner.json 的
+ * sessionId 同口径：绝不产生「空票」——空票会让同机所有会话挤进同一条流）。
+ * @param env - Environment of this process.
+ * @param options - Gate options carrying an explicit stream id.
+ * @returns the stream id used for fair-queue rotation and P1 计量.
+ */
+function resolveStreamId(env: NodeJS.ProcessEnv, options: HeavyIoGateOptions): string {
+  const candidates = [options.streamId, env.DSH_HEAVY_IO_STREAM, env.DSH_SESSION_ID]
+  const explicit = candidates.find(value => value !== undefined && value !== '')
+  return explicit ?? `pid-${String(process.pid)}`
+}
 // 纯排队（2026-11-12 定稿）：waiters queue without a bound. The former 45 min
 // wait bound + fail-open let a waiter race a live holder (observed 2026-11-12
 // 09:57Z); memory headroom belongs to interactive sessions, never to a build
@@ -201,7 +238,8 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
  * @param event - Event name (acquire / waiting / tier1-hold / stale-break / release / passthrough /
- *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
+ *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout /
+ *   freeze-state-error / jump).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -1292,6 +1330,8 @@ export async function enterHeavyIoGate(
   }
   const directory = env.DSH_HEAVY_IO_LOCK_DIR ?? defaultLockDirectory(env)
   const history = historyFile(env)
+  // P1/P2 计量与票粒度（heavy-io-timeslice-1220）：一任务一票，pid 仅兜底。
+  const streamId = resolveStreamId(env, options)
   const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
   await waitForHeavyIoLock(directory, command, env, options)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
@@ -1313,6 +1353,8 @@ export async function enterHeavyIoGate(
     }
   }
   let acquiredAt = Date.now()
+  // 分片钟（P1/P2）：每次 yield 归零；连续持闸钟 = acquiredAt（预算 N 用）。
+  let quantumStartedAt = acquiredAt
   let currentCommand = command
   let held = true
   let finished = false
@@ -1326,6 +1368,15 @@ export async function enterHeavyIoGate(
     await releaseHeavyIoLock(directory)
     const heldMs = Date.now() - acquiredAt
     recordHistory(history, 'release', currentCommand, { heldMs })
+    // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单片时长 =
+    // 本分片（上次 yield/拿到锁 → 现在），正常跑完 / 超时强杀两种结局都记；
+    // heldMs 是连续持闸（预算 N 的账），两者在 P2 预算内会不同。
+    recordShard(env, {
+      streamId,
+      command: currentCommand,
+      durMs: Date.now() - quantumStartedAt,
+      ending: shardEndingOf(reason),
+    })
     // Die-log release line: history.log's release format is pinned by three
     // consumers (harness spec regexes / m-note build-watchdog / gate-run-probe),
     // so the release *reason* lives here instead — every lock removal stays
@@ -1342,11 +1393,28 @@ export async function enterHeavyIoGate(
     yieldStage: async (nextCommand: string): Promise<void> => {
       if (finished) throw new Error('heavy-io-gate: yieldStage after release — the lease is finished')
       if (!held) throw new Error('heavy-io-gate: yieldStage without a hold')
+      // P2 时间片预算（heavy-io-timeslice-1220 §3.1/§3.5）：本片跑完先记账；
+      // 连续持闸累计**未到 N** → 继续持闸（不放锁、不回队、不重新登记），
+      // **到 N 才让位**（release → 回队尾 → 轮转下一位）——按次轮转 → 按时段轮转。
+      const nowMs = Date.now()
+      if (nowMs - acquiredAt < timesliceBudgetMs(env)) {
+        recordShard(env, {
+          streamId,
+          command: currentCommand,
+          durMs: nowMs - quantumStartedAt,
+          ending: 'done',
+        })
+        currentCommand = nextCommand
+        quantumStartedAt = nowMs
+        return
+      }
+      // 预算尽：本片随 relinquish 记账（正常收口）→ 回队尾重新排队。
       await relinquish('正常收口')
       currentCommand = nextCommand
       await waitForHeavyIoLock(directory, nextCommand, env, options)
       if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
       acquiredAt = Date.now()
+      quantumStartedAt = acquiredAt
       held = true
     },
   }
@@ -1375,7 +1443,7 @@ async function waitForHeavyIoLock(
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
   const nudgeRaw = Number(env.DSH_HEAVY_IO_NUDGE_MS ?? DEFAULT_NUDGE_HOLD_MS)
   const nudgeMs = Number.isFinite(nudgeRaw) && nudgeRaw >= 0 ? nudgeRaw : DEFAULT_NUDGE_HOLD_MS
-  const streamId = options.streamId ?? env.DSH_HEAVY_IO_STREAM ?? `pid-${String(process.pid)}`
+  const streamId = resolveStreamId(env, options)
   const queueDir = queueDirectory(env, directory)
   const entryId = await registerQueueEntry(queueDir, { streamId, command })
   const nudgedHolders = new Set<number>()
@@ -1402,16 +1470,31 @@ async function waitForHeavyIoLock(
     // 不重入 — a holder removed its entry at acquire, so it can never be its
     // own re-entrant head; a chain re-registers after each release). Fail-open:
     // no entryId / unreadable queue = "always head" = the arrival race.
+    // P4（heavy-io-timeslice-1220，D1=A）：欠构建产物腿在队时优先得头名，
+    // 胜出方记 `jump` 留痕（判据 5：一条 grep 列出当日全部插队）。
     let isHead = true
+    let jump: { bypassed: number; fairEntryId: string } | undefined
     if (entryId !== undefined) {
-      const head = pickQueueHead(await listQueueEntries(queueDir), await readLastServed(queueDir))
-      isHead = head === undefined || head.entryId === entryId
+      const election = electHead(
+        await listQueueEntries(queueDir),
+        await readLastServed(queueDir),
+        entry => isPriorityArtifactsCommand(entry.command),
+      )
+      isHead = election.head === undefined || election.head.entryId === entryId
+      jump = election.jump
     }
     if (isHead && await acquireHeavyIoLock(directory, command, options) !== undefined) {
       if (entryId !== undefined) {
         await markServed(queueDir, streamId)
         await removeQueueEntry(queueDir, entryId)
       }
+      // 插队留痕（沿 #passthrough-audit-1124 口径：优先通道必须可审）。
+      if (jump !== undefined && jump.fairEntryId !== entryId) {
+        recordHistory(history, 'jump', command, { reason: '欠构建产物腿', bypassed: jump.bypassed })
+      }
+      // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单轮排队
+      // = 一次登记→拿锁（startedAt 落在 registerQueueEntry 之后）。
+      recordWait(env, { streamId, command, waitMs: Date.now() - startedAt })
       recordHistory(history, 'acquire', command)
       return startedAt
     }
@@ -1461,6 +1544,15 @@ async function waitForHeavyIoLock(
           writerPid: process.pid,
           freeMb,
           floorMb,
+        })
+        // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：死者进程
+        // 已不在、没有自己的 release 路径，最后一片由发现者补记——stale-break
+        // 属被杀类结局（同时落 alert-inbox 骨架）；streamId 无主记录 → pid 兜底。
+        recordShard(env, {
+          streamId: `pid-${String(heldForLog.pid)}`,
+          command: heldForLog.command,
+          durMs: holderAgeMs,
+          ending: 'killed',
         })
       } else {
         // An ownerless orphan directory was broken (crash inside the
