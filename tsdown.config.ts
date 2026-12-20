@@ -42,6 +42,11 @@ export default defineConfig(({ env }) => {
   const client = isBuildFaceClient(env?.DSH_BUILD_FACE)
   const face: BuildFace = client ? 'client' : 'host'
   const batch = parseWorkspaceBatch(env?.DSH_TSDOWN_BATCH)
+  const rawUnit = env?.DSH_TSDOWN_UNIT
+  const unit = rawUnit === undefined ? undefined : String(rawUnit)
+  if (unit !== undefined && batch.total === 1) {
+    throw new Error(`tsdown: --env.DSH_TSDOWN_UNIT ${unit} requires --env.DSH_TSDOWN_BATCH <index>/<total>, received no batch selector`)
+  }
   // Batch mode asks the shared plan for its slice; both callers derive the
   // same plan (scripts/workspace-batches.ts), so batch.total === 1
   // keeps the original order for every caller that does not opt in.
@@ -53,7 +58,11 @@ export default defineConfig(({ env }) => {
     if (batch.total !== plan.length) {
       throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH total ${batch.total} does not match the ${plan.length} planned batches of the ${face} face`)
     }
-    workspace = plan[batch.index - 1]
+    const planned = plan[batch.index - 1]
+    if ((planned.unit ?? undefined) !== unit) {
+      throw new Error(`tsdown: --env.DSH_TSDOWN_UNIT ${unit ?? 'absent'} does not match batch ${String(batch.index)}/${String(batch.total)} planned unit ${planned.unit ?? 'none'}`)
+    }
+    workspace = planned.members
   }
   if (workspace === undefined || workspace.length === 0) {
     throw new Error(`tsdown: --env.DSH_TSDOWN_BATCH ${String(env?.DSH_TSDOWN_BATCH)} selected no workspace members`)
