@@ -9,6 +9,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { emitAgentEvent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -982,6 +983,107 @@ describe('completion notice delivery', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('work may be orphaned'))
     expect(followup).not.toHaveBeenCalled()
     expect(inject).not.toHaveBeenCalled()
+  })
+
+  it('reports a teardown settlement to the dispatching parent, not the dying owner', async () => {
+    const { ctx } = await setup()
+    const parentInject = vi.fn()
+    const parent = await fakeAgent(ctx, 'parent-1', { inject: parentInject, status: 'running' })
+    const ownerInject = vi.fn()
+    const ownerFollowup = vi.fn()
+    const owner = await fakeAgent(ctx, 'sess-sub', { inject: ownerInject, followup: ownerFollowup, status: 'idle' })
+    Object.assign(owner.session.header, { origin: 'subagent', parentSession: parent.id, cwd: 'C:/work' })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    // The owner's inbox dies with it, so the rerun notice goes to the session
+    // that dispatched the subagent (teardown-job-silence-1220).
+    await disposeAgentScope(owner)
+    await tick()
+    expect(ownerFollowup).not.toHaveBeenCalled()
+    expect(ownerInject).not.toHaveBeenCalled()
+    expect(parentInject).toHaveBeenCalledTimes(1)
+    const message = parentInject.mock.calls[0]![0] as UserMessage
+    expect(message.source).toMatchObject({ kind: 'tool-jobs', form: 'notice' })
+    expect(JSON.stringify(message)).toContain('teardown receipt')
+    expect(JSON.stringify(message.content)).toContain('cause: teardown')
+    expect(JSON.stringify(message.content)).toContain('Re-run it here: bash .tmp/long-task.sh')
+  })
+
+  it('dispatches a takeover session when the dispatcher is gone', async () => {
+    const { ctx } = await setup()
+    const ownerFollowup = vi.fn()
+    const owner = await fakeAgent(ctx, 'sess-orphan', { followup: ownerFollowup, status: 'idle' })
+    Object.assign(owner.session.header, {
+      origin: 'subagent',
+      parentSession: brandString<SessionId>('gone-parent'),
+      cwd: 'C:/work',
+      agentPreset: 'standard',
+    })
+    const takeoverFollowup = vi.fn()
+    const created: CreateAgentOptions[] = []
+    ctx.agents.setFactory({
+      async createAgent(_ownerCtx, options) {
+        created.push(options)
+        return { agent: { followup: takeoverFollowup } as unknown as Agent, dispose: async () => {} }
+      },
+      async resume() { throw new Error('unused in this spec') },
+    })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    await disposeAgentScope(owner)
+    await tick()
+    await tick()
+    expect(ownerFollowup).not.toHaveBeenCalled()
+    expect(created).toHaveLength(1)
+    expect(created[0]!.meta?.cwd).toBe('C:/work')
+    expect(created[0]!.meta?.agentPreset).toBe('standard')
+    expect(takeoverFollowup).toHaveBeenCalledTimes(1)
+    const message = takeoverFollowup.mock.calls[0]![0] as UserMessage
+    expect(message.source).toMatchObject({ kind: 'tool-jobs', form: 'notice' })
+    expect(JSON.stringify(message)).toContain('teardown receipt')
+    expect(JSON.stringify(message.content)).toContain('Re-run it here')
+  })
+
+  it('warns instead of throwing when the takeover cannot be dispatched', async () => {
+    const { ctx } = await setup()
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const owner = await fakeAgent(ctx, 'sess-orphan-2', { status: 'idle' })
+    Object.assign(owner.session.header, { origin: 'subagent', parentSession: brandString<SessionId>('gone-parent') })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    // No factory is registered in this composition: the create rejects, the
+    // report contains it, and the teardown path stays fail-open.
+    await disposeAgentScope(owner)
+    await tick()
+    await tick()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('cannot dispatch a takeover'), expect.any(Error))
   })
 
   it('keeps the budget spent when the owner only claims plugin notices', async () => {

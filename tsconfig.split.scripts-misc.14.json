@@ -81,7 +81,9 @@
     "scripts/markdown.ts",
     "scripts/repo-files.ts",
     "apps/web/product-isolation.ts",
-    "scripts/web-snapshot-projects.ts"
+    "scripts/web-snapshot-projects.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

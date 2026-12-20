@@ -127,7 +127,7 @@ export function buildGates(
           if (batch === undefined) throw new Error(`tsdown: batch ${String(index)} missing from ${step.id} plan`)
           const batchId = `${step.id}-${String(index)}`
           const batchLabel = `${String(index)}/${String(plan.length)}`
-          const unit = batch.unit
+          const unit = batch?.unit
           const unitFlag = unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`
           gates.push({
             id: batchId,

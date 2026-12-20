@@ -99,15 +99,18 @@ import { isBroadCommand, parseGateArgv, resolveStagePlan } from './heavy-io-stag
 import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
 import { freezeExemption, freezeStatePath, readFreezeState } from './heavy-io-freeze.ts'
 import {
+  electHead,
+  isPriorityArtifactsCommand,
   listQueueEntries,
   markServed,
-  pickQueueHead,
   queueDirectory,
   readLastServed,
   registerQueueEntry,
   removeQueueEntry,
 } from './heavy-io-queue.ts'
 import { detectCheckout } from './prepush-typecheck.ts'
+import { recordShard, recordWait, shardEndingOf } from './heavy-io-timeslice.ts'
+import { resolveRegimeThresholds } from './heavy-io-tiers.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -120,6 +123,35 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000
  * The watchdog tier budgets (`_TIER_*`) are a separate account and untouched.
  */
 const DEFAULT_NUDGE_HOLD_MS = 258_000
+
+/**
+ * 时间片预算 N（heavy-io-timeslice-1220 §3.1/§3.3，P2）：持闸者**预算内可连续
+ * 跑多个分片**（阶段边界不再每片放锁回队），**累计到预算才 yield**（release →
+ * 回队尾 → 重新登记）——按次轮转升级为按时段轮转。
+ * P3 起取值由档位表给出（`heavy-io-tiers.ts`：daily 30s / transition 120s /
+ * nightly 24h），`DSH_HEAVY_IO_TIMESLICE_BUDGET_MS` 仍可覆盖，**0 = 退回按片
+ * 轮转**（旧语义本体，stage 回归夹具与回退通道都用它）；实调待标定（分期 4）。
+ * @param env - Environment of this process.
+ * @returns budget in milliseconds.
+ */
+function timesliceBudgetMs(env: NodeJS.ProcessEnv): number {
+  return resolveRegimeThresholds(env).budgetMs
+}
+
+/**
+ * 票粒度（heavy-io-timeslice-1220 §3.2，P2）：**一个任务/会话一票**——
+ * `options.streamId` > `DSH_HEAVY_IO_STREAM`（host/执行器按 taskRef 注入）
+ * > `DSH_SESSION_ID` > `pid-<pid>` 兜底。空串按未设处理（与 owner.json 的
+ * sessionId 同口径：绝不产生「空票」——空票会让同机所有会话挤进同一条流）。
+ * @param env - Environment of this process.
+ * @param options - Gate options carrying an explicit stream id.
+ * @returns the stream id used for fair-queue rotation and P1 计量.
+ */
+function resolveStreamId(env: NodeJS.ProcessEnv, options: HeavyIoGateOptions): string {
+  const candidates = [options.streamId, env.DSH_HEAVY_IO_STREAM, env.DSH_SESSION_ID]
+  const explicit = candidates.find(value => value !== undefined && value !== '')
+  return explicit ?? `pid-${String(process.pid)}`
+}
 // 纯排队（2026-11-12 定稿）：waiters queue without a bound. The former 45 min
 // wait bound + fail-open let a waiter race a live holder (observed 2026-11-12
 // 09:57Z); memory headroom belongs to interactive sessions, never to a build
@@ -201,7 +233,8 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
  * @param event - Event name (acquire / waiting / tier1-hold / stale-break / release / passthrough /
- *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
+ *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout /
+ *   freeze-state-error / jump).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -465,6 +498,59 @@ function runCommand(
 
 function sleep(ms: number): Promise<void> {
   return new Promise(done => setTimeout(done, ms))
+}
+
+/** Outcome of one shard run under the regime 单片上限 (P3). */
+interface ShardRunResult {
+  /** Exit code of the child (the post-kill code when `capKilled`). */
+  readonly code: number
+  /** True only when the cap timer killed a still-running child of this spawn. */
+  readonly capKilled: boolean
+  /** Wall time from spawn to close — the shard duration (① 的取数面). */
+  readonly shardMs: number
+}
+
+/**
+ * Run one shard (one stage, or the single gated command) with the regime's
+ * 单片上限 S（heavy-io-timeslice-1220 P3，§3.3/§3.5「强杀只看单片」）:
+ * `capMs = 0`（本期默认 —— D2 已裁「先记账再定杀线」，起标线待分期 4 回填后另裁）
+ * = plain run, **zero behavior change**; `capMs > 0` = at expiry kill ONLY this
+ * gate-spawned child tree（与信号处理器同一条 pid 纪律：活 child 才杀，先关了
+ * 就是自然收口不记 cap）and report `capKilled` — the caller writes the die line
+ * and releases the lease with `reason=超时`. ⛔ 不碰 watchdog 族 tOp/tHard、地板、
+ * nudge（三者判定与顺序零改）。
+ * @param command - Shell command to run.
+ * @param env - Gate environment (spawn env + threshold overrides).
+ * @param capMs - 单片上限 in ms (0 = no cap).
+ * @param onSpawn - Receives the spawned child (callers keep their reference).
+ * @returns exit code, cap flag, shard duration.
+ */
+function runShard(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  capMs: number,
+  onSpawn?: (child: ChildProcess) => void,
+): Promise<ShardRunResult> {
+  const startedAt = Date.now()
+  let spawned: ChildProcess | undefined
+  let capKilled = false
+  let timer: NodeJS.Timeout | undefined
+  const settled = runCommand(command, env, (child) => {
+    spawned = child
+    onSpawn?.(child)
+  }).then(code => ({ code, capKilled, shardMs: Date.now() - startedAt }))
+  if (capMs > 0) {
+    timer = setTimeout(() => {
+      const child = spawned
+      if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        capKilled = true
+        killChildTree(child.pid)
+      }
+    }, capMs)
+  }
+  return settled.finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
 
 /**
@@ -1292,6 +1378,8 @@ export async function enterHeavyIoGate(
   }
   const directory = env.DSH_HEAVY_IO_LOCK_DIR ?? defaultLockDirectory(env)
   const history = historyFile(env)
+  // P1/P2 计量与票粒度（heavy-io-timeslice-1220）：一任务一票，pid 仅兜底。
+  const streamId = resolveStreamId(env, options)
   const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
   await waitForHeavyIoLock(directory, command, env, options)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
@@ -1313,6 +1401,8 @@ export async function enterHeavyIoGate(
     }
   }
   let acquiredAt = Date.now()
+  // 分片钟（P1/P2）：每次 yield 归零；连续持闸钟 = acquiredAt（预算 N 用）。
+  let quantumStartedAt = acquiredAt
   let currentCommand = command
   let held = true
   let finished = false
@@ -1326,6 +1416,15 @@ export async function enterHeavyIoGate(
     await releaseHeavyIoLock(directory)
     const heldMs = Date.now() - acquiredAt
     recordHistory(history, 'release', currentCommand, { heldMs })
+    // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单片时长 =
+    // 本分片（上次 yield/拿到锁 → 现在），正常跑完 / 超时强杀两种结局都记；
+    // heldMs 是连续持闸（预算 N 的账），两者在 P2 预算内会不同。
+    recordShard(env, {
+      streamId,
+      command: currentCommand,
+      durMs: Date.now() - quantumStartedAt,
+      ending: shardEndingOf(reason),
+    })
     // Die-log release line: history.log's release format is pinned by three
     // consumers (harness spec regexes / m-note build-watchdog / gate-run-probe),
     // so the release *reason* lives here instead — every lock removal stays
@@ -1342,11 +1441,28 @@ export async function enterHeavyIoGate(
     yieldStage: async (nextCommand: string): Promise<void> => {
       if (finished) throw new Error('heavy-io-gate: yieldStage after release — the lease is finished')
       if (!held) throw new Error('heavy-io-gate: yieldStage without a hold')
+      // P2 时间片预算（heavy-io-timeslice-1220 §3.1/§3.5）：本片跑完先记账；
+      // 连续持闸累计**未到 N** → 继续持闸（不放锁、不回队、不重新登记），
+      // **到 N 才让位**（release → 回队尾 → 轮转下一位）——按次轮转 → 按时段轮转。
+      const nowMs = Date.now()
+      if (nowMs - acquiredAt < timesliceBudgetMs(env)) {
+        recordShard(env, {
+          streamId,
+          command: currentCommand,
+          durMs: nowMs - quantumStartedAt,
+          ending: 'done',
+        })
+        currentCommand = nextCommand
+        quantumStartedAt = nowMs
+        return
+      }
+      // 预算尽：本片随 relinquish 记账（正常收口）→ 回队尾重新排队。
       await relinquish('正常收口')
       currentCommand = nextCommand
       await waitForHeavyIoLock(directory, nextCommand, env, options)
       if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
       acquiredAt = Date.now()
+      quantumStartedAt = acquiredAt
       held = true
     },
   }
@@ -1375,7 +1491,7 @@ async function waitForHeavyIoLock(
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
   const nudgeRaw = Number(env.DSH_HEAVY_IO_NUDGE_MS ?? DEFAULT_NUDGE_HOLD_MS)
   const nudgeMs = Number.isFinite(nudgeRaw) && nudgeRaw >= 0 ? nudgeRaw : DEFAULT_NUDGE_HOLD_MS
-  const streamId = options.streamId ?? env.DSH_HEAVY_IO_STREAM ?? `pid-${String(process.pid)}`
+  const streamId = resolveStreamId(env, options)
   const queueDir = queueDirectory(env, directory)
   const entryId = await registerQueueEntry(queueDir, { streamId, command })
   const nudgedHolders = new Set<number>()
@@ -1402,16 +1518,31 @@ async function waitForHeavyIoLock(
     // 不重入 — a holder removed its entry at acquire, so it can never be its
     // own re-entrant head; a chain re-registers after each release). Fail-open:
     // no entryId / unreadable queue = "always head" = the arrival race.
+    // P4（heavy-io-timeslice-1220，D1=A）：欠构建产物腿在队时优先得头名，
+    // 胜出方记 `jump` 留痕（判据 5：一条 grep 列出当日全部插队）。
     let isHead = true
+    let jump: { bypassed: number; fairEntryId: string } | undefined
     if (entryId !== undefined) {
-      const head = pickQueueHead(await listQueueEntries(queueDir), await readLastServed(queueDir))
-      isHead = head === undefined || head.entryId === entryId
+      const election = electHead(
+        await listQueueEntries(queueDir),
+        await readLastServed(queueDir),
+        entry => isPriorityArtifactsCommand(entry.command),
+      )
+      isHead = election.head === undefined || election.head.entryId === entryId
+      jump = election.jump
     }
     if (isHead && await acquireHeavyIoLock(directory, command, options) !== undefined) {
       if (entryId !== undefined) {
         await markServed(queueDir, streamId)
         await removeQueueEntry(queueDir, entryId)
       }
+      // 插队留痕（沿 #passthrough-audit-1124 口径：优先通道必须可审）。
+      if (jump !== undefined && jump.fairEntryId !== entryId) {
+        recordHistory(history, 'jump', command, { reason: '欠构建产物腿', bypassed: jump.bypassed })
+      }
+      // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单轮排队
+      // = 一次登记→拿锁（startedAt 落在 registerQueueEntry 之后）。
+      recordWait(env, { streamId, command, waitMs: Date.now() - startedAt })
       recordHistory(history, 'acquire', command)
       return startedAt
     }
@@ -1461,6 +1592,15 @@ async function waitForHeavyIoLock(
           writerPid: process.pid,
           freeMb,
           floorMb,
+        })
+        // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：死者进程
+        // 已不在、没有自己的 release 路径，最后一片由发现者补记——stale-break
+        // 属被杀类结局（同时落 alert-inbox 骨架）；streamId 无主记录 → pid 兜底。
+        recordShard(env, {
+          streamId: `pid-${String(heldForLog.pid)}`,
+          command: heldForLog.command,
+          durMs: holderAgeMs,
+          ending: 'killed',
         })
       } else {
         // An ownerless orphan directory was broken (crash inside the
@@ -1540,14 +1680,20 @@ interface StagedRunState {
   lease: HeavyIoLease | undefined
   child: ChildProcess | undefined
   signalled: boolean
+  /** Set when the regime 单片上限 killed a stage: release carries `reason=超时`. */
+  capKilled: boolean
 }
 
 /**
  * Execute a declared stage chain (heavy-io-stage-split-1129): one lock hold per
  * atomic group, release + re-queue between groups, so other jobs insert at the
- * boundaries. Every stage appends a `stage` observation line (name / global idx
- * / group); a non-zero stage stops the chain with its own exit code because
- * stage order carries dependencies. The owner record keeps the ORIGINAL
+ * boundaries — **unless the regime budget N still covers the continuous hold**
+ * (heavy-io-timeslice-1220 P2 §3.5: 按 N 让位，不按片让位；`budget=0` = 每组
+ * 回队 = 旧按片语义). Every stage appends a `stage` observation line (name /
+ * global idx / group); a non-zero stage stops the chain with its own exit code
+ * because stage order carries dependencies, and the regime 单片上限 S may kill
+ * that stage first (P3: die line `path=timeout reason=shard-cap` + release
+ * `reason=超时`; S=0 本期默认不杀). The owner record keeps the ORIGINAL
  * aggregate command (family stability for the watchdog) while acquire/release
  * history lines carry each stage's command.
  * @param plan - The resolved declaration (≥1 stage).
@@ -1564,17 +1710,30 @@ async function runStageChain(
 ): Promise<number> {
   const groups = groupStages(plan.stages)
   const total = plan.stages.length
+  const capMs = resolveRegimeThresholds(env).shardCapMs
   let position = 0
-  for (const group of groups) {
-    const leader = group[0]
-    if (leader === undefined) continue
-    const lease = await enterHeavyIoGate(leader.cmd, env, {
-      declared: true,
-      staged: true,
-      ownerCommand: originalCommand,
-    })
-    state.lease = lease
-    try {
+  let lease: HeavyIoLease | undefined
+  const releaseCurrent = async (): Promise<void> => {
+    const current = lease
+    lease = undefined
+    state.lease = undefined
+    await current?.release(state.capKilled ? '超时' : undefined)
+  }
+  try {
+    for (let index = 0; index < groups.length; index += 1) {
+      const group = groups[index]
+      if (group === undefined) continue
+      const leader = group[0]
+      if (leader === undefined) continue
+      // 首组 / 上一边界已放锁（yieldStage 的预算尽分支或 passthrough）→ 排队重拿。
+      if (lease === undefined) {
+        lease = await enterHeavyIoGate(leader.cmd, env, {
+          declared: true,
+          staged: true,
+          ownerCommand: originalCommand,
+        })
+        state.lease = lease
+      }
       for (const stage of group) {
         position += 1
         recordHistory(historyFile(env), 'stage', stage.cmd, {
@@ -1582,15 +1741,38 @@ async function runStageChain(
           idx: `${String(position)}/${String(total)}`,
           group: stage.group ?? 'single',
         })
-        const code = await runCommand(stage.cmd, env, (spawned) => { state.child = spawned })
-        if (code !== 0) return code
+        const shard = await runShard(stage.cmd, env, capMs, (spawned) => { state.child = spawned })
+        if (shard.capKilled) {
+          state.capKilled = true
+          const { freeMb, floorMb } = memorySnapshot(env)
+          recordDie(env, 'exit', stage.cmd, {
+            path: 'timeout',
+            reason: 'shard-cap',
+            capMs,
+            shardMs: shard.shardMs,
+            freeMb,
+            floorMb,
+          })
+        }
+        if (shard.code !== 0) return shard.code
       }
-    } finally {
-      state.lease = undefined
-      await lease?.release()
+      // 组边界 = 分片边界：**统一走 `yieldStage`**（P2 §3.5 预算判定的唯一落点）——
+      // 预算内：记本片账、继续持锁不回队；预算尽：release → 回队尾 → 按下一组
+      // leader 重拿（budget=0 恒走此支 = 按片轮转旧语义）。末组不 yield，直接放锁。
+      if (index === groups.length - 1) {
+        await releaseCurrent()
+        continue
+      }
+      const nextLeader = groups[index + 1]?.[0]
+      if (lease !== undefined && nextLeader !== undefined) {
+        await lease.yieldStage(nextLeader.cmd)
+      }
     }
+    return 0
+  } finally {
+    // 提前 return（失败片）/ 抛出都必须放锁；幂等，已放则为空操作。
+    await releaseCurrent()
   }
-  return 0
 }
 
 /**
@@ -1601,7 +1783,7 @@ async function runStageChain(
  * @param originalCommand - The pre-expansion command (audit + nudge wording).
  */
 async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<void> {
-  const state: StagedRunState = { lease: undefined, child: undefined, signalled: false }
+  const state: StagedRunState = { lease: undefined, child: undefined, signalled: false, capKilled: false }
   const onSignal = (signal: NodeJS.Signals): void => {
     state.signalled = true
     if (state.child?.pid !== undefined && state.child.exitCode === null && state.child.signalCode === null) {
@@ -1618,7 +1800,9 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
   try {
     const code = await runStageChain(plan, originalCommand, process.env, state)
     process.exitCode = code
-    if (!state.signalled) {
+    // cap-kill 的权威死因行已在杀时写（`exit path=timeout reason=shard-cap`），
+    // 与信号处理器同款：不追加一条 path=normal 双记。
+    if (!state.signalled && !state.capKilled) {
       const { freeMb, floorMb } = memorySnapshot(process.env)
       recordDie(process.env, 'exit', originalCommand, { path: 'normal', exitCode: code, freeMb, floorMb })
     }
@@ -1628,7 +1812,7 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
       process.stderr.write(`${message}\n`)
       process.exit(2)
     }
-    if (!state.signalled) {
+    if (!state.signalled && !state.capKilled) {
       const { freeMb, floorMb } = memorySnapshot(process.env)
       recordDie(process.env, 'exit', originalCommand, { path: 'spawn-error', error: message, freeMb, floorMb })
     }
@@ -1636,7 +1820,7 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
-    await state.lease?.release()
+    await state.lease?.release(state.capKilled ? '超时' : undefined)
   }
 }
 
@@ -1702,6 +1886,9 @@ async function main(): Promise<void> {
   // a closure, so a plain flag stays narrowed to its initializer in this flow
   // and `if (!signalled)` trips oxlint no-unnecessary-condition (probe A).
   const signalState = { signalled: false }
+  // P3 单片上限（heavy-io-timeslice-1220）：cap-kill 的权威死因行在杀时写，
+  // 正常 exit 行不双记（与 signalState 同款对象属性写法，避 oxlint 收窄误报）。
+  const killState = { capKilled: false }
   // Abnormal exit only: a signal means the gate is going down while the
   // command may still be attached — kill the tree before releasing so the
   // next queued job never overlaps surviving descendants (tsgolint respawn).
@@ -1723,11 +1910,24 @@ async function main(): Promise<void> {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
   try {
-    const code = await runCommand(command, process.env, (spawned) => { child = spawned })
-    process.exitCode = code
-    if (!signalState.signalled) {
+    const capMs = resolveRegimeThresholds(process.env).shardCapMs
+    const shard = await runShard(command, process.env, capMs, (spawned) => { child = spawned })
+    if (shard.capKilled) {
+      killState.capKilled = true
       const { freeMb, floorMb } = memorySnapshot(process.env)
-      recordDie(process.env, 'exit', command, { path: 'normal', exitCode: code, freeMb, floorMb })
+      recordDie(process.env, 'exit', command, {
+        path: 'timeout',
+        reason: 'shard-cap',
+        capMs,
+        shardMs: shard.shardMs,
+        freeMb,
+        floorMb,
+      })
+    }
+    process.exitCode = shard.code
+    if (!signalState.signalled && !killState.capKilled) {
+      const { freeMb, floorMb } = memorySnapshot(process.env)
+      recordDie(process.env, 'exit', command, { path: 'normal', exitCode: shard.code, freeMb, floorMb })
     }
   } catch (error) {
     if (!signalState.signalled) {
@@ -1738,7 +1938,7 @@ async function main(): Promise<void> {
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
-    await lease.release()
+    await lease.release(killState.capKilled ? '超时' : undefined)
   }
 }
 

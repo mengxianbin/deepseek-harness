@@ -48,7 +48,9 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/ssh-helper/worker-probe.ts",
     "scripts/ssh-helper/native.ts",
-    "website/.vitepress/theme/mermaid-viewer.ts"
+    "website/.vitepress/theme/mermaid-viewer.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

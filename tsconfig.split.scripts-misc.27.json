@@ -69,7 +69,9 @@
     "packages/experimental/client-ui-stats/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
     "packages/test-support/remote-mock/src/index.ts",
-    "scripts/markdown.ts"
+    "scripts/markdown.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

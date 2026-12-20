@@ -75,7 +75,9 @@
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
     "scripts/repo-files.ts",
-    "scripts/workspace-package-globs.ts"
+    "scripts/workspace-package-globs.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

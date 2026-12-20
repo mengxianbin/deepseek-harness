@@ -41,7 +41,9 @@
     "website/.vitepress/code-groups.ts",
     "scripts/project-doc-site.ts",
     "website/raw-markdown.ts",
-    "website/.vitepress/theme/table-filter.ts"
+    "website/.vitepress/theme/table-filter.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

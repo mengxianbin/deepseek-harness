@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn as realSpawn } from 'node:child_process'
 import type { SpawnOptions } from 'node:child_process'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defaultAutoBuildJournalLine } from '../packages/client/ui-settings-general/src/auto-build-journal.ts'
 import {
   acquireSingleInstance,
@@ -234,7 +234,23 @@ function accountOf(root: string): Record<string, FixtureSeat> {
   return (JSON.parse(readFileSync(path, 'utf8')) as { repos?: Record<string, FixtureSeat> }).repos ?? {}
 }
 
+// P1 计量隔离（heavy-io-timeslice-1220 判据②）：exec 的 finally 会写
+// timeslice 三件套，测试期一律指到临时目录——⛔ 不把合成执行期时长喂进
+// 真实 ≥7 天分布（机检③ 的原料）。
+let timesliceRoot = ''
+
+beforeEach(() => {
+  timesliceRoot = mkdtempSync(join(tmpdir(), 'timeslice-exec-spec-'))
+  process.env.DSH_TIMESLICE_METRICS = join(timesliceRoot, 'timeslice.jsonl')
+  process.env.DSH_TIMESLICE_TASKS = join(timesliceRoot, 'timeslice-tasks.json')
+  process.env.DSH_ALERT_INBOX = join(timesliceRoot, 'alert-inbox.jsonl')
+})
+
 afterEach(() => {
+  delete process.env.DSH_TIMESLICE_METRICS
+  delete process.env.DSH_TIMESLICE_TASKS
+  delete process.env.DSH_ALERT_INBOX
+  rmSync(timesliceRoot, { recursive: true, force: true })
   vi.restoreAllMocks()
 })
 

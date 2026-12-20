@@ -47,7 +47,9 @@
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/experimental/client-ui-voice-input/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
-    "scripts/ssh-helper/worker-probe.ts"
+    "scripts/ssh-helper/worker-probe.ts",
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

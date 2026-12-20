@@ -93,6 +93,7 @@ import { collectRestartSignal, type RestartSignalJudgment } from '../packages/cl
 import { defaultRepositoryRoot } from '../packages/client/ui-settings-general/src/restart-stamp.ts'
 import { captureFaceHashes } from './restart-signal/build-stamp.ts'
 import { currentToolchain, readFailedStamp, type FaceHashes } from './restart-signal/manifest.ts'
+import { recordLease } from './heavy-io-timeslice.ts'
 
 /** Gitignored directory holding the per-tree build markers. */
 const STAMP_DIR = '.dsh-build'
@@ -1320,6 +1321,12 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
     // kick may now start), then flush every journal line this process owed
     // before it disappears.
     if (heartbeat !== undefined) clearInterval(heartbeat)
+    // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：执行期 = 租约
+    // 整段持有（periodStartedAt → 现在），到点让位等动作属 P3，本期不带。
+    recordLease(process.env, {
+      name: instanceNameFor(repositoryRoot),
+      durMs: now() - periodStartedAt,
+    })
     await lease.release()
     await journal.flush?.()
   }
