@@ -124,6 +124,7 @@ export function buildGates(
         let previous = step.id === 'host-bundle' ? 'host-src' : 'client-src'
         for (let index = 1; index <= plan.length; index++) {
           const batch = plan[index - 1]
+          if (batch === undefined) throw new Error(`tsdown: batch ${String(index)} missing from ${step.id} plan`)
           const batchId = `${step.id}-${String(index)}`
           const batchLabel = `${String(index)}/${String(plan.length)}`
           const unit = batch.unit
