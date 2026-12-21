@@ -29,8 +29,11 @@
  *   is folded here as category entries — sources deliver, only this module
  *   reads-modifies-writes the box.
  *   The second pull source `reaper-alert-source.json` (m-note
- *   `scripts/worktree/worktree-reaper.py`, 三轮未过才写) folds as ONE aggregated
- *   `worktree-reaper-fail` category entry — a badge cause is a fixed human name, never a path.
+ *   `scripts/worktree/worktree-reaper.py`) folds per LEG (reaper-alert-truth-1221
+ *   分腿): `kind=fail` (三轮未过) aggregates into ONE `worktree-reaper-fail`
+ *   category entry, `kind=loss` (客观清不了的树 = 常态) delivers NOTHING —
+ *   quiet per the ruling `q-reaper-loss-presentation-3` (安静不亮). A badge
+ *   cause is a fixed human name, never a path.
  * - **红灯推送腿 (shield-push-leg-1213 件②)**: the third pull source
  *   `shield-alert-source.json` (m-note `scripts/dsh/shield-alert-source.py`,
  *   duty tick) carries the shield's RED episodes with their first-seen age.
@@ -60,7 +63,7 @@
  * `scripts/dsh/duty-inventory.py` `ALERT_INBOX_PATH`.
  * @module session-controller/alert-inbox
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { readRepairSignals } from './repair-signals.ts'
 import type { AlertInboxReport, RepairSignalReport } from './types.ts'
@@ -111,10 +114,12 @@ export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
 export const PROBE_RED_CAUSE = 'probe-red-alarm'
 
 /**
- * The worktree-reaper failure cause (reaper-retry-inbox-1207 leg ⑤): ONE fixed
- * category key for the whole `reaper-alert-source.json` document — the per-tree
- * facts aggregate into a single row, because a badge cause must be a static
- * human name (zh/en), never a path.
+ * The worktree-reaper failure cause (reaper-retry-inbox-1207 leg ⑤ +
+ * reaper-alert-truth-1221 分腿): ONE fixed category key for the `fail` LEG of
+ * the `reaper-alert-source.json` document — the per-tree facts of that leg
+ * aggregate into a single row, because a badge cause must be a static human
+ * name (zh/en), never a path. The `loss` leg (客观清不了的树) never reaches
+ * this cause (裁定 = `q-reaper-loss-presentation-3` 安静不亮).
  */
 export const REAPER_FAIL_CAUSE = 'worktree-reaper-fail'
 
@@ -234,6 +239,12 @@ export interface RestartAlertSourceDocument {
 export interface ReaperAlertSourceFact {
   readonly path?: unknown
   readonly phase?: unknown
+  /**
+   * Leg tag (reaper-alert-truth-1221 加法式升级): `"fail"` = 三轮重试腿,
+   * `"loss"` = 盲区告警腿. Legacy facts without it read tolerantly as
+   * `phase === 'loss' ? 'loss' : 'fail'`.
+   */
+  readonly kind?: unknown
   readonly reason?: unknown
   readonly attempts?: unknown
   /** Epoch ms of the last failed round (same convention as the restart source). */
@@ -615,28 +626,50 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
   return out
 }
 
+/** One aggregated reaper-source row per LEG (reaper-alert-truth-1221 分腿). */
+export interface ReaperLegRow {
+  readonly lastAt: number
+  readonly count: number
+  readonly kind: 'fail' | 'loss'
+}
+
 /**
- * Aggregate the reaper source's PER-TREE facts into ONE row (reaper-retry-inbox-1207
- * leg ⑤, tolerant reader): `count` = the number of facts carrying `lastAt > 0`,
- * `lastAt` = the newest of those. One category entry per SOURCE, never one per
- * tree — a badge cause must be a static human name (zh/en), not a path. A fact
- * without a positive `lastAt` is ignored; a document with none yields `[]`.
- * @returns the single aggregated row, or `[]` when no fact is usable.
+ * Aggregate the reaper source's PER-TREE facts into ONE row PER LEG
+ * (reaper-retry-inbox-1207 leg ⑤ + reaper-alert-truth-1221 分腿, tolerant
+ * reader): `count` = usable facts of that leg, `lastAt` = the newest of those.
+ * Leg resolution = `kind ?? (phase === 'loss' ? 'loss' : 'fail')` — legacy
+ * loss facts (written before `kind` existed) read as `loss`, everything else
+ * as `fail`, so an explicit `kind` always wins and an unknown value falls back
+ * to the visible (`fail`) side. A fact without a positive `lastAt` is ignored;
+ * a fact whose `path` directory no longer exists is NOT counted (已删树 fact
+ * 不计数 — the read-time兜底 of the writer-side prune回收, covering the window
+ * between two reaper runs); a fact without a `path` field counts (tolerant —
+ * 判不了不瞎猜). A document with no usable fact yields `[]`.
+ * @returns 0–2 aggregated rows (one per leg present).
  */
-export function readReaperFacts(source: ReaperAlertSourceDocument): Array<{ lastAt: number; count: number }> {
+export function readReaperFacts(source: ReaperAlertSourceDocument): Array<ReaperLegRow> {
   const raw = source.facts
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
-  let count = 0
-  let lastAt = 0
+  const counts = { fail: 0, loss: 0 }
+  const newest = { fail: 0, loss: 0 }
   for (const tree of Object.keys(raw)) {
     const fact = (raw as Record<string, unknown>)[tree]
     if (typeof fact !== 'object' || fact === null || Array.isArray(fact)) continue
     const at = numberOr((fact as ReaperAlertSourceFact).lastAt, 0)
     if (at <= 0) continue
-    count += 1
-    lastAt = Math.max(lastAt, at)
+    const path = stringOr((fact as ReaperAlertSourceFact).path)
+    if (path !== undefined && !existsSync(path)) continue
+    const phase = stringOr((fact as ReaperAlertSourceFact).phase)
+    const rawKind = stringOr((fact as ReaperAlertSourceFact).kind)
+    const leg: 'fail' | 'loss' =
+      rawKind === 'loss' || (rawKind === undefined && phase === 'loss') ? 'loss' : 'fail'
+    counts[leg] += 1
+    newest[leg] = Math.max(newest[leg], at)
   }
-  return count > 0 ? [{ lastAt, count }] : []
+  const rows: ReaperLegRow[] = []
+  if (counts.fail > 0) rows.push({ lastAt: newest.fail, count: counts.fail, kind: 'fail' })
+  if (counts.loss > 0) rows.push({ lastAt: newest.loss, count: counts.loss, kind: 'loss' })
+  return rows
 }
 
 /**
@@ -821,9 +854,10 @@ function deliverRepairSignals(
  *   `undefined` when the ledger is not wired — then the envelope skips the
  *   repair plane entirely (absence = 面消失, never a clear).
  * @param reaperSource - the parsed `reaper-alert-source.json` (m-note
- *   worktree-reaper, 三轮未过才写; reaper-retry-inbox-1207 leg ⑤), or
- *   `undefined` when absent — quiet, never broken; its facts deliver ONE
- *   aggregated {@link REAPER_FAIL_CAUSE} category entry.
+ *   worktree-reaper; reaper-retry-inbox-1207 leg ⑤ + reaper-alert-truth-1221
+ *   分腿), or `undefined` when absent — quiet, never broken; its `fail` leg
+ *   delivers ONE aggregated {@link REAPER_FAIL_CAUSE} category entry while its
+ *   `loss` leg delivers nothing (裁定 = `q-reaper-loss-presentation-3` 安静不亮).
  * @returns the next document, or `undefined` when no input exists (the
  *   plane is not attached — quiet, never broken).
  */
@@ -907,11 +941,16 @@ export function foldAlertInbox(
   }
 
   // --- 第二信源 (reaper-retry-inbox-1207 leg ⑤): the m-note worktree-reaper's
-  // per-tree facts aggregate to ONE row and ride the SAME deliverSourceFact
+  // per-tree facts aggregate to ONE row PER LEG and ride the SAME deliverSourceFact
   // path (one open entry per cause; the re-arm rule stays in its own ticket).
+  // 分腿呈现 (reaper-alert-truth-1221, 裁定 = q-reaper-loss-presentation-3
+  // 「安静不亮」): kind=loss (客观清不了的树 = 常态) delivers NOTHING — only the
+  // 三轮真失败 leg (kind=fail) can produce `worktree-reaper-fail`, so the badge
+  // label「三轮未过」stays truthful.
   if (reaperSource !== undefined) {
-    for (const fact of readReaperFacts(reaperSource)) {
-      entries = deliverSourceFact(entries, REAPER_FAIL_CAUSE, fact.lastAt, fact.count, now)
+    for (const leg of readReaperFacts(reaperSource)) {
+      if (leg.kind === 'loss') continue
+      entries = deliverSourceFact(entries, REAPER_FAIL_CAUSE, leg.lastAt, leg.count, now)
     }
   }
 

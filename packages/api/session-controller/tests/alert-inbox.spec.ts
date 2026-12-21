@@ -18,6 +18,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PROBE_RED_CAUSE,
@@ -759,12 +760,14 @@ describe('reaper 信源接线 (reaper-retry-inbox-1207): reaper-alert-source →
       at: NOW,
       schema: 'reaper-alert-source/1',
       facts: {
+        // path 指真实在场目录（reaper-alert-truth-1221 已删树过滤后，假 path 会被
+        // 判为已删不计数）——只改夹具数据，断言语义零改。
         'd:\\tech\\m-note\\.wt\\some-wt': {
-          path: 'D:\\tech\\m-note\\.wt\\some-wt', phase: 'scan', reason: 'TimeoutExpired: git status',
+          path: home, phase: 'scan', reason: 'TimeoutExpired: git status',
           attempts: 3, lastAt: NOW - 60_000,
         },
         'd:\\tech\\m-note\\.wt\\other-wt': {
-          path: 'D:\\tech\\m-note\\.wt\\other-wt', phase: 'commit', reason: 'TimeoutExpired: git commit',
+          path: tmpdir(), phase: 'commit', reason: 'TimeoutExpired: git commit',
           attempts: 3, lastAt: NOW,
         },
       },
@@ -785,6 +788,117 @@ describe('reaper 信源接线 (reaper-retry-inbox-1207): reaper-alert-source →
     writeFileSync(join(home, 'reaper-alert-source.json'), 'not-json{{', 'utf8')
     expect(syncAlertInbox(NOW + 60_000)).toBeDefined()
     expect(readInbox().entries[0]?.cause).toBe('worktree-reaper-fail')
+  })
+})
+
+// --- 分腿呈现 + 已删树兜底 (reaper-alert-truth-1221; 裁定 = q-reaper-loss-presentation-3
+// 「安静不亮」): kind=loss (客观常态) 安静、kind=fail (三轮真失败) 照报、path 目录
+// 已消失的 fact 不计数 (写侧 prune 回收的读时兜底) ---
+describe('reaper 分腿 (reaper-alert-truth-1221): loss 安静 / fail 照报 / 已删树不计数', () => {
+  const NOW = 1_700_000_000_000
+
+  it('loss-only 信源（kind=loss，客观常态）→ 不产 worktree-reaper-fail、零条目（安静不亮）', () => {
+    const source = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\loss-a': {
+          path: process.cwd(), phase: 'loss', reason: 'session-archived-loss:dirty',
+          attempts: 1, lastAt: NOW - 2_000, kind: 'loss',
+        },
+        'd:\\tech\\m-note\\.wt\\loss-b': {
+          path: process.cwd(), phase: 'loss',
+          reason: 'session-archived-loss:ungraduated:progress.md',
+          attempts: 1, lastAt: NOW, kind: 'loss',
+        },
+      },
+    }
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    const entries = result?.doc.entries ?? []
+    expect(entries.some(entry => entry.cause === REAPER_FAIL_CAUSE)).toBe(false)
+    expect(entries).toHaveLength(0)
+    expect(result?.changed).toBe(false)
+  })
+
+  it('legacy loss 事实（无 kind、phase=loss）同样安静——tolerant 推断升级即生效', () => {
+    const source = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\legacy-loss': {
+          path: process.cwd(), phase: 'loss', reason: 'session-archived-loss:dirty',
+          attempts: 1, lastAt: NOW,
+        },
+      },
+    }
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    expect(result?.doc.entries ?? []).toHaveLength(0)
+  })
+
+  it('fail 信源（三轮腿形状 kind=fail）→ 仍产 worktree-reaper-fail（count/lastAt 如实）+ 文案三轮语义', () => {
+    const source = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\fail-a': {
+          path: process.cwd(), phase: 'execute', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW - 500, kind: 'fail',
+        },
+        'd:\\tech\\m-note\\.wt\\fail-b': {
+          path: process.cwd(), phase: 'validate', reason: 'TimeoutExpired: git commit',
+          attempts: 3, lastAt: NOW, kind: 'fail',
+        },
+      },
+    }
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    const entry = result?.doc.entries.find(e => e.cause === REAPER_FAIL_CAUSE)
+    expect(entry).toBeDefined()
+    expect(entry?.attempts).toBe(2)
+    expect(entry?.lastAt).toBe(NOW)
+    expect(entry?.sessionIds).toEqual([])
+    expect(entry?.unread).toBe(true)
+    // 文案三轮语义：locales 既有 zh/en 键原样在场（与机检③「既有键零删改」同一读数面）
+    const localesSrc = readFileSync(
+      fileURLToPath(new URL('../../../client/ui-workspace/src/client/locales.ts', import.meta.url)),
+      'utf8',
+    )
+    expect(localesSrc).toContain("'alertInbox.cause.worktree-reaper-fail': 'worktree 收割失败·三轮未过'")
+    expect(localesSrc).toContain("'alertInbox.cause.worktree-reaper-fail': 'Worktree reaper failed · three rounds'")
+  })
+
+  it('已删树 fact（path 目录已消失）→ 不计数；全删 → 零条目（写侧回收的读时兜底）', () => {
+    const gone = join(tmpdir(), `reaper-alert-truth-gone-${NOW}`)
+    expect(existsSync(gone)).toBe(false)
+    const source = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\gone': {
+          path: gone, phase: 'execute', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW, kind: 'fail',
+        },
+        'd:\\tech\\m-note\\.wt\\still-here': {
+          path: process.cwd(), phase: 'execute', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW - 1_000, kind: 'fail',
+        },
+      },
+    }
+    const result = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, source)
+    const entry = result?.doc.entries.find(e => e.cause === REAPER_FAIL_CAUSE)
+    expect(entry?.attempts).toBe(1) // 只数在场的那棵
+    expect(entry?.lastAt).toBe(NOW - 1_000)
+    const allGone = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\gone-2': {
+          path: gone, phase: 'execute', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW, kind: 'fail',
+        },
+      },
+    }
+    const none = foldAlertInbox(undefined, undefined, NOW, undefined, undefined, allGone)
+    expect(none?.doc.entries ?? []).toHaveLength(0)
   })
 })
 
