@@ -46,13 +46,19 @@ pre-merge-commit:
       glob: '.agents/notes/archived/**'
       run: node_modules/.bin/tsx scripts/verify-archived-agent-notes.ts
 
-pre-push:
-  jobs:
-    # mainline-split-1130 件①：大颗粒 typecheck 只在主线统一跑。本 job 按 cwd
-    # 分流（scripts/prepush-typecheck.ts）——linked worktree 响亮 SKIP 不跑重
-    # 检查，主检出才跑 typecheck:split（分片串行 + 每片峰值实测）。
-    - name: typecheck (mainline only)
-      run: pnpm exec tsx scripts/prepush-typecheck.ts
+# 2026-12-21 typecheck-split-kick-1221（用户裁定逐字「根治不了，就还是踢出日常档，
+# 然后推送门也注释掉对应调用」）：整跑 typecheck:split p95 1445 / max 2489 超日常带
+# （p95≤1331.2MB），尾片 2G+ = host 闭包地板（typecheck-granularity-1215 A 裁定
+# 不可再拆）→ 判定根治不了，pre-push stage 整段注释停用；白日推送不再跑 typecheck，
+# 夜侧 05:00 nightly（nightly-build leg1 全量）兜底。恢复 = 取消注释 + 整跑进带
+# 另裁（矩阵行2 回流）。
+# pre-push:
+#   jobs:
+#     # mainline-split-1130 件①：大颗粒 typecheck 只在主线统一跑。本 job 按 cwd
+#     # 分流（scripts/prepush-typecheck.ts）——linked worktree 响亮 SKIP 不跑重
+#     # 检查，主检出才跑 typecheck:split（分片串行 + 每片峰值实测）。
+#     - name: typecheck (mainline only)
+#       run: pnpm exec tsx scripts/prepush-typecheck.ts
 
 commit-msg:
   jobs:
