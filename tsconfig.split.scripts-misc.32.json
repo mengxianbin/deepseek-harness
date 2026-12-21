@@ -53,6 +53,8 @@
     "scripts/heavy-io-shard-cap.spec.ts",
     "scripts/heavy-io-timeslice-rotate.spec.ts",
     "scripts/heavy-io-timeslice.spec.ts",
+    "scripts/nightly-queue-consume.ts",
+    "scripts/nightly-queue-consume.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "scripts/typecheck-split.ts",
     "website/.vitepress/theme/css.d.ts",
