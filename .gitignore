@@ -52,6 +52,8 @@ native/system/test/bin/
 /dsh-start.log
 /dsh-web.log
 /dsh-restart.log
+# 崩溃报告（report-writer 落 cwd=仓根）——不 ignore 会把 worktreeDirty 打真 → auto-build 永久 dirty-refused（2026-12-22 实测拦批5重启窗；文件本体零接触留证）
+/report.*.json
 /.tmp-ask/
 /undefined/
 /.wt/
