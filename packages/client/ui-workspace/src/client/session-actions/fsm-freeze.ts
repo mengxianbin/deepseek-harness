@@ -6,7 +6,7 @@
  * Data source — §6.7.1 B2 读面 (freeze-exit-fsm-1203 分期3): both maps fold
  * from the harness session list's own summary projections —
  * `SessionSummary.projectionValues['frozen']` ({mode, reason}) for键① and
- * `['freezeControl']` for键② — the same `session/list` channel every other
+ * `['freezeControl']` for键③ — the same `session/list` channel every other
  * row fact rides. The read is a structural re-read of the projection keys
  * (precedent = dsh-web `SessionClassLine.tsx:55-58`), so this package keeps
  * zero type coupling to the host plugins that register them.
@@ -23,14 +23,17 @@
  * which is exactly the pre-badge world — the dot keeps painting and the human
  * simply has no button. The badge must never block a row or crash a render.
  *
- * 缺省单源一条规则 (§6.2, ask `birth-gear-default`, 2026-12-04 归人核): a
- * missing `freezeControl` (null / key absent / unreadable) falls back BY
- * SESSION CLASS — human (or unknown) → 'human-thaw', bot → 'auto' — and says
- * so with ONE console.warn (never one per row). A missing `frozen` reads as
- * not frozen (未冻).
+ * 缺省单源一条规则 (§6.2, ask `birth-gear-default`, 2026-12-04 归人核;
+ * row-perm-triaxis-1221 二值化): a missing `freezeControl` (null / key
+ * absent / unreadable) falls back BY SESSION CLASS — human (or unknown) →
+ * `'human'` (非托管), bot → `'auto'` — and says so with ONE console.warn
+ * (never one per row). A missing `frozen` reads as not frozen (未冻).
  *
  * Wake keeps its route (`FSM_WAKE_ROUTE`: the write face is not a poll) and
- * its `{ taskRef, trigger }` body; the fold puts the SESSION ID in `taskRef`
+ * its `{ taskRef, trigger }` body — row-perm-triaxis-1221 aligns the path to
+ * the post-批4 `/api/session-freeze/wake` (the fsm-era `/api/task-fsm/*` bag
+ * died with dsh-task-fsm and no alias is registered anywhere, so the old
+ * constant 404'd); the fold puts the SESSION ID in `taskRef`
  * — the wake route's key = session id (the server parses both forms, a
  * record taskRef stays compatible), so a session with no FSM record can be
  * woken too (裁定 B, 2026-12-04). The trigger follows the record's own
@@ -48,8 +51,14 @@ import { useSyncExternalStore } from 'react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SortTier } from '../tree.ts'
 
-/** The wake route (kept: the write face is not a poll); the server fences it to loopback. */
-const FSM_WAKE_ROUTE = '/api/task-fsm/wake'
+/**
+ * The wake route (kept: the write face is not a poll); the server fences it
+ * to loopback. row-perm-triaxis-1221: path aligned to the post-批4
+ * `FREEZE_API_PREFIX = '/api/session-freeze'` — the fsm-era
+ * `/api/task-fsm/*` bag died with dsh-task-fsm (zero aliases registered),
+ * so the old constant 404'd on every badge wake.
+ */
+const FSM_WAKE_ROUTE = '/api/session-freeze/wake'
 
 /** Request ceiling for the wake POST: local and tiny; five seconds is a wedged host. */
 const FSM_TIMEOUT_MS = 5_000
@@ -69,7 +78,7 @@ export interface FrozenSessionView {
 /** sessionId → frozen view; summaries without a `frozen` projection never appear (no row to badge). */
 export type FrozenMap = ReadonlyMap<string, FrozenSessionView>
 
-/** sessionId → 档位 (summary `freezeControl`, 缺省按会话类分档); 键② sort source. */
+/** sessionId → 档位 (summary `freezeControl`, 二值, 缺省按会话类分档); 键③ sort source. */
 export type TierMap = ReadonlyMap<string, SortTier>
 
 export type WakeResult = { readonly ok: true } | { readonly ok: false; readonly message: string }
@@ -103,27 +112,30 @@ function publish(next: FrozenMap, tiers: TierMap): void {
 }
 
 /**
- * The 缺省单源一条规则 (§6.2 / ask `birth-gear-default`, 2026-12-04 归人核):
- * a `freezeControl` that is not one of the three stored values — null, key
- * absent, or a drifted read — falls back BY SESSION CLASS: human (or
- * unknown) → `human-thaw` (宁保守不误冻, same side as `managed-store.ts`
- * `defaultManagedMode`), bot → `auto`. The first miss says so once; a store
- * of rows without the key never floods the console.
+ * The 缺省单源一条规则 (§6.2 / ask `birth-gear-default`, 2026-12-04 归人核;
+ * row-perm-triaxis-1221 二值): a `freezeControl` that is not one of the two
+ * stored values — null, key absent, or a drifted read — falls back BY
+ * SESSION CLASS: human (or unknown) → `human` (非托管, 宁保守不误冻), bot →
+ * `auto`. Legacy three-value spellings (`human-thaw` / `human-freeze`)
+ * read-compat normalize to `human` (their difference lives in the现态).
+ * The first miss says so once; a store of rows without the key never floods
+ * the console.
  * @param control - the summary's `freezeControl` projection value.
  * @param sessionClass - the summary's `sessionClass` projection value (triclass, structural read).
  * @param sessionId - the row being folded; the one-shot warning's example.
- * @returns the sort tier (键②).
+ * @returns the sort tier (键③).
  */
 function tierOfControl(control: unknown, sessionClass: unknown, sessionId: string): SortTier {
-  if (control === 'human-thaw' || control === 'human-freeze' || control === 'auto') return control
+  if (control === 'human' || control === 'auto') return control
+  if (control === 'human-thaw' || control === 'human-freeze') return 'human'
   if (!missingControlReported) {
     missingControlReported = true
     console.warn(
       `freezeControl projection missing for session ${sessionId} (null/key absent/unreadable) — `
-      + 'falling back by session class: human·unknown → human-thaw, bot → auto (freeze-reclaim §6.2)',
+      + 'falling back by session class: human·unknown → human, bot → auto (row-perm-triaxis-1221 类缺省)',
     )
   }
-  return sessionClass === 'bot-boss' || sessionClass === 'bot-worker' ? 'auto' : 'human-thaw'
+  return sessionClass === 'bot-boss' || sessionClass === 'bot-worker' ? 'auto' : 'human'
 }
 
 /**
@@ -144,7 +156,7 @@ function frozenViewOf(sessionId: string, value: unknown): FrozenSessionView | un
  * `byId` (the channel every row fact rides; read precedent = dsh-web
  * `SessionClassLine.tsx:55-58`, structural, zero type coupling).
  * @param state - the session list snapshot.
- * @returns frozen views (frozen/locked summaries only) and键② tiers for
+ * @returns frozen views (frozen/locked summaries only) and键③ tiers for
  *   every row — an absent control falls back by session class.
  */
 function foldSummaries(state: SessionListState): { frozen: FrozenMap; tiers: TierMap } {
@@ -253,12 +265,56 @@ export async function wakeFrozen(view: FrozenSessionView): Promise<WakeResult> {
   }
 }
 
+/** The freeze route (compound write — row-perm-triaxis-1221 Q1 裁定: 动作复合). */
+const FREEZE_ROUTE = '/api/session-freeze/freeze'
+
+/**
+ * Freeze one Session through the freeze route — the row 「…」 menu's 冻结
+ * entry (row-perm-triaxis-1221 §二.3: the actions moved off the row-end
+ * permission button into this menu). ONE POST is the whole compound write:
+ * the host lands `freezeControl='human'` + `frozen` in a single freeze-side
+ * write, and every refusal (403 总闸 / 404 查无 / 409 已冻) answers BEFORE
+ * anything is written — never a half-open gear-without-frozen. Never rejects.
+ * @param sessionId - the Session to freeze (sent as `taskRef`, the route's key).
+ * @param reason - the frozen reason the badge and composer will show.
+ * @returns success, or the server's own error message.
+ */
+export async function freezeSession(sessionId: string, reason: string): Promise<WakeResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, FSM_TIMEOUT_MS)
+  try {
+    const response = await fetch(FREEZE_ROUTE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ taskRef: sessionId, reason, actor: 'row-menu' }),
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
+      return { ok: false, message: body?.error ?? String(response.status) }
+    }
+    // Event-driven re-pull (§6.7.1 推送 + 列表刷新), same as wake: the badge and
+    // composer block appear without a page event; a failed pull leaves the
+    // host push to land it — fail-open either way.
+    try {
+      await source?.refresh?.()
+    } catch {
+      /* fail-open: the push still lands the freeze. */
+    }
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** The current map (getSnapshot for `useSyncExternalStore`). */
 export function frozenSnapshot(): FrozenMap {
   return snapshot
 }
 
-/** The current 档位 map (键②, the same summary fold as the frozen map). */
+/** The current 档位 map (键③, the same summary fold as the frozen map). */
 export function tiersSnapshot(): TierMap {
   return tierSnapshot
 }
