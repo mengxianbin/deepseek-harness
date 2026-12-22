@@ -30,12 +30,25 @@ function cachedGates(
   return built
 }
 const overlayEnvironment = { DSH_CLIENT_TITLE: 'Title', DSH_BUILD_CLIENT_PROFILE: undefined }
+// 外批入口（artifacts-shard-run-1222）：--batch 过滤建图同样放 beforeAll（同款耗时口径）。
+let batchGates: ReturnType<typeof buildGates> | undefined
+let batchLabel = ''
+let unknownBatchError: unknown
 beforeAll(() => {
   for (const scope of ALL_SCOPES) {
     cachedGates(scope)
     cachedGates(scope, true)
   }
   cachedGates('complete', false, overlayEnvironment)
+  cachedGates('shard')
+  const clientPlan = planWorkspaceBatches('client', root)
+  batchLabel = `3/${String(clientPlan.length)}`
+  batchGates = buildGates(root, 'shard', {}, false, batchLabel)
+  try {
+    buildGates(root, 'shard', {}, false, `99/${String(clientPlan.length)}`)
+  } catch (error) {
+    unknownBatchError = error
+  }
 }, 120_000)
 
 // Death-audit isolation (heavyio-silentdeath-1128): these failure cases reach
@@ -104,14 +117,44 @@ describe('repository build CLI', () => {
   it('selects the complete build by default and one step set by scope', () => {
     expect(parseBuildArguments([])).toEqual({ scope: 'complete', profile: undefined, serial: false })
     expect(parseBuildArguments(['--scope', 'artifacts', '--profile', 'official'])).toEqual({ scope: 'artifacts', profile: 'official', serial: false })
+    expect(parseBuildArguments(['--scope', 'shard'])).toEqual({ scope: 'shard', profile: undefined, serial: false })
     expect(parseBuildArguments(['--scope', 'check'])).toEqual({ scope: 'check', profile: undefined, serial: false })
     expect(parseBuildArguments(['--scope', 'typecheck'])).toEqual({ scope: 'typecheck', profile: undefined, serial: false })
     expect(parseBuildArguments(['--scope', 'check-split'])).toEqual({ scope: 'check-split', profile: undefined, serial: false })
   })
 
+  // 外批入口（artifacts-shard-run-1222）：--batch 选批 = artifacts 族专属。
+  it('parses the batch selection for the artifacts-family scopes only', () => {
+    expect(parseBuildArguments(['--scope', 'shard', '--batch', '3/10'])).toEqual({ scope: 'shard', profile: undefined, serial: false, batch: '3/10' })
+    expect(parseBuildArguments(['--scope', 'artifacts', '--batch', '1/9'])).toEqual({ scope: 'artifacts', profile: undefined, serial: false, batch: '1/9' })
+    expect(() => parseBuildArguments(['--scope', 'check', '--batch', '1/2'])).toThrow('--batch selects a workspace batch and only applies to the artifacts-family scopes')
+    expect(() => parseBuildArguments(['--scope', 'check-split', '--batch', '1/2'])).toThrow('--batch selects a workspace batch and only applies to the artifacts-family scopes')
+  })
+
+  it('narrows the shard scope to one workspace batch and rejects an unknown label', () => {
+    expect(batchGates).toBeDefined()
+    expect(batchGates).toHaveLength(1)
+    expect(batchGates?.[0]?.id).toBe('client-bundle-3')
+    expect(batchGates?.[0]?.needs).toEqual([])
+    expect(batchGates?.[0]?.args).toContain(batchLabel)
+    expect(unknownBatchError).toBeInstanceOf(Error)
+    expect(String(unknownBatchError)).toContain('matched no workspace batch')
+  })
+
+  // 防回归（artifacts-shard-run-1222 施工实录 12-22）：shard 首版漏改 check 面
+  // 守卫（`scope !== 'artifacts'`），图里多带 host/client 聚合 check 门，白日全量
+  // 跑因此红在 tsc -p tsconfig.host.json（聚合 check 属 check / check-split 腿，
+  // build:artifacts 旧腿从不带）。shard 图必须与 artifacts 图逐门同构。
+  it('mirrors the artifacts graph and carries no aggregate check gates', () => {
+    const shard = cachedGates('shard')
+    const artifacts = cachedGates('artifacts')
+    expect(shard.map(gate => gate.id)).toEqual(artifacts.map(gate => gate.id))
+    expect(shard.filter(gate => gate.id === 'host-check' || gate.id === 'client-check')).toHaveLength(0)
+  })
+
   it.each([
-    [['--scope', 'complete'], '--scope must be artifacts, check, check-split, or typecheck'],
-    [['--scope', 'lib'], '--scope must be artifacts, check, check-split, or typecheck'],
+    [['--scope', 'complete'], '--scope must be artifacts, shard, check, check-split, or typecheck'],
+    [['--scope', 'lib'], '--scope must be artifacts, shard, check, check-split, or typecheck'],
     [['--scope', 'check', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope check'],
     [['--scope', 'typecheck', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope typecheck'],
     [['--scope', 'check-split', '--profile', 'official'], '--profile selects artifact values and does not apply to --scope check-split'],

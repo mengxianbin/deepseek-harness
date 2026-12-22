@@ -400,12 +400,12 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     const h = harness({ collect: async () => judgment('NEED_BUILD', 'h1') })
     const run = h.run()
     await waitFor(() => h.launch.mock.calls.length === 1)
-    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts:shard && pnpm run build:check-split')
     h.children[0]?.emitClose(0)
     await expect(run).resolves.toBe(0)
     expect(h.lines).toHaveLength(2)
-    expect(h.lines[0]).toBe('dispatch reason=need-build cmd=pnpm run build:artifacts && pnpm run build:check-split')
-    expect(h.lines[1]).toContain('build-done exit=0 cmd=pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.lines[0]).toBe('dispatch reason=need-build cmd=pnpm run build:artifacts:shard && pnpm run build:check-split')
+    expect(h.lines[1]).toContain('build-done exit=0 cmd=pnpm run build:artifacts:shard && pnpm run build:check-split')
   })
 
   it('linked-only NEED_BUILD skips the own build and enters the per-tree leg', async () => {
@@ -421,10 +421,10 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
     const h = harness({ collect: async () => clientGap('h1') })
     const run = h.run()
     await waitFor(() => h.launch.mock.calls.length === 1)
-    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts:shard && pnpm run build:check-split')
     h.children[0]?.emitClose(0)
     await expect(run).resolves.toBe(0)
-    expect(h.lines[0]).toBe('dispatch reason=client-moved cmd=pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.lines[0]).toBe('dispatch reason=client-moved cmd=pnpm run build:artifacts:shard && pnpm run build:check-split')
   })
 
   it('BUILDING defers: build in flight, nothing dispatched', async () => {
@@ -450,7 +450,7 @@ describe('auto-build exec: dispatch decisions (moved from the dispatcher)', () =
       return
     }
     await waitFor(() => h.launch.mock.calls.length === 1)
-    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts:shard && pnpm run build:check-split')
     h.children[0]?.emitClose(1)
     await expect(run).resolves.toBe(1)
     expect(h.lines[0]).toContain('dispatch reason=failed-retry')
@@ -601,7 +601,7 @@ describe('auto-build exec: BUILD_FAILED version anchor (build-fail-version-ancho
     writeFailureRecord(h.root)
     const run = h.run()
     await waitFor(() => h.launch.mock.calls.length === 1)
-    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts:shard && pnpm run build:check-split')
     h.children[0]?.emitClose(1)
     await expect(run).resolves.toBe(1)
     expect(h.lines[0]).toContain('dispatch reason=failed-retry')
@@ -732,7 +732,7 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
     const failed = h.journalLines().find(line => line.includes('build-failed'))
     expect(failed).toBeDefined()
     const failPattern = '^\\d{4}-\\d{2}-\\d{2}T\\S+Z \\[exec\\] build-failed exit=7 cmd='
-      + 'pnpm run build:artifacts && pnpm run build:check-split .+ seq=\\d+$'
+      + 'pnpm run build:artifacts:shard && pnpm run build:check-split .+ seq=\\d+$'
     expect(failed).toMatch(new RegExp(failPattern))
     expect(failed).toContain('stdout-tail=OUT-HEAD build starting OUT-TAIL done')
     expect(failed).toContain('STDERR-TAIL-MARKER')
@@ -796,7 +796,7 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
     const deferred = lines.find(line => line.includes('build-defer'))
     expect(deferred).toBeDefined()
     expect(deferred).toMatch(
-      /^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] build-defer exit=2 cmd=pnpm run build:artifacts && pnpm run build:check-split .+ seq=\d+$/,
+      /^\d{4}-\d{2}-\d{2}T\S+Z \[exec\] build-defer exit=2 cmd=pnpm run build:artifacts:shard && pnpm run build:check-split .+ seq=\d+$/,
     )
     expect(deferred).toContain('deferred to the nightly window (S2)')
     expect(deferred).toContain('stdout-tail=[ELIFECYCLE] Command failed with exit code 2.')
@@ -1242,7 +1242,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     const h = harness({ collect: async () => judgment('NEED_BUILD', 'h1') })
     const run = h.run()
     await waitFor(() => h.launch.mock.calls.length === 1)
-    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts && pnpm run build:check-split')
+    expect(h.launch.mock.calls[0]?.[0]).toBe('pnpm run build:artifacts:shard && pnpm run build:check-split')
     h.children[0]?.emitClose(0)
     await expect(run).resolves.toBe(0)
     expect(h.readGitHead).not.toHaveBeenCalled()

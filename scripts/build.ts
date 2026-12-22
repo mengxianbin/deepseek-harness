@@ -40,8 +40,11 @@ import { planWorkspaceBatches } from './workspace-batches.ts'
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
  * every type check with the generated Typert declarations it needs, or the 32-quantum split check.
+ * `shard` (artifacts-shard-run-1222) = the artifacts gate graph under the分片 form: the package
+ * key `build:artifacts:shard` runs it, it declares stage-split so every gate boundary re-queues
+ * the machine lock, and `--batch <i/n>` narrows one invocation to a single workspace batch.
  */
-export type BuildScope = 'complete' | 'artifacts' | 'check' | 'typecheck' | 'check-split'
+export type BuildScope = 'complete' | 'artifacts' | 'shard' | 'check' | 'typecheck' | 'check-split'
 
 /** Parsed command-line selection of one build invocation. */
 export interface BuildArguments {
@@ -50,14 +53,20 @@ export interface BuildArguments {
   readonly profile: string | undefined
   /** Run build steps without overlap, including when a concurrency override is set. */
   readonly serial: boolean
+  /** `--batch <i/n>` narrows an artifacts-family run to one planned workspace batch (外批入口). */
+  readonly batch: string | undefined
 }
+
+/** Scopes whose gate graph carries planned workspace batches (`--batch` applies). */
+const BATCH_SCOPES: ReadonlySet<BuildScope> = new Set(['complete', 'artifacts', 'shard'])
 
 /**
  * Parse the build command line.
  * @param args - Arguments after the script path.
- * @returns The selected scope and requested client build profile.
- * @throws If an option is unknown, the scope is not `artifacts`, `check`, `check-split`, or `typecheck`,
- *   or `--profile` accompanies `--scope check`, `--scope check-split` or `--scope typecheck`.
+ * @returns The selected scope, requested client build profile, and optional batch selection.
+ * @throws If an option is unknown, the scope is not `artifacts`, `shard`, `check`, `check-split`, or
+ *   `typecheck`, `--profile` accompanies a check-style scope, or `--batch` accompanies a scope
+ *   without workspace batches.
  */
 export function parseBuildArguments(args: readonly string[]): BuildArguments {
   const { values } = parseArgs({
@@ -66,17 +75,21 @@ export function parseBuildArguments(args: readonly string[]): BuildArguments {
       profile: { type: 'string' },
       scope: { type: 'string' },
       serial: { type: 'boolean', default: false },
+      batch: { type: 'string' },
     },
     allowPositionals: false,
   })
-  if (values.scope !== undefined && values.scope !== 'artifacts' && values.scope !== 'check' && values.scope !== 'typecheck' && values.scope !== 'check-split') {
-    throw new Error(`build: --scope must be artifacts, check, check-split, or typecheck, got ${JSON.stringify(values.scope)}; omit it for the complete build`)
+  if (values.scope !== undefined && values.scope !== 'artifacts' && values.scope !== 'shard' && values.scope !== 'check' && values.scope !== 'typecheck' && values.scope !== 'check-split') {
+    throw new Error(`build: --scope must be artifacts, shard, check, check-split, or typecheck, got ${JSON.stringify(values.scope)}; omit it for the complete build`)
   }
   const scope: BuildScope = values.scope ?? 'complete'
   if ((scope === 'check' || scope === 'typecheck' || scope === 'check-split') && values.profile !== undefined) {
     throw new Error(`build: --profile selects artifact values and does not apply to --scope ${scope}`)
   }
-  return { scope, profile: values.profile, serial: values.serial }
+  if (values.batch !== undefined && !BATCH_SCOPES.has(scope)) {
+    throw new Error(`build: --batch selects a workspace batch and only applies to the artifacts-family scopes, got --scope ${scope}`)
+  }
+  return { scope, profile: values.profile, serial: values.serial, batch: values.batch }
 }
 
 /**
@@ -97,18 +110,22 @@ export function parseBuildArguments(args: readonly string[]): BuildArguments {
  * @param scope - Steps to include.
  * @param environment - Environment overlay applied to every step; the parent value of a key mapped to `undefined` is removed.
  * @param serial - Whether each step must wait for the preceding step in report order.
+ * @param batchFilter - `--batch <i/n>`: keep only the workspace-batch gate with that
+ *   `--env.DSH_TSDOWN_BATCH` label and drop its `needs` (外批入口, artifacts-shard-run-1222 —
+ *   single-batch invocation for readings/复测; prerequisite outputs are expected on disk).
  * @returns The gate graph in report order.
- * @throws If an aggregate configuration is invalid.
+ * @throws If an aggregate configuration is invalid, or `--batch` matches no planned batch.
  */
 export function buildGates(
   root: string,
   scope: BuildScope,
   environment: Readonly<Record<string, string | undefined>> = {},
   serial = false,
+  batchFilter?: string,
 ): Gate[] {
   const env = { ...environment }
   const gates: Gate[] = []
-  if (scope === 'complete' || scope === 'artifacts') {
+  if (scope === 'complete' || scope === 'artifacts' || scope === 'shard') {
     gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], [], env))
     let hostBundleLast = 'host-src'
     let clientBundleLast = 'client-src'
@@ -153,7 +170,9 @@ export function buildGates(
   if (scope === 'typecheck') {
     for (const step of contractSteps(root, 'all')) gates.push(libraryGate(step, step.needs, env))
   }
-  if (scope !== 'artifacts') {
+  // shard mirrors the artifacts leg exactly: no aggregate checks (they belong
+  // to the check / check-split legs). Only check-family scopes carry them.
+  if (scope !== 'artifacts' && scope !== 'shard') {
     for (const face of ['host', 'client'] as const) {
       gates.push({
         id: `${face}-check`,
@@ -167,6 +186,16 @@ export function buildGates(
         env,
       })
     }
+  }
+  if (batchFilter !== undefined) {
+    const selected = gates.filter((gate) => {
+      const at = gate.args.indexOf('--env.DSH_TSDOWN_BATCH')
+      return at !== -1 && gate.args[at + 1] === batchFilter
+    })
+    if (selected.length === 0) {
+      throw new Error(`build: --batch ${batchFilter} matched no workspace batch (expected a label like 3/10)`)
+    }
+    return selected.map(gate => ({ ...gate, needs: [] }))
   }
   if (serial) {
     return gates.map((gate, index) => {
@@ -215,8 +244,15 @@ async function main(): Promise<number> {
   if (!process.features.typescript) {
     throw new Error('build: Node.js TypeScript type stripping is unavailable in this Node.js process; remove --no-experimental-strip-types from NODE_OPTIONS or use a Node.js build with TypeScript support')
   }
-  const { scope, profile, serial } = parseBuildArguments(process.argv.slice(2))
+  const { scope, profile, serial, batch } = parseBuildArguments(process.argv.slice(2))
   const root = resolve(import.meta.dirname, '..')
+  // 分片形按片让位（artifacts-shard-run-1222）：scope `shard` 在未显式设置时把时间片
+  // 预算钉 0 = 每个门边界必走 yieldStage 的「release → 回队尾 → 重拿」——probe 行按
+  // 持闸段分行（本形键攒轻相/单批读数），整跑树峰行归各门 display 键（treepeak 面）。
+  // 显式 DSH_HEAVY_IO_TIMESLICE_BUDGET_MS 照旧尊重（覆盖通道不变）。
+  if (scope === 'shard' && process.env.DSH_HEAVY_IO_TIMESLICE_BUDGET_MS === undefined) {
+    process.env.DSH_HEAVY_IO_TIMESLICE_BUDGET_MS = '0'
+  }
   // 纯排队 sink（2026-11-12 定稿）：build 全 scope 在真实入口进机器级锁——包
   // package.json 拦不住裸 `tsx scripts/build.ts --scope typecheck`（18:47 打穿
   // 的洞），sink 才是入口级封堵。CI / DSH_HEAVY_IO=0 / 嵌套持锁照旧透传。
@@ -225,7 +261,7 @@ async function main(): Promise<number> {
   // 整段（并行门图不可让出）；裸 complete 形未声明 → 入闸 nudge 指路 package
   // key 的拆分形。显式 DSH_GATE_CONCURRENCY>1 时退回整段现状。
   const command = `scripts/build.ts${process.argv.slice(2).map(arg => ` ${arg}`).join('')}`
-  const stageCapable = scope === 'typecheck' || scope === 'check' || scope === 'check-split'
+  const stageCapable = scope === 'typecheck' || scope === 'check' || scope === 'check-split' || scope === 'shard'
   const concurrencyOverride = process.env.DSH_GATE_CONCURRENCY
   const parallelOverride = concurrencyOverride !== undefined && concurrencyOverride !== ''
     && Number(concurrencyOverride) > 1
@@ -255,7 +291,7 @@ async function main(): Promise<number> {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
   try {
-    return await executeBuild(scope, profile, serial, root, lease, stageSplitRequested)
+    return await executeBuild(scope, profile, serial, batch, root, lease, stageSplitRequested)
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
@@ -267,6 +303,7 @@ async function executeBuild(
   scope: BuildScope,
   profile: string | undefined,
   serial: boolean,
+  batch: string | undefined,
   root: string,
   lease: Awaited<ReturnType<typeof enterHeavyIoGate>>,
   stageSplitRequested: boolean,
@@ -333,8 +370,29 @@ async function executeBuild(
   }
   const environment = environmentOverlay(process.env, childEnvironment)
   rmSync(resolve(root, CLIENT_BUILD_RECORD_PATH), { force: true })
-  const gates = buildGates(root, scope, environment, serial)
-  const exitCode = await runAggregate(name, gates, workers(gates))
+  const gates = buildGates(root, scope, environment, serial, batch)
+  // 分片形阶段链（artifacts-shard-run-1222）：scope `shard` 声明 staged → 单 worker +
+  // 每门前 yieldStage（首门前不放；时间片预算已钉 0 → 每个边界 release → 回队 → 重拿）。
+  // probe 行按持闸段分行 = 本形键攒轻相/单批读数、整跑树峰归各门 display 键；钩子形与
+  // check/typecheck 的 heavy-io-stage-split-1129 同款。`--batch` 单批直调不走阶段链。
+  const shardStaged = scope === 'shard' && stageSplitRequested && lease !== undefined && batch === undefined
+  const heldLease = lease
+  const plan = shardStaged
+    ? { workers: 1, source: 'stage-split (artifacts-shard-run-1222)' }
+    : workers(gates)
+  let firstGate = true
+  const hooks: AggregateHooks | undefined = shardStaged && heldLease !== undefined
+    ? {
+      beforeGate: async (gate: Gate): Promise<void> => {
+        if (firstGate) {
+          firstGate = false
+          return
+        }
+        await heldLease.yieldStage(gate.displayCommand)
+      },
+    }
+    : undefined
+  const exitCode = await runAggregate(name, gates, plan, hooks)
   if (exitCode !== 0) {
     // Restart-signal failure record: the closing step never runs on a failed
     // aggregate, so this owner records the failure over the start capture.

@@ -1209,6 +1209,11 @@ export const NIGHT_FORM_ROWS: Readonly<Record<string, RegExp>> = {
   '2': /typecheck:split|typecheck-split\.ts/,
   '3': /--scope\s+check-split|build:check-split/,
   '4': /--scope\s+artifacts|build:artifacts/,
+  // 行4b = 分片形新行（artifacts-shard-run-1222，矩阵 §三 立行、档位日常）：新形 inner
+  // `--scope shard` 与 pnpm 键 `build:artifacts:shard` 的结构映射（additive；行4 正则
+  // 零改 —— scope 取名 `shard` 已使 inner 零命中行4）。行4b = 日常档 → 运行时永不入
+  // 夜跑行集，本映射 = 结构单源完整性（spec「夜跑行 ⊆ 映射」反向不红）。
+  '4b': /--scope\s+shard|build:artifacts:shard/,
   '6': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:check(?![\w-])|scripts\/build\.ts(?!\s*--scope)/,
   '8': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?test:coverage(?![\w:-])|run-slow-lane|test:slowlane|\bh06\b/,
   '9': /^(?!.*(?:DSH_SNAPSHOT=(?:refresh|record|replay)|\be2e\b|\.(?:spec|test)\.)).*(?:vitest\.web|--project=web)/,
