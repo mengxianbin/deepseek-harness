@@ -23,3 +23,24 @@ it('ignores other targets and forwards close requests from legacy Session action
   setOpen(false)
   expect(dismiss).toHaveBeenCalledOnce()
 })
+
+it('row-perm-triaxis-1221 拆分：legacy slot 只承载被捕获的 Session，冻/解动作不走这条旧扩展位', () => {
+  const dismiss = vi.fn()
+  const slot = vi.fn((_slot: string, _owner: unknown, _options?: { hookContext?: unknown }) => null)
+  const renderSlot = slot as ComponentProps<typeof SessionMenu>['renderSlot']
+  render(
+    <SessionMenu
+      target={{ kind: 'session', value: { sessionId: brandString<SessionId>('captured'), displayTitle: 'Captured' } }}
+      dismiss={dismiss}
+      renderSlot={renderSlot}
+    />,
+  )
+  expect(slot).toHaveBeenCalledTimes(1)
+  const [slotName, owner] = slot.mock.calls[0]!
+  expect(slotName).toBe('sidebar.workspaces.session.menu.item')
+  // 捕获对象的键面锁死：冻结/解冻动作已迁入结构化注册表的
+  // `session.freeze-action` 段（context-menus.tsx 610 区），这条旧扩展位
+  // 永远拿不到它们的 payload，也永远不会渲染或执行它们。
+  expect(Object.keys(owner as object).sort()).toEqual(['displayTitle', 'sessionId'])
+  expect(JSON.stringify(owner)).not.toMatch(/freeze|thaw/i)
+})

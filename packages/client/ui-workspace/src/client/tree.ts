@@ -1099,12 +1099,15 @@ export function compareRestingRows(
 }
 
 /**
- * 档位 (disposition tier) — key ② of the four-key ordering (设计
- * session-row-redesign-1202 §一 排序键表). 人解 never freezes, 人冻 never runs,
- * so tier plus key ① collapses into the four zones
- * 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ * 档位 (disposition tier) — key ③ of the five-layer ordering (设计
+ * session-row-redesign-1202 §一 排序键表). row-perm-triaxis-1221 二值化:
+ * the freeze-permission axis's two values — 托管 `auto` / 非托管 `human`
+ * (legacy `human-thaw` / `human-freeze` read-compat normalize to `human`;
+ * their difference lives in the现态, carried by key ② `frozen`). Tier plus
+ * key ② still collapse into the four zones 人解 ＞ 托管未冻 ＞ 托管已冻 ＞
+ * 人冻 — the rank now reads key ②'s lane (see {@link tierRankInLane}).
  */
-export type SortTier = 'human-thaw' | 'auto' | 'human-freeze'
+export type SortTier = 'human' | 'auto'
 
 /**
  * 状态色 (status color) — key ③ of the four-key ordering (设计
@@ -1178,7 +1181,7 @@ export interface FourKeyFacts {
   attention?: AttentionTier
   /** 键② 冻结态: `false` (未冻) sorts before `true` (已冻). */
   frozen: boolean
-  /** 键③ 档位: 人解 0 ＞ 托管 1 ＞ 人冻 2. */
+  /** 键③ 档位 (二值 row-perm-triaxis-1221): 非托管 `human` ／ 托管 `auto`; rank 随键② 分道 (见 {@link tierRankInLane}). */
   tier: SortTier
   /** 键④ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
   color: SortColor
@@ -1186,11 +1189,20 @@ export interface FourKeyFacts {
   updatedAt: number
 }
 
-/** Rank of each {@link SortTier}; lower sorts earlier (人解 0, 托管 1, 人冻 2). */
-const SORT_TIER_RANK: Readonly<Record<SortTier, number>> = {
-  'human-thaw': 0,
-  auto: 1,
-  'human-freeze': 2,
+/**
+ * Rank of a {@link SortTier} inside one 键② frozen lane (row-perm-triaxis-1221
+ * 二值: a static rank can no longer spell the four zones — a `human` row may
+ * be frozen too, so the old 人解/人冻 invariants died with the third value).
+ * 未冻 lane: 非托管 `human` ＞ 托管 `auto` (人解 zone first); 已冻 lane: 托管
+ * `auto` ＞ 非托管 `human` (人冻 zone last) — the拍板 four zones
+ * 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 keep their exact order.
+ * @param tier - the row's disposition tier.
+ * @param frozen - the row's 键② state (both rows share it when this ranks).
+ * @returns the in-lane rank, lower sorts earlier.
+ */
+function tierRankInLane(tier: SortTier, frozen: boolean): number {
+  if (frozen) return tier === 'auto' ? 0 : 1
+  return tier === 'human' ? 0 : 1
 }
 
 /** Rank of each {@link SortColor}; lower sorts earlier (红 0 … 灰 4). */
@@ -1217,9 +1229,10 @@ const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
  *    now", so a frozen row sinks below everything (键② 判据源 = 「有的红灯黄灯，
  *    我也想先冻结」); a frozen row's red/yellow dot still shows, it just does
  *    not rise.
- * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze. With 人解
- *    永不入已冻 / 人冻 永不入未冻, keys ②+③ collapse into the four zones
- *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ * 3. 档位 (处置, 二值 row-perm-triaxis-1221): 非托管 human ＞ 托管 auto —
+ *    but the rank reads key ②'s lane (未冻: human first / 已冻: auto first),
+ *    so keys ②+③ still collapse into the four zones
+ *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 (人冻 = human + 已冻, park-last kept).
  * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
  *    one whole segment; 红黄 never lifts across tiers.
  * 5. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
@@ -1238,8 +1251,9 @@ export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): num
   if (attention !== 0) return attention
   // 键② 冻结态: 未冻 ＞ 已冻.
   if (left.frozen !== right.frozen) return left.frozen ? 1 : -1
-  // 键③ 档位: 人解 ＞ 托管 ＞ 人冻 (处置层, 压过状态色).
-  const tier = SORT_TIER_RANK[left.tier] - SORT_TIER_RANK[right.tier]
+  // 键③ 档位 (二值): rank 随键② 分道 (lane 已同, 用 left 的 frozen) —
+  // 未冻: 非托管 ＞ 托管; 已冻: 托管 ＞ 非托管 → 四区序原样 (处置层, 压过状态色).
+  const tier = tierRankInLane(left.tier, left.frozen) - tierRankInLane(right.tier, right.frozen)
   if (tier !== 0) return tier
   // 键④ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
   const color = SORT_COLOR_RANK[left.color] - SORT_COLOR_RANK[right.color]
@@ -1301,7 +1315,8 @@ export function sortColorOf(
  *
  * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D.
  * 2. 冻结态 (处置): 未冻 ＞ 已冻.
- * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze.
+ * 3. 档位 (处置, 二值 row-perm-triaxis-1221): 非托管 human ＞ 托管 auto, rank
+ *    随键② 分道 → 四区序 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 原样保持.
  * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
  * 5. 最近更新: newest first; the Session id tie-break keeps equal facts
  *    deterministic.

@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {
   ArchiveSessionInjected, ForkSessionInjected, PinSessionInjected, RenameSessionInjected, SessionIdInjected,
 } from '../contract/slots.ts'
+import { frozenSnapshot, freezeSession, subscribeFrozen, wakeFrozen } from './fsm-freeze.ts'
 
 type Actions = Omit<PinSessionInjected & ArchiveSessionInjected, 'hooks'>
   & ForkSessionInjected & RenameSessionInjected & SessionIdInjected
@@ -83,4 +84,32 @@ export function registerSessionMenus(ctx: Context, actions: Actions): void {
       run: () => { (restoring ? actions.unarchiveSession : actions.archiveSession)(target.sessionId) },
     }]
   })
+  // 动作区 (row-perm-triaxis-1221 §二.3): 冻结/解冻 迁行「…」菜单的独立分隔区,
+  // 与归档动作并排 — 动作写 = 复合写 (Q1 裁定: 冻/解一记同落档位+现态, 服务端
+  // /api/session-freeze/{freeze,wake} 单写), 权限面板写纯在行尾档位钮侧。
+  // 现态驱动互斥: 冻着 → 解冻 (wake, 解冻永可用 §6.2, 与行首角标同一写面),
+  // 没冻 → 冻结. observe 骑冻结 store (全局快照): badge wake/机冻翻转后菜单
+  // 重 resolve; archived 行不给 (归档行无活轮可冻).
+  register('freeze-action', 610, [], (target) => {
+    if (archived(target)) return []
+    const frozenView = frozenSnapshot().get(target.sessionId)
+    if (frozenView !== undefined) {
+      return [{
+        id: 'thaw', label: t('menu.thawSession'), separatorBefore: true, afterContent: true,
+        run: () => {
+          void wakeFrozen(frozenView).then((result) => {
+            if (!result.ok) console.warn(`[ui-workspace] menu thaw failed: ${result.message}`)
+          })
+        },
+      }]
+    }
+    return [{
+      id: 'freeze', label: t('menu.freezeSession'), separatorBefore: true, afterContent: true,
+      run: () => {
+        void freezeSession(target.sessionId, '人工冻结（行尾「…」菜单）').then((result) => {
+          if (!result.ok) console.warn(`[ui-workspace] menu freeze failed: ${result.message}`)
+        })
+      },
+    }]
+  }, [{ getSnapshot: frozenSnapshot, subscribe: subscribeFrozen }])
 }
