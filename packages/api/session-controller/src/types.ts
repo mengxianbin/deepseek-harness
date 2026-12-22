@@ -45,6 +45,20 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
      */
     lastTurnOutcome: SessionLastTurnOutcome | null
     /**
+     * Whether the most recent turn ended because **its parent deliberately
+     * interrupted it** (`turn/end` abort cause `parent` — 缺口 H
+     * statusdot-gap-h-1122). `lastTurnOutcome` folds only `{kind, at}`, so an
+     * intentional `interrupt_agent` and an outside cut (profile hot-reload,
+     * host dispose, user stop) both read `aborted` there and the row could not
+     * tell 主动中止 from a real failure; this key carries the one cause that
+     * separates them, folded from the same `turn/end` with the same
+     * `{kind, at}`-shaped record — **`lastTurnOutcome` and its `stateVersion`
+     * stay untouched** (the 2026-11-03 甲案 shape bump stays rejected).
+     * `null` on every other end reason, so an existing row's absence reads as
+     * "not a deliberate stop" and never invents one.
+     */
+    deliberateStop: SessionDeliberateStop | null
+    /**
      * The Session's latest done receipt (collab step2 §二 亮灯层, step4b 件A):
      * folded from `deliverables/receipt` so the 待收讫 light survives a refresh
      * and a restart; `null` until a receipt lands. Superseded by the next
@@ -83,6 +97,20 @@ export type SessionLastTurnOutcomeKind = 'completed' | 'error' | 'aborted' | 'bl
 export interface SessionLastTurnOutcome {
   readonly kind: SessionLastTurnOutcomeKind
   /** Wall-clock time of the `turn/end` event that produced this record. */
+  readonly at: number
+}
+
+/**
+ * Durable record that the last turn was stopped **on purpose by its parent
+ * Session** (缺口 H statusdot-gap-h-1122), or `null` for every other end.
+ *
+ * Only the `parent` cancel cause counts: a user stop, a profile hot-reload, a
+ * host dispose and a hook all stay out of it, so the 统一红 ruling
+ * (statusdot-abort-red-1104) keeps red for exactly the cases it was written
+ * for — this key only lifts the case where *we* asked for the stop.
+ */
+export interface SessionDeliberateStop {
+  /** Wall-clock time of the `turn/end` event that recorded the deliberate stop. */
   readonly at: number
 }
 

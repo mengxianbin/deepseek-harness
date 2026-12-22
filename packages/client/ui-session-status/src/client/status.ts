@@ -41,6 +41,25 @@ export interface SessionStatus {
    */
   readonly completionInterrupted?: true
   /**
+   * This Session's last turn was stopped **on purpose by its parent Session**
+   * (缺口 H statusdot-gap-h-1122): the row lights nothing — 主动中止不入红 —
+   * and this flag is what the hover card names the stop by, so the sub-reason
+   * stays visible without borrowing the red face. Folded from the fork table
+   * unchanged, exactly like `completionInterrupted`.
+   */
+  readonly deliberateStop?: true
+  /**
+   * Composition of this row's deliberately stopped subagent children (缺口 H):
+   * how many ended clean, how many were stopped on purpose, how many failed.
+   * Present only while at least one child was stopped on purpose — it is the
+   * fold's own account of why the aggregate stays unred over a stopped child.
+   */
+  readonly childComposition?: {
+    readonly done: number
+    readonly stopped: number
+    readonly failed: number
+  }
+  /**
    * Live background jobs this Session owns; present exactly while the count is
    * positive. Folded from the fork table unchanged: a framed roster settles
    * the count, an unframed roster gap (row-unmount watch release, dead
@@ -305,6 +324,8 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
         // read mark, deliverable receipt, and the archive seal verdict.
         ...(forkRow?.completionOutcome === undefined ? {} : { completionOutcome: forkRow.completionOutcome }),
         ...(forkRow?.completionInterrupted === undefined ? {} : { completionInterrupted: forkRow.completionInterrupted }),
+        ...(forkRow?.deliberateStop === undefined ? {} : { deliberateStop: forkRow.deliberateStop }),
+        ...(forkRow?.childComposition === undefined ? {} : { childComposition: forkRow.childComposition }),
         ...(forkRow?.activeJobCount === undefined ? {} : { activeJobCount: forkRow.activeJobCount }),
         ...(forkRow?.pendingWakeup === undefined ? {} : { pendingWakeup: forkRow.pendingWakeup }),
         ...(forkRow?.statusStale === undefined ? {} : { statusStale: forkRow.statusStale }),
@@ -364,6 +385,14 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
       || candidate.completionFailed !== status.completionFailed
       || candidate.completionOutcome !== status.completionOutcome
       || candidate.completionInterrupted !== status.completionInterrupted
+      // 缺口 H (statusdot-gap-h-1122): the deliberate stop and the fold's
+      // composition ride this snapshot too — compared field-wise because the
+      // fold rebuilds the composition object on every publish, exactly as the
+      // fork side's twin (`ui-session/src/client/index.ts`) does.
+      || candidate.deliberateStop !== status.deliberateStop
+      || candidate.childComposition?.done !== status.childComposition?.done
+      || candidate.childComposition?.stopped !== status.childComposition?.stopped
+      || candidate.childComposition?.failed !== status.childComposition?.failed
       || candidate.activeJobCount !== status.activeJobCount
       || candidate.pendingWakeup !== status.pendingWakeup
       || candidate.statusStale !== status.statusStale

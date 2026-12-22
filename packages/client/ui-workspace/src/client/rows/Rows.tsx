@@ -588,7 +588,8 @@ function ownsLeadingCell(status: SessionStatus): boolean {
  */
 function sessionBaseStatuses(
   node: Pick<SessionNode, 'pendingInteraction' | 'pendingQuestionContinued' | 'running' | 'runningSubagentCount'
-    | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'activeJobCount' | 'pendingWakeup'
+    | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'deliberateStop' | 'childComposition'
+    | 'activeJobCount' | 'pendingWakeup'
     | 'statusStale' | 'heartbeatStale' | 'heartbeatStaleSeconds'>,
   t: RowTranslate,
 ): readonly [SessionStatus, ...SessionStatus[]] {
@@ -702,6 +703,34 @@ function sessionBaseStatuses(
 }
 
 /**
+ * The hover-only lines behind a deliberate stop (缺口 H
+ * statusdot-gap-h-1122): 主动中止不入红, so the dot never carries them — they
+ * name the stop the row deliberately does not light, and the composition the
+ * parent's aggregate folded away (子行状态 / 折叠构成不可见). Both drop while
+ * the row is running, whose busy tier already says the stop was superseded,
+ * and both use the idle state so the archived-row filter drops them with every
+ * other resting line.
+ * @param node - row status facts the two lines read.
+ * @param t - the browser root's locale seat.
+ * @returns the trailing lines, empty when there is nothing to name.
+ */
+function deliberateStopNotes(
+  node: Pick<SessionNode, 'running' | 'deliberateStop' | 'childComposition'>,
+  t: RowTranslate,
+): readonly SessionStatus[] {
+  if (node.running === true) return []
+  const notes: SessionStatus[] = []
+  if (node.deliberateStop === true) {
+    notes.push({ state: 'idle', label: t('status.deliberateStop') })
+  }
+  const composition = node.childComposition
+  if (composition !== undefined && composition.stopped > 0) {
+    notes.push({ state: 'idle', label: t('status.childComposition', composition) })
+  }
+  return notes
+}
+
+/**
  * The confirmation-overlay wrapper (collab step3 §5.1, q5-failclosed 裁定): a
  * status that can no longer be confirmed — the connection dropped, or this
  * Session's heartbeat went quiet — never swaps the shown state for a
@@ -714,11 +743,20 @@ function sessionBaseStatuses(
  */
 function sessionStatuses(
   node: Pick<SessionNode, 'pendingInteraction' | 'pendingQuestionContinued' | 'running' | 'runningSubagentCount'
-    | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'activeJobCount' | 'pendingWakeup'
+    | 'completed' | 'completionOutcome' | 'completionInterrupted' | 'deliberateStop' | 'childComposition'
+    | 'activeJobCount' | 'pendingWakeup'
     | 'statusStale' | 'heartbeatStale' | 'heartbeatStaleSeconds'>,
   t: RowTranslate,
 ): readonly [SessionStatus, ...SessionStatus[]] {
-  const base = sessionBaseStatuses(node, t)
+  const chain = sessionBaseStatuses(node, t)
+  // 缺口 H (statusdot-gap-h-1122): the deliberate stop and the aggregate's
+  // composition ride as trailing lines — the dot stays whatever the chain
+  // decided (主动中止不入红, so it is never the red face) and the hover card
+  // carries the sub-reason, exactly where 红点不带子原因 says it belongs.
+  const notes = deliberateStopNotes(node, t)
+  const base: readonly [SessionStatus, ...SessionStatus[]] = notes.length === 0
+    ? chain
+    : [chain[0], ...chain.slice(1), ...notes]
   const kind: StatusStaleRing['kind'] | undefined = node.statusStale !== undefined
     ? 'connection'
     : node.heartbeatStale !== undefined

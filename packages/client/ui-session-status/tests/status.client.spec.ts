@@ -344,6 +344,28 @@ describe('fold publish gate (statusdot-fold-gate-1209)', () => {
     expect(g.service.getSnapshot().get(gateId)?.completionOutcome).toBe('failed')
   })
 
+  it('publishes a fork-only deliberate stop with its fold composition (缺口 H·主动中止不入红)', () => {
+    const g = gated(base)
+    expect(g.service.getSnapshot().get(gateId)?.deliberateStop).toBeUndefined()
+
+    // The fork engine folded a parent-initiated stop; the status face has to
+    // carry it through or the sidebar row can never name the stop on hover.
+    g.set({ ...base, deliberateStop: true, childComposition: { done: 1, stopped: 1, failed: 0 } })
+
+    expect(g.changed).toHaveBeenCalled()
+    expect(g.service.getSnapshot().get(gateId)).toMatchObject({
+      deliberateStop: true,
+      childComposition: { done: 1, stopped: 1, failed: 0 },
+    })
+
+    // Clearing the stop publishes too: the gate compares the flag field-wise,
+    // never the composition object's identity.
+    g.set(base)
+    expect(g.changed).toHaveBeenCalledTimes(2)
+    expect(g.service.getSnapshot().get(gateId)?.deliberateStop).toBeUndefined()
+    expect(g.service.getSnapshot().get(gateId)?.childComposition).toBeUndefined()
+  })
+
   it('publishes a fork-only wake-up mark and archive seal verdict', () => {
     const seal: SessionSealState = { verdict: 'PASS', detail: 'commit 1a2b3c4' }
     const g = gated(base)

@@ -17,7 +17,8 @@ import {
   SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS,
 } from './types.ts'
 import type {
-  SessionLastReceipt, SessionLastTurnOutcome, SessionLastTurnOutcomeKind, SessionListMetadata,
+  SessionDeliberateStop, SessionLastReceipt, SessionLastTurnOutcome, SessionLastTurnOutcomeKind,
+  SessionListMetadata,
   SessionListRequest, SessionProjectionHints, SessionProjectionValues,
   SessionSearchItem,
   SessionSearchValue, SessionSummary,
@@ -70,6 +71,15 @@ const lastTurnOutcomeSchema: z.ZodType<SessionLastTurnOutcome | null> = z.object
 }).nullable()
 
 /**
+ * Deliberate-stop record the row reads to tell 主动中止 from a real failure
+ * (缺口 H statusdot-gap-h-1122): same `{at}` shape as its sibling key and its
+ * own `stateVersion`, so `lastTurnOutcome` keeps the shape it has.
+ */
+const deliberateStopSchema: z.ZodType<SessionDeliberateStop | null> = z.object({
+  at: z.number(),
+}).nullable()
+
+/**
  * Advance the durable last-turn-outcome projection by one committed event.
  *
  * The row-level failure marker has to survive a page refresh and a Host
@@ -92,6 +102,32 @@ export function applyLastTurnOutcome(
   const outcomeKind = kind as SessionLastTurnOutcomeKind
   const next: SessionLastTurnOutcome = { kind: outcomeKind, at: event.time }
   return state !== null && state.kind === outcomeKind && state.at === next.at ? state : next
+}
+
+/**
+ * Advance the durable deliberate-stop projection by one committed event.
+ *
+ * The abort cause rides `turn/end` as `{ kind: 'aborted', reason: <cause> }`,
+ * and only `parent` — the parent Session's own `interrupt_agent` — records a
+ * stop we asked for (缺口 H statusdot-gap-h-1122). Every other end clears the
+ * record, so a later real turn supersedes it exactly the way
+ * `applyLastTurnOutcome` supersedes the outcome: 主动中止 stays true only for
+ * the last turn, never as a permanent attribute of the Session.
+ *
+ * @param state - deliberate-stop record before the event.
+ * @param event - next committed Session event.
+ * @returns the original record, the new one, or `null`.
+ */
+export function applyDeliberateStop(
+  state: SessionDeliberateStop | null,
+  event: SessionEvent,
+): SessionDeliberateStop | null {
+  if (event.type !== 'turn/end') return state
+  const reason = event.data.reason
+  const next = reason.kind === 'aborted' && reason.reason.kind === 'parent'
+    ? { at: event.time }
+    : null
+  return state !== null && next !== null && state.at === next.at ? state : next
 }
 
 /** 验章 verdicts the receipt light has a stable rendering for. */
@@ -222,6 +258,19 @@ export class ApiSessionList {
       // instead of passing the previous outcome through, so v1 rows — which
       // keep the pre-crash value — must refold from the log once.
       stateVersion: 2,
+    })
+    await this.ctx.sessionProjections.register<'deliberateStop', SessionDeliberateStop | null>({
+      key: 'deliberateStop',
+      stateSchema: deliberateStopSchema,
+      init: () => null,
+      apply: applyDeliberateStop,
+      wire: { viewSchema: deliberateStopSchema, view: state => state },
+      // 缺口 H (statusdot-gap-h-1122): a brand-new key, so v1 is the first
+      // version — rows stored before it existed carry no cell and read as
+      // `null` ("not a deliberate stop"), which is the fail-open answer the
+      // client already takes for a missing projection. `lastTurnOutcome` and
+      // its v2 stay untouched: no stored row refolds, no list goes blank.
+      stateVersion: 1,
     })
     await this.ctx.sessionProjections.register<'lastReceipt', SessionLastReceipt | null>({
       key: 'lastReceipt',

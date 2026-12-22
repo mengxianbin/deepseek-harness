@@ -91,6 +91,12 @@ function isConnectionStale(state: string | undefined): boolean {
 function listRowStopFailed(row: SessionSummary | undefined): boolean {
   const values = row?.projectionValues
   if (values === undefined) return false
+  // 缺口 H (statusdot-gap-h-1122): a turn its parent stopped on purpose is
+  // not a stop that failed — 主动中止不入红 (入队判据表 §4.1, pure-worker-design
+  // 1123 §4.1「主动中止 = 不入」). The abort cause rides the row through the
+  // `deliberateStop` projection, so this lifts only the case we asked for;
+  // every other abort keeps its red (统一红裁定 2026-11-04).
+  if (values.deliberateStop != null) return false
   const kind = values.lastTurnOutcome?.kind
   return values.turnBoundary?.openTurnStartSeq != null
     || kind === 'error' || kind === 'interrupted' || kind === 'aborted'
@@ -126,6 +132,24 @@ export interface SessionStatus {
    * rides the hover card only, never the dot (红点不带子原因).
    */
   readonly completionInterrupted?: true
+  /**
+   * This Session's last turn was stopped **on purpose by its parent Session**
+   * (缺口 H statusdot-gap-h-1122): the row lights nothing — 主动中止不入红 —
+   * and this flag is what the hover card names the stop by, so it stays
+   * visible without borrowing the red face. Absent for every other end.
+   */
+  readonly deliberateStop?: true
+  /**
+   * Composition of this row's stopped subagent children (缺口 H): how many
+   * ended clean, how many were stopped on purpose, how many failed. Present
+   * only while at least one child was deliberately stopped — the fact the
+   * aggregate would otherwise swallow (状态折叠的结果构成不可见, 回执 Q-b).
+   */
+  readonly childComposition?: {
+    readonly done: number
+    readonly stopped: number
+    readonly failed: number
+  }
   /**
    * Live background jobs this Session owns; present exactly while the count is
    * positive. A framed roster settles it (an empty framed roster clears it); an
@@ -1434,7 +1458,15 @@ export class UiSession extends Service {
       // Agent always reports running for as long as its own turn stays open.
       const openTurn = list.byId[id]?.projectionValues?.turnBoundary?.openTurnStartSeq != null
       const diedMidTurn = openTurn && this.running.get(id) === false
-      const durableFailed = durableKind === 'error' || durableKind === 'interrupted' || durableKind === 'aborted' || diedMidTurn
+      // 缺口 H (statusdot-gap-h-1122): 主动中止不入红 — a turn this row's parent
+      // stopped on purpose carries `deliberateStop`, so it is neither a failed
+      // stop (below) nor a remembered one (further below): the row stays
+      // unlit instead of claiming「上轮失败」. Every other abort keeps its red
+      // (统一红裁定 2026-11-04) and an exception receipt still wins through
+      // `receiptOutcome`.
+      const deliberateStop = list.byId[id]?.projectionValues?.deliberateStop != null
+      const durableFailed = !deliberateStop
+        && (durableKind === 'error' || durableKind === 'interrupted' || durableKind === 'aborted' || diedMidTurn)
         ? 'failed' as const
         : undefined
       const durableClean = durableKind === undefined
@@ -1464,7 +1496,15 @@ export class UiSession extends Service {
         this.unreadStops.delete(id)
         this.stopDurableKind.delete(id)
       }
-      const outcome = (refuted ? undefined : remembered) ?? durableFailed ?? receiptOutcome ?? durableClean
+      // 缺口 H: an unread stop remembered for a turn we stopped on purpose has
+      // nothing to acknowledge — drop it the way `refuted` drops a stale leg-①
+      // mark, so the row neither lights red nor keeps a ghost receipt.
+      if (deliberateStop && remembered !== undefined) {
+        this.unreadStops.delete(id)
+        this.stopDurableKind.delete(id)
+      }
+      const outcome = (refuted || deliberateStop ? undefined : remembered)
+        ?? durableFailed ?? receiptOutcome ?? durableClean
       // 整体聚合 (session-status-icon-redesign-1118 §三): green promises
       // "nothing here left to look at", so it may only stand while every
       // subagent child also ended clean — an open turn or a failed /
@@ -1477,14 +1517,30 @@ export class UiSession extends Service {
       const children = list.projectionsBySession[id]?.values.subagentCatalog
       let childUnclean = false
       let childInterrupted = false
+      // 缺口 H (statusdot-gap-h-1122): the fold's composition, so the hover card
+      // can say what the aggregate actually swallowed — a deliberate stop must
+      // not disappear into a plain green either.
+      let childDone = 0
+      let childStopped = 0
+      let childFailed = 0
       if (children !== undefined) {
         for (const child of children) {
           const childRow = list.byId[child.id]
           if (childRow === undefined) continue
           if (this.running.get(child.id) ?? childRow.running) continue
-          if (!listRowStopFailed(childRow)) continue
-          childUnclean = true
           const childValues = childRow.projectionValues
+          if (childValues?.deliberateStop != null) {
+            // 主动中止不入红: counted for the composition line, never for the verdict.
+            childStopped += 1
+            continue
+          }
+          if (!listRowStopFailed(childRow)) {
+            const kind = childValues?.lastTurnOutcome?.kind
+            if (kind === 'completed' || kind === 'blocked') childDone += 1
+            continue
+          }
+          childUnclean = true
+          childFailed += 1
           if (childValues?.turnBoundary?.openTurnStartSeq != null
             || childValues?.lastTurnOutcome?.kind === 'interrupted') childInterrupted = true
         }
@@ -1565,6 +1621,13 @@ export class UiSession extends Service {
         completionUnread: finalOutcome !== undefined,
         ...(finalOutcome === undefined ? {} : { completionOutcome: finalOutcome }),
         ...(completionInterrupted === undefined ? {} : { completionInterrupted }),
+        // 缺口 H: name the deliberate stop on the hover card only while the row
+        // is not itself claiming a failure — an exception receipt outranks it
+        // and the red face then explains the row alone.
+        ...(deliberateStop && finalOutcome !== 'failed' ? { deliberateStop: true as const } : {}),
+        ...(childStopped > 0
+          ? { childComposition: { done: childDone, stopped: childStopped, failed: childFailed } }
+          : {}),
         ...(activeJobCount === 0 ? {} : { activeJobCount }),
         ...(pendingWakeup === undefined ? {} : { pendingWakeup }),
         ...(statusStale === undefined ? {} : { statusStale }),
@@ -1797,6 +1860,10 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
       || candidate.completionUnread !== status.completionUnread
       || candidate.completionOutcome !== status.completionOutcome
       || candidate.completionInterrupted !== status.completionInterrupted
+      || candidate.deliberateStop !== status.deliberateStop
+      || candidate.childComposition?.done !== status.childComposition?.done
+      || candidate.childComposition?.stopped !== status.childComposition?.stopped
+      || candidate.childComposition?.failed !== status.childComposition?.failed
       || candidate.activeJobCount !== status.activeJobCount
       || candidate.pendingWakeup !== status.pendingWakeup
       || candidate.statusStale !== status.statusStale

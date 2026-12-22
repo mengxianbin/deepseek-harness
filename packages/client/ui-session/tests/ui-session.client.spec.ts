@@ -1575,6 +1575,74 @@ describe('UiSession wake-up, job-count, and stale status sources', () => {
     expect(status()?.completionInterrupted).toBeUndefined()
   })
 
+  it('keeps a deliberately stopped subagent out of the aggregate red (缺口 H·主动中止不入红)', () => {
+    const ctx = new Context()
+    const bench = createSessionsBench(ctx)
+    const parent = sessionId('deliberate-parent')
+    const child = sessionId('deliberate-child')
+    bench.binding(parent)
+    const service = createUiSession(ctx, bench)
+    const status = () => service.sessionStatus.getSnapshot().get(parent)
+    const childStatus = () => service.sessionStatus.getSnapshot().get(child)
+
+    // All clean to start: the parent's own turn ended clean and so did the child.
+    bench.list.update((draft) => {
+      if (!draft.ids.includes(child)) draft.ids.push(child)
+      draft.byId[parent] = {
+        id: parent, displayTitle: parent, running: false, retainedBy: {}, blank: false, updatedAt: 0,
+        projectionValues: { lastTurnOutcome: { kind: 'completed', at: 5 } },
+      }
+      draft.byId[child] = {
+        id: child, displayTitle: child, running: false, retainedBy: {}, blank: false, updatedAt: 0,
+        projectionValues: { lastTurnOutcome: { kind: 'completed', at: 4 } },
+      }
+      draft.projectionsBySession = {
+        [parent]: {
+          state: 'ready', error: null,
+          values: { subagentCatalog: [{ id: child, createdAt: 1, mode: 'continuable', label: 'worker' }] },
+        },
+      }
+    })
+    expect(status()?.completionOutcome).toBe('completed')
+
+    // 防撞停派: the parent called `interrupt_agent`, so the child's `turn/end`
+    // reads `aborted` with cause `parent`. That used to fold into the
+    // aggregate and paint the parent「上轮失败」(缺口 H) — now the deliberate
+    // stop is counted for the composition line and never for the verdict.
+    bench.list.update((draft) => {
+      draft.byId[child]!.projectionValues = {
+        lastTurnOutcome: { kind: 'aborted', at: 7 },
+        deliberateStop: { at: 7 },
+      }
+    })
+    expect(status()?.completionOutcome).toBe('completed')
+    expect(status()?.completionInterrupted).toBeUndefined()
+    expect(status()?.childComposition).toEqual({ done: 0, stopped: 1, failed: 0 })
+    expect(status()?.deliberateStop).toBeUndefined()
+
+    // The child's own row lights nothing either, but the hover card names the stop.
+    expect(childStatus()?.completionUnread).toBe(false)
+    expect(childStatus()?.completionOutcome).toBeUndefined()
+    expect(childStatus()?.deliberateStop).toBe(true)
+
+    // 判据⑥: a real failure still aggregates red — only the deliberate stop is lifted.
+    bench.list.update((draft) => {
+      draft.byId[child]!.projectionValues = { lastTurnOutcome: { kind: 'error', at: 8 } }
+    })
+    expect(status()?.completionOutcome).toBe('failed')
+    // No deliberate stop left, so no composition line: the red face already says
+    // it, and the line exists to explain a stop the red face does NOT show.
+    expect(status()?.childComposition).toBeUndefined()
+
+    // An outside cut keeps its red (统一红裁定 2026-11-04): the abort cause is
+    // what separates it, so a plain `aborted` child row still fails the fold.
+    bench.list.update((draft) => {
+      draft.byId[child]!.projectionValues = { lastTurnOutcome: { kind: 'aborted', at: 9 } }
+    })
+    expect(status()?.completionOutcome).toBe('failed')
+    expect(status()?.childComposition).toBeUndefined()
+  })
+
   it('turns a clean green red when an outage killed an in-flight job (聚合红·job 腿)', () => {
     const ctx = new Context()
     const bench = createSessionsBench(ctx)

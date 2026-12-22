@@ -767,6 +767,44 @@ describe('workspace browser rows', () => {
     failed.unmount()
   })
 
+  it('names a deliberate stop 主动中止 without lighting the red face (缺口 H·主动中止不入红)', () => {
+    // Nothing failed here: the dot stays idle. The sub-reason rides the detail
+    // channel only (红点不带子原因), and a resting idle row owns no leading
+    // cell at all — so the row names the stop on its hover card, never at rest.
+    vi.useFakeTimers()
+    try {
+      const stopped = renderStatusRow({ deliberateStop: true })
+      const row = screen.getByRole('treeitem')
+      expect(row.querySelector('[data-state="error"]')).toBeNull()
+      expect(screen.queryByText('主动中止（父发起）')).toBeNull()
+      fireEvent.pointerEnter(row.parentElement as HTMLElement)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.getByText('主动中止（父发起）')).toBeTruthy()
+      stopped.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // The parent's aggregate composition is the second hover-only line: the
+    // fold's构成 stays visible instead of vanishing into a plain green.
+    const parent = renderStatusRow({ completed: true, childComposition: { done: 1, stopped: 1, failed: 0 } })
+    expect(screen.getByRole('treeitem').querySelector('[data-state="done"]')).not.toBeNull()
+    expect(screen.getByText('子行结局：1 完成 · 1 主动中止 · 0 失败')).toBeTruthy()
+    parent.unmount()
+
+    // A running row drops both: the busy tier already says the stop was superseded.
+    const running = renderStatusRow({ running: true, deliberateStop: true, childComposition: { done: 0, stopped: 1, failed: 0 } })
+    expect(screen.queryByText('主动中止（父发起）')).toBeNull()
+    expect(screen.queryByText('子行结局：0 完成 · 1 主动中止 · 0 失败')).toBeNull()
+    running.unmount()
+
+    // No deliberate stop, no composition line — a plain row stays as it was.
+    const plain = renderStatusRow({ completed: true })
+    expect(screen.queryByText('主动中止（父发起）')).toBeNull()
+    expect(screen.queryByText(/子行结局/)).toBeNull()
+    plain.unmount()
+  })
+
   it('keeps the done dot lit whatever the read mark, with no row-end check (点名不改态, q4-readmark + 已阅视觉退役 1202)', () => {
     const marked = renderStatusRow({ completed: true, readMarked: true })
     let row = screen.getByRole('treeitem')

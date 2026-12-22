@@ -71,6 +71,10 @@ export interface SessionNode {
   completionOutcome?: SessionCompletionOutcome
   /** The stop was a shutdown cut (own turn, killed subagent, or killed job): the red dot names it 停机打断 in its tooltip. */
   completionInterrupted?: true
+  /** The last turn was stopped on purpose by this Session's parent (缺口 H): a hover-only line, never the dot. */
+  deliberateStop?: true
+  /** Stopped subagent children behind the aggregate verdict (缺口 H): a hover-only composition line. */
+  childComposition?: { done: number; stopped: number; failed: number }
   /** Live background jobs this Session owns; omitted while the count is zero. */
   activeJobCount?: number
   /** A durable goal is on the books while the Session is stopped — the wake-up weak mark. */
@@ -160,6 +164,10 @@ export interface SearchResultNode {
   completionOutcome?: SessionCompletionOutcome
   /** The stop was a shutdown cut: the red dot names it 停机打断 in its tooltip. */
   completionInterrupted?: true
+  /** The last turn was stopped on purpose by this Session's parent (缺口 H): a hover-only line, never the dot. */
+  deliberateStop?: true
+  /** Stopped subagent children behind the aggregate verdict (缺口 H): a hover-only composition line. */
+  childComposition?: { done: number; stopped: number; failed: number }
   /** Live background jobs this Session owns; omitted while the count is zero. */
   activeJobCount?: number
   /** A durable goal is on the books while the Session is stopped — the wake-up weak mark. */
@@ -520,6 +528,8 @@ function sessionNode(
   const pendingQuestionContinued = leftoverQuestionCards(list, s.id, pendingInteraction)
   const completionOutcome = status?.completionOutcome
   const completionInterrupted = status?.completionInterrupted
+  const deliberateStop = status?.deliberateStop
+  const childComposition = status?.childComposition
   const activeJobCount = status?.activeJobCount
   const pendingWakeup = status?.pendingWakeup
   const statusStale = status?.statusStale
@@ -536,6 +546,8 @@ function sessionNode(
     completed: status?.completionUnread === true,
     ...(completionOutcome === undefined ? {} : { completionOutcome }),
     ...(completionInterrupted === undefined ? {} : { completionInterrupted }),
+    ...(deliberateStop === undefined ? {} : { deliberateStop }),
+    ...(childComposition === undefined ? {} : { childComposition }),
     ...(activeJobCount === undefined ? {} : { activeJobCount }),
     ...(pendingWakeup === undefined ? {} : { pendingWakeup }),
     ...(statusStale === undefined ? {} : { statusStale }),
@@ -820,6 +832,8 @@ export function deriveSearchResults(
       const pendingQuestionContinued = leftoverQuestionCards(list, summary.id, pendingInteraction)
       const completionOutcome = status?.completionOutcome
       const completionInterrupted = status?.completionInterrupted
+      const deliberateStop = status?.deliberateStop
+      const childComposition = status?.childComposition
       const activeJobCount = status?.activeJobCount
       const pendingWakeup = status?.pendingWakeup
       const statusStale = status?.statusStale
@@ -839,6 +853,8 @@ export function deriveSearchResults(
         completed: status?.completionUnread === true,
         ...(completionOutcome === undefined ? {} : { completionOutcome }),
         ...(completionInterrupted === undefined ? {} : { completionInterrupted }),
+        ...(deliberateStop === undefined ? {} : { deliberateStop }),
+        ...(childComposition === undefined ? {} : { childComposition }),
         ...(activeJobCount === undefined ? {} : { activeJobCount }),
         ...(pendingWakeup === undefined ? {} : { pendingWakeup }),
         ...(statusStale === undefined ? {} : { statusStale }),

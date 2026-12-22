@@ -30,10 +30,10 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     ]
     const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
     expect(plan.execute).toHaveLength(1)
-    expect(plan.execute[0].members).toHaveLength(3)
+    expect(plan.execute[0]!.members).toHaveLength(3)
     // 代表 = 组内首见行（ts FIFO）剥前缀后的原命令；键只分组，不改写执行体。
-    expect(plan.execute[0].command).toBe('tsx scripts/build.ts --scope artifacts')
-    expect(plan.execute[0].cwd).toBe(MAIN)
+    expect(plan.execute[0]!.command).toBe('tsx scripts/build.ts --scope artifacts')
+    expect(plan.execute[0]!.cwd).toBe(MAIN)
     expect(plan.dropped).toHaveLength(0)
   })
 
@@ -95,7 +95,7 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     ]
     const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
     expect(plan.execute).toHaveLength(1)
-    expect(plan.execute[0].cwd).toBe('D:\\tech\\deepseek-harness\\apps\\web')
+    expect(plan.execute[0]!.cwd).toBe('D:\\tech\\deepseek-harness\\apps\\web')
     expect(plan.dropped).toHaveLength(0)
   })
 
@@ -103,7 +103,7 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     const rows = [row('pnpm run lint', '2026-12-19T21:00:00.000Z', '')]
     const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
     expect(plan.execute).toHaveLength(1)
-    expect(plan.execute[0].cwd).toBe(MAIN)
+    expect(plan.execute[0]!.cwd).toBe(MAIN)
     expect(plan.dropped).toHaveLength(0)
   })
 
@@ -115,9 +115,9 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     ]
     const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
     expect(plan.dropped).toHaveLength(1)
-    expect(plan.dropped[0].reason).toBe('cwd-unresolvable')
+    expect(plan.dropped[0]!.reason).toBe('cwd-unresolvable')
     expect(plan.execute).toHaveLength(1)
-    expect(plan.execute[0].cwd).toBe(MAIN)
+    expect(plan.execute[0]!.cwd).toBe(MAIN)
   })
 
   it('drops hard-pinned worktree rows (级 2：命令体硬编码 .wt/ 路径 → 丢弃留痕，不进执行列表)', () => {
@@ -127,10 +127,10 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     ]
     const plan = planNightlyConsumption(rows, { mainCwd: MAIN })
     expect(plan.execute).toHaveLength(1)
-    expect(plan.execute[0].command).toBe('pnpm exec tsx scripts/build.ts --scope artifacts')
+    expect(plan.execute[0]!.command).toBe('pnpm exec tsx scripts/build.ts --scope artifacts')
     expect(plan.dropped).toHaveLength(1)
-    expect(plan.dropped[0].reason).toBe('worktree-pinned')
-    expect(plan.dropped[0].row.command).toContain('.wt')
+    expect(plan.dropped[0]!.reason).toBe('worktree-pinned')
+    expect(plan.dropped[0]!.row.command).toContain('.wt')
   })
 
   it('orders execution build → typecheck → lint → test → other (组内 FIFO，构建暖后续)', () => {
