@@ -12,11 +12,23 @@
  * overrides — spec isolation, same convention as `DSH_FULLCHECK_TICKET`):
  *
  * - **absent** → thawed (normal gate behavior).
- * - **present** → frozen. Content is either
- *   `{"frozenAt":…,"reason":…,"thawPassword":…}` (JSON) or a plain-text
- *   thaw password. Deleting the file is the global manual thaw; passing the
- *   password via `DSH_HEAVY_IO_THAW=<password>` authorizes one invocation
- *   (both are the 人工解冻档位 — a human decision, never an automatic one).
+ * - **present** → frozen. The current schema stores only a **salted hash** of
+ *   the thaw password —
+ *   `{"frozenAt":…,"reason":…,"thawPasswordSalt":…,"thawPasswordHash":…}`.
+ *   The plaintext exists only with the human who rotated it: reading the state
+ *   file grants nothing, because `DSH_HEAVY_IO_THAW=<password>` is hashed with
+ *   the file's own salt and compared to `thawPasswordHash` (constant time).
+ *   Deleting the file is the global manual thaw; the password authorizes one
+ *   invocation (both are the 人工解冻档位 — a human decision, never an
+ *   automatic one).
+ * - **legacy plaintext refused** (thaw-password-hash-1130): the previous
+ *   schema — a `thawPassword` field, or a plain-text password body — is
+ *   **rejected loudly and fail-closed**. The legacy value is never read, never
+ *   compared, never migrated in place; the state reads back with
+ *   `legacyPlaintextRefused` so the gate can raise a `freeze-legacy-plaintext`
+ *   alarm line. A legacy file therefore **holds** every non-exempt command
+ *   until a human rotates it to hash+salt (or deletes it). 反例判据: 读旧字段
+ *   fail-open / 静默迁移 / 明文恒等比对 → 打回.
  * - **unreadable** (permission / IO error, not ENOENT) → **frozen, fail-safe**:
  *   a broken state file must hold the machine, not open it. The gate logs a
  *   loud `freeze-state-error` history line; there is no password on this path
@@ -39,14 +51,16 @@
  *    directory). The token shape is validated (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`)
  *    so a path traversal cannot be smuggled in; a missing/unreadable token
  *    file fails closed (no exemption).
- * 3. **thaw password** — `DSH_HEAVY_IO_THAW` equals the state file's
- *    `thawPassword` (or its plain-text body): one-invocation pass, recorded
- *    as `freeze-pass reason=thaw-password`.
+ * 3. **thaw password** — `DSH_HEAVY_IO_THAW` hashed with the state file's
+ *    `thawPasswordSalt`, compared to `thawPasswordHash`: one-invocation pass,
+ *    recorded as `freeze-pass reason=thaw-password` (audit line and grantedBy
+ *    semantics unchanged — 观测不中断).
  *
  * Every judgment is a cheap in-process file read — ⛔ never a spawned
  * subprocess (availability-gate anti-pattern), zero timers (the hold loop
  * lives inside the gated CLI process, which is already waiting).
  */
+import { scryptSync, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -60,8 +74,16 @@ export interface FreezeState {
   readonly detail: string
   /** True when the state file exists but could not be read (fail-safe frozen). */
   readonly stateError: boolean
-  /** Password accepted once via `DSH_HEAVY_IO_THAW`, when the file carries one. */
-  readonly thawPassword?: string
+  /** Salted hash of the thaw password — only ever a hash, only in the current schema. */
+  readonly thawPasswordHash?: string
+  /** Salt `thawPasswordHash` was derived with; a plaintext candidate is hashed with it. */
+  readonly thawPasswordSalt?: string
+  /**
+   * True when the state file still carries a legacy plaintext password (a
+   * `thawPassword` field or a plain-text body): refused fail-closed, the value
+   * is not read, and the gate raises a loud alarm line.
+   */
+  readonly legacyPlaintextRefused?: boolean
 }
 
 /** Why one command passes the freeze layer while the machine is frozen. */
@@ -93,9 +115,70 @@ export function allowTokenDir(env: NodeJS.ProcessEnv): string {
   return env.DSH_HEAVY_IO_ALLOW_DIR ?? join(homedir(), '.dsh', 'heavy-io-allow')
 }
 
+/** Derived hash length in bytes (scrypt defaults: N=16384, r=8, p=1). */
+const THAW_HASH_BYTES = 32
+
+/**
+ * Derive a thaw-password hash: `scrypt(password, salt)` as lowercase hex —
+ * synchronous and in-process (zero timers, zero spawned subprocesses: the
+ * availability-gate anti-pattern ban), so the password judgment stays one
+ * file read plus one derivation on the thaw path only.
+ * @param password - Candidate plaintext supplied via `DSH_HEAVY_IO_THAW`.
+ * @param salt - Salt read from the state file (never a secret by itself).
+ * @returns the hex hash compared against the state file's `thawPasswordHash`.
+ */
+export function hashThawPassword(password: string, salt: string): string {
+  return scryptSync(password, salt, THAW_HASH_BYTES).toString('hex')
+}
+
+/**
+ * Bounded memo of derivations (process scope): the hold loop re-judges on
+ * every poll, and a wrong candidate must not cost a scrypt per poll.
+ */
+const thawHashMemo = new Map<string, string>()
+
+/**
+ * Memoized derivation for one candidate.
+ * @param password - Candidate plaintext supplied via `DSH_HEAVY_IO_THAW`.
+ * @param salt - Salt read from the state file.
+ * @returns the derived hex hash.
+ */
+function derivedThawHash(password: string, salt: string): string {
+  const key = `${salt}::${password}`
+  const hit = thawHashMemo.get(key)
+  if (hit !== undefined) return hit
+  const value = hashThawPassword(password, salt)
+  if (thawHashMemo.size >= 8) thawHashMemo.clear()
+  thawHashMemo.set(key, value)
+  return value
+}
+
+/**
+ * Constant-time string comparison (length is fixed by the hash encoding, so
+ * only equality is observable — the plaintext candidate never reaches a
+ * plain `===`).
+ * @param a - First hex string.
+ * @param b - Second hex string.
+ * @returns true only when both are byte-identical.
+ */
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'utf8')
+  const right = Buffer.from(b, 'utf8')
+  if (left.length !== right.length) return false
+  return timingSafeEqual(left, right)
+}
+
 /**
  * Read the freeze state — fail-safe: anything but a clean ENOENT reads as
  * frozen, because a broken state file must hold the machine, never open it.
+ *
+ * Credential handling is fail-closed (thaw-password-hash-1130):
+ * - current schema (`thawPasswordHash` + `thawPasswordSalt`) → hash + salt
+ *   are surfaced for a salted comparison;
+ * - legacy plaintext (a `thawPassword` field or a plain-text body) → the file
+ *   reads back with `legacyPlaintextRefused`, **without reading the value**,
+ *   so the gate alarms and every non-exempt command keeps holding (no silent
+ *   migration, no fail-open).
  * @param env - Environment supplying the state file override.
  * @returns the state; `{frozen:false, detail:'absent'}` only for ENOENT.
  */
@@ -115,21 +198,43 @@ export async function readFreezeState(env: NodeJS.ProcessEnv): Promise<FreezeSta
     const parsed: unknown = JSON.parse(trimmed)
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
       const record = parsed as Record<string, unknown>
-      const password = typeof record.thawPassword === 'string' && record.thawPassword !== ''
-        ? record.thawPassword
-        : undefined
       const reason = typeof record.reason === 'string' && record.reason !== '' ? record.reason : undefined
+      const provenance = reason === undefined ? 'present' : `present (reason=${reason})`
+      // Legacy plaintext field: presence only — the value is never read, so no
+      // plaintext credential exists anywhere in this module.
+      if (Object.hasOwn(record, 'thawPassword')) {
+        return {
+          frozen: true,
+          detail: `${provenance}; legacy plaintext field REFUSED (fail-closed — rotate to thawPasswordHash+thawPasswordSalt)`,
+          stateError: false,
+          legacyPlaintextRefused: true,
+        }
+      }
+      const hash = typeof record.thawPasswordHash === 'string' && record.thawPasswordHash !== ''
+        ? record.thawPasswordHash
+        : undefined
+      const salt = typeof record.thawPasswordSalt === 'string' && record.thawPasswordSalt !== ''
+        ? record.thawPasswordSalt
+        : undefined
+      if (hash !== undefined && salt !== undefined) {
+        return { frozen: true, detail: provenance, stateError: false, thawPasswordHash: hash, thawPasswordSalt: salt }
+      }
       return {
         frozen: true,
-        detail: reason === undefined ? 'present' : `present (reason=${reason})`,
+        detail: `${provenance}; no thaw credential (password path disabled — freeze holds)`,
         stateError: false,
-        ...(password === undefined ? {} : { thawPassword: password }),
       }
     }
     return { frozen: true, detail: 'present (malformed content, fail-safe)', stateError: false }
   } catch {
-    // Non-JSON body = plain-text thaw password (convenience form).
-    return { frozen: true, detail: 'present (plain-text)', stateError: false, thawPassword: trimmed }
+    // Non-JSON body = legacy plain-text password: refused fail-closed, the
+    // body is not adopted as a credential (rotate to hash+salt or delete).
+    return {
+      frozen: true,
+      detail: 'present (plain-text body REFUSED — fail-closed; rotate to thawPasswordHash+thawPasswordSalt)',
+      stateError: false,
+      legacyPlaintextRefused: true,
+    }
   }
 }
 
@@ -296,8 +401,17 @@ export async function freezeExemption(command: string, env: NodeJS.ProcessEnv): 
   if (token.ok) {
     return { state, exempt: 'allow-token', detail: `${state.detail}; token grantedBy=${token.detail}` }
   }
+  // Salted-hash equality only: the candidate plaintext is derived with the
+  // file's own salt and compared constant-time. There is no plaintext field to
+  // compare against — a legacy file never reaches this branch (it carries no
+  // hash+salt pair, so it holds: fail-closed).
   const supplied = env.DSH_HEAVY_IO_THAW ?? ''
-  if (state.thawPassword !== undefined && supplied !== '' && supplied === state.thawPassword) {
+  if (
+    supplied !== ''
+    && state.thawPasswordHash !== undefined
+    && state.thawPasswordSalt !== undefined
+    && constantTimeEquals(derivedThawHash(supplied, state.thawPasswordSalt), state.thawPasswordHash)
+  ) {
     return { state, exempt: 'thaw-password', detail: state.detail }
   }
   return { state, exempt: null, detail: state.detail }

@@ -38,7 +38,11 @@
  * Exemptions = build family (segment-wise allow ∪ deny over
  * `scripts/heavy-io-stages.json`), an allow token (`DSH_HEAVY_IO_ALLOW` +
  * `~/.dsh/heavy-io-allow/<token>`), or the state file's thaw password
- * (`DSH_HEAVY_IO_THAW`); deleting the state file is the global manual thaw.
+ * (`DSH_HEAVY_IO_THAW`, hashed with the file's salt and compared to
+ * `thawPasswordHash` — never against a stored plaintext);
+ * deleting the state file is the global manual thaw. A state file still
+ * carrying a legacy **plaintext** password is refused fail-closed and alarmed
+ * with a loud `freeze-legacy-plaintext` line (thaw-password-hash-1130).
  * Detail + failure semantics = `scripts/heavy-io-freeze.ts` (state read error
  * = frozen, fail-safe, loud `freeze-state-error` line).
  *
@@ -173,7 +177,8 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
  * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough /
- *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout / freeze-state-error).
+ *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout /
+ *   freeze-state-error / freeze-legacy-plaintext).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -604,11 +609,13 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
 
 /**
  * Dedupe keys for freeze observations (process-scoped): one `freeze-pass`
- * line per exempt command, one `freeze-state-error` alarm per state file —
- * a hold loop polls every ~2s and must not flood the history log.
+ * line per exempt command, one `freeze-state-error` alarm per state file and
+ * one `freeze-legacy-plaintext` alarm per state file — a hold loop polls every
+ * ~2s and must not flood the history log.
  */
 const freezePassLogged = new Set<string>()
 const freezeStateErrorLogged = new Set<string>()
+const freezeLegacyPlaintextLogged = new Set<string>()
 
 /**
  * Freeze-aware admission (heavy-freeze-1130): the freeze layer runs BEFORE
@@ -647,6 +654,19 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
         // stderr unavailable: the audit line already carries the alarm.
       }
     }
+    if (freeze.state.legacyPlaintextRefused === true && !freezeLegacyPlaintextLogged.has(stateFile)) {
+      freezeLegacyPlaintextLogged.add(stateFile)
+      recordHistory(history, 'freeze-legacy-plaintext', command, { detail: freeze.state.detail, stateFile })
+      try {
+        process.stderr.write(
+          `heavy-io-gate: FREEZE STATE CARRIES A LEGACY PLAINTEXT PASSWORD — refused, fail-closed (reading it grants nothing): ${stateFile}\n`
+          + '  rotate to thawPasswordHash + thawPasswordSalt (scrypt), or delete the file to thaw. '
+          + 'Non-exempt commands keep holding.\n',
+        )
+      } catch {
+        // stderr unavailable: the audit line already carries the alarm.
+      }
+    }
     if (freeze.exempt !== null) {
       const key = `${freeze.exempt}:${command}`
       if (!freezePassLogged.has(key)) {
@@ -662,7 +682,7 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
       recordHistory(history, 'freeze-timeout', command, { heldMs, stateFile, detail: freeze.state.detail })
       throw new Error(
         `heavy-io-gate: frozen — hold timeout after ${String(Math.round(heldMs))}ms, exit is non-zero by design (never a green skip): ${command}\n`
-        + `  thaw = delete ${stateFile} · one-shot pass = DSH_HEAVY_IO_THAW=<thawPassword from that file> · `
+        + `  thaw = delete ${stateFile} · one-shot pass = DSH_HEAVY_IO_THAW=<rotated password, human-held — the file stores only its hash> · `
         + 'exempt = build family or DSH_HEAVY_IO_ALLOW=<token> (~/.dsh/heavy-io-allow/<token>).\n',
       )
     }
@@ -675,7 +695,7 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
       try {
         process.stderr.write(
           `heavy-io-gate: FROZEN — holding non-build command (waited ${String(Math.round(heldMs / 1000))}s): ${command}\n`
-          + `  thaw = delete ${stateFile} · password = DSH_HEAVY_IO_THAW=<thawPassword> · `
+          + `  thaw = delete ${stateFile} · password = DSH_HEAVY_IO_THAW=<rotated password, human-held — the file stores only its hash> · `
           + 'build family + DSH_HEAVY_IO_ALLOW=<token> pass.\n',
         )
       } catch {
