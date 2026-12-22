@@ -97,6 +97,20 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
   mkdirSync(allowDir, { recursive: true })
   const history = join(root, 'history.log')
   const lockDir = join(root, 'lock')
+  // Full-scan admission pinned neutral (heavyio-admit-gate-1214): the scratch
+  // children run `pnpm run typecheck` / `pnpm run build` — S1 full families —
+  // and an unticketed checkout defers them (S4/S3 → exit 2), which would mask
+  // the freeze verdict this spec measures. A fixture-scoped ticket through the
+  // documented DSH_FULLCHECK_TICKET isolation seam admits them the same way the
+  // STAGES_FILE pin-off neutralizes staging; the ticket dies with the fixture.
+  const ticketFile = join(root, 'fullcheck-ticket.json')
+  writeFileSync(ticketFile, JSON.stringify({
+    issuedAt: Date.now() / 1000,
+    ttlSec: 3600,
+    reason: 'heavy-io-freeze.spec.ts fixture — neutralize S1 full-scan admission for scratch children',
+    actor: 'spec-fixture',
+    scope: 'fullcheck',
+  }))
   const env: Record<string, string> = {
     NO_COLOR: '1',
     CI: 'false',
@@ -107,7 +121,7 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
     DSH_KILL_AUDIT_LOG: join(root, 'kill-audit.log'),
     DSH_HEAVY_IO_FLOOR_MB: '0',
     DSH_HEAVY_IO_POLL_MS: '100',
-    DSH_FULLCHECK_TICKET: join(root, 'no-ticket.json'),
+    DSH_FULLCHECK_TICKET: ticketFile,
     // Stage table pinned off: the real table would route `pnpm run build`
     // through the staged chain (heavy-io-stage-split), whose stage commands
     // are real `build.ts` invocations this scratch repo does not have. Freeze
