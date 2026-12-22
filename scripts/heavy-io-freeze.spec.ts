@@ -16,6 +16,15 @@
  *
  * Plus a mid-hold thaw case (the `freeze-thaw` observation line) and unit
  * coverage for state parsing / segment-wise whitelist / token shape.
+ *
+ * Password tightening (thaw-password-hash-1130) adds one `describe` block:
+ *  ⑤ the state file stores only `thawPasswordHash` + `thawPasswordSalt`; the
+ *     correct candidate passes with `freeze-pass reason=thaw-password`, a
+ *     wrong one never does;
+ *  ⑥ a legacy plaintext state file (a `thawPassword` field or a plain-text
+ *     body) is **refused fail-closed** — no credential surface, loud
+ *     `freeze-legacy-plaintext` line — and source grep proves no plaintext
+ *     equality comparison survives anywhere.
  * Every case isolates state / history / lock / allow dir under tmpdir — the
  * real `~/.dsh/heavy-io-hibernate` is never touched by this suite.
  */
@@ -31,6 +40,7 @@ import {
   allowTokenDir,
   freezeExemption,
   freezeStatePath,
+  hashThawPassword,
   isBuildWhitelisted,
   readFreezeState,
   splitCommandSegments,
@@ -39,6 +49,10 @@ import {
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url))
 const gateScript = fileURLToPath(new URL('./heavy-io-gate.ts', import.meta.url))
 const tsxCli = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url))
+
+/** Fixture credential: stored only as scrypt(salt, password) in the state file. */
+const SPEC_THAW_PASSWORD = 'spec-thaw-pw'
+const SPEC_THAW_SALT = 'spec-salt-1130'
 
 interface Fixture {
   readonly root: string
@@ -74,14 +88,29 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
   if (options.frozen !== false) {
     writeFileSync(stateFile, options.stateContent ?? JSON.stringify({
       frozenAt: '2026-11-30T00:00:00.000Z',
-      reason: 'heavy-freeze-1130 spec fixture',
-      thawPassword: 'spec-thaw-pw',
+      reason: 'thaw-password-hash-1130 spec fixture',
+      thawPasswordSalt: SPEC_THAW_SALT,
+      thawPasswordHash: hashThawPassword(SPEC_THAW_PASSWORD, SPEC_THAW_SALT),
     }))
   }
   const allowDir = join(root, 'allow')
   mkdirSync(allowDir, { recursive: true })
   const history = join(root, 'history.log')
   const lockDir = join(root, 'lock')
+  // Full-scan admission pinned neutral (heavyio-admit-gate-1214): the scratch
+  // children run `pnpm run typecheck` / `pnpm run build` — S1 full families —
+  // and an unticketed checkout defers them (S4/S3 → exit 2), which would mask
+  // the freeze verdict this spec measures. A fixture-scoped ticket through the
+  // documented DSH_FULLCHECK_TICKET isolation seam admits them the same way the
+  // STAGES_FILE pin-off neutralizes staging; the ticket dies with the fixture.
+  const ticketFile = join(root, 'fullcheck-ticket.json')
+  writeFileSync(ticketFile, JSON.stringify({
+    issuedAt: Date.now() / 1000,
+    ttlSec: 3600,
+    reason: 'heavy-io-freeze.spec.ts fixture — neutralize S1 full-scan admission for scratch children',
+    actor: 'spec-fixture',
+    scope: 'fullcheck',
+  }))
   const env: Record<string, string> = {
     NO_COLOR: '1',
     CI: 'false',
@@ -92,7 +121,7 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
     DSH_KILL_AUDIT_LOG: join(root, 'kill-audit.log'),
     DSH_HEAVY_IO_FLOOR_MB: '0',
     DSH_HEAVY_IO_POLL_MS: '100',
-    DSH_FULLCHECK_TICKET: join(root, 'no-ticket.json'),
+    DSH_FULLCHECK_TICKET: ticketFile,
     // Stage table pinned off: the real table would route `pnpm run build`
     // through the staged chain (heavy-io-stage-split), whose stage commands
     // are real `build.ts` invocations this scratch repo does not have. Freeze
@@ -179,9 +208,26 @@ describe('freeze acceptance ① — frozen non-build command holds and never ret
         })
         let stdout = ''
         child.stdout.on('data', (chunk) => { stdout += String(chunk) })
-        setTimeout(() => { rmSync(fixture.stateFile, { force: true }) }, 600)
+        // tsx boot is variable under machine load: a fixed delay can delete the
+        // state file before the child's first freeze check, so the gate never
+        // holds (no freeze-hold line) and the observation asserts fail. Poll for
+        // the hold line instead — delete only once the gate observably holds;
+        // a 15s ceiling still deletes on deadline so a missing hold fails loudly
+        // rather than hanging the child in an endless hold.
+        const deadline = Date.now() + 15_000
+        const deleteAfterHold = (): void => {
+          if (
+            historyLines(fixture).some(line => line.includes(' freeze-hold '))
+            || Date.now() > deadline
+          ) {
+            rmSync(fixture.stateFile, { force: true })
+            return
+          }
+          setTimeout(deleteAfterHold, 50)
+        }
+        setTimeout(deleteAfterHold, 50)
         child.on('error', reject)
-        child.on('close', code => resolve({ code, stdout }))
+        child.on('close', (code) => { resolve({ code, stdout }) })
       })
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('TYPECHECK-RAN')
@@ -323,18 +369,44 @@ describe('freeze acceptance ④ — no return-0 surface in the freeze paths', ()
 })
 
 describe('freeze state parsing (fail-safe)', () => {
-  it('absent = thawed; JSON carries the password; plain text is the password', async () => {
+  it('absent = thawed; hash+salt is surfaced; a legacy plaintext field/body is refused (fail-closed)', async () => {
     const fixture = makeFixture('state-unit', { frozen: false })
     try {
       expect((await readFreezeState(fixture.env)).frozen).toBe(false)
-      writeFileSync(fixture.stateFile, JSON.stringify({ reason: 'r', thawPassword: 'pw' }))
+      // Current schema: hash + salt only, no credential beyond them.
+      writeFileSync(fixture.stateFile, JSON.stringify({ reason: 'r', thawPasswordSalt: 's1', thawPasswordHash: 'deadbeef' }))
       const json = await readFreezeState(fixture.env)
       expect(json.frozen).toBe(true)
-      expect(json.thawPassword).toBe('pw')
+      expect(json.thawPasswordHash).toBe('deadbeef')
+      expect(json.thawPasswordSalt).toBe('s1')
+      expect(json.legacyPlaintextRefused).toBeUndefined()
+      expect(json.detail).toBe('present (reason=r)')
+      // Legacy `thawPassword` field: presence-only detection, value never read,
+      // and the password path is refused even for the once-valid plaintext.
+      writeFileSync(fixture.stateFile, JSON.stringify({ reason: 'r', thawPassword: 'pw' }))
+      const legacy = await readFreezeState(fixture.env)
+      expect(legacy.frozen).toBe(true)
+      expect(legacy.legacyPlaintextRefused).toBe(true)
+      expect(legacy.thawPasswordHash).toBeUndefined()
+      expect(legacy.thawPasswordSalt).toBeUndefined()
+      expect(legacy.detail).toContain('legacy plaintext field REFUSED')
+      const legacyVerdict = await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: 'pw' })
+      expect(legacyVerdict.exempt).toBeNull()
+      // Legacy plain-text body: refused the same way (no silent adoption).
       writeFileSync(fixture.stateFile, 'plain-pw')
       const plain = await readFreezeState(fixture.env)
       expect(plain.frozen).toBe(true)
-      expect(plain.thawPassword).toBe('plain-pw')
+      expect(plain.legacyPlaintextRefused).toBe(true)
+      expect(plain.thawPasswordHash).toBeUndefined()
+      expect(plain.detail).toContain('plain-text body REFUSED')
+      const bodyVerdict = await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: 'plain-pw' })
+      expect(bodyVerdict.exempt).toBeNull()
+      // A state file with no credential at all simply has no password path.
+      writeFileSync(fixture.stateFile, JSON.stringify({ reason: 'r' }))
+      const bare = await readFreezeState(fixture.env)
+      expect(bare.frozen).toBe(true)
+      expect(bare.legacyPlaintextRefused).toBeUndefined()
+      expect(await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: 'anything' })).toMatchObject({ exempt: null })
     } finally {
       cleanup(fixture)
     }
@@ -367,5 +439,116 @@ describe('freeze state parsing (fail-safe)', () => {
     expect(allowTokenDir({ DSH_HEAVY_IO_ALLOW_DIR: 'X:/allow' })).toBe('X:/allow')
     expect(freezeStatePath({})).toContain('heavy-io-hibernate')
     expect(allowTokenDir({})).toContain('heavy-io-allow')
+  })
+})
+
+describe('thaw password tightening (thaw-password-hash-1130)', () => {
+  it('unit: the correct candidate passes the salted compare; a wrong one, a bare state file and a re-salted hash never do', async () => {
+    const fixture = makeFixture('thaw-unit')
+    try {
+      const good = await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: SPEC_THAW_PASSWORD })
+      expect(good.exempt).toBe('thaw-password')
+      expect(good.detail).toContain('present (reason=thaw-password-hash-1130 spec fixture)')
+      const wrong = await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: `${SPEC_THAW_PASSWORD}x` })
+      expect(wrong.exempt).toBeNull()
+      expect(await freezeExemption('pnpm run typecheck', fixture.env)).toMatchObject({ exempt: null })
+      // The stored hash is salt-bound: the same password under another salt fails.
+      writeFileSync(fixture.stateFile, JSON.stringify({
+        reason: 're-salted',
+        thawPasswordSalt: 'another-salt',
+        thawPasswordHash: hashThawPassword(SPEC_THAW_PASSWORD, SPEC_THAW_SALT),
+      }))
+      const moved = await freezeExemption('pnpm run typecheck', { ...fixture.env, DSH_HEAVY_IO_THAW: SPEC_THAW_PASSWORD })
+      expect(moved.exempt).toBeNull()
+      // No credential at all = no password path (still frozen, still holding).
+      writeFileSync(fixture.stateFile, JSON.stringify({ reason: 'r' }))
+      expect((await freezeExemption('pnpm run typecheck', fixture.env)).exempt).toBeNull()
+      // Derivation is deterministic (that is how the file's hash is produced).
+      expect(hashThawPassword(SPEC_THAW_PASSWORD, SPEC_THAW_SALT))
+        .toBe(hashThawPassword(SPEC_THAW_PASSWORD, SPEC_THAW_SALT))
+    } finally {
+      cleanup(fixture)
+    }
+  })
+
+  it('CLI: the correct password passes a non-build command — exit 0 + freeze-pass reason=thaw-password', () => {
+    const fixture = makeFixture('thaw-pass-cli')
+    try {
+      const result = runGate(fixture, 'pnpm run typecheck', { DSH_HEAVY_IO_THAW: SPEC_THAW_PASSWORD })
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('TYPECHECK-RAN')
+      const passLine = historyLines(fixture).find(line => line.includes(' freeze-pass '))
+      expect(passLine).toBeDefined()
+      expect(passLine).toContain('reason=thaw-password')
+    } finally {
+      cleanup(fixture)
+    }
+  })
+
+  it('CLI: a wrong password never passes — exit 2, freeze-hold + freeze-timeout, command body never runs', () => {
+    const fixture = makeFixture('thaw-wrong-cli')
+    try {
+      const result = runGate(fixture, 'pnpm run typecheck', {
+        DSH_HEAVY_IO_THAW: 'wrong-password',
+        DSH_HEAVY_IO_FREEZE_TIMEOUT_MS: '1200',
+      })
+      expect(result.status).toBe(2)
+      expect(result.stdout).not.toContain('TYPECHECK-RAN')
+      expect(result.stderr).toContain('FROZEN')
+      const lines = historyLines(fixture)
+      expect(lines.some(line => line.includes(' freeze-hold '))).toBe(true)
+      expect(lines.some(line => line.includes(' freeze-timeout '))).toBe(true)
+      expect(lines.some(line => line.includes(' freeze-pass '))).toBe(false)
+    } finally {
+      cleanup(fixture)
+    }
+  })
+
+  it('CLI: a legacy plaintext state file refuses the password path loudly (freeze-legacy-plaintext, fail-closed)', () => {
+    const fixture = makeFixture('thaw-legacy-cli', {
+      stateContent: JSON.stringify({
+        frozenAt: '2026-11-30T00:00:00.000Z',
+        reason: 'legacy plaintext fixture',
+        thawPassword: 'leaked-old-pw',
+      }),
+    })
+    try {
+      const result = runGate(fixture, 'pnpm run typecheck', {
+        DSH_HEAVY_IO_THAW: 'leaked-old-pw',
+        DSH_HEAVY_IO_FREEZE_TIMEOUT_MS: '1200',
+      })
+      expect(result.status).toBe(2)
+      expect(result.stdout).not.toContain('TYPECHECK-RAN')
+      expect(result.stderr).toContain('LEGACY PLAINTEXT PASSWORD')
+      const lines = historyLines(fixture)
+      expect(lines.some(line => line.includes(' freeze-legacy-plaintext '))).toBe(true)
+      expect(lines.some(line => line.includes(' freeze-timeout '))).toBe(true)
+      expect(lines.some(line => line.includes(' freeze-pass '))).toBe(false)
+    } finally {
+      cleanup(fixture)
+    }
+  })
+
+  it('source grep: no plaintext password equality surface remains (thawPassword value read = 0)', () => {
+    const strip = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    const freezeSource = readFileSync(join(repositoryRoot, 'scripts', 'heavy-io-freeze.ts'), 'utf8')
+    const gateSource = readFileSync(join(repositoryRoot, 'scripts', 'heavy-io-gate.ts'), 'utf8')
+    const freezeCode = strip(freezeSource)
+    const gateCode = strip(gateSource)
+    // The legacy field may be detected by *presence* only, never as a value.
+    expect(freezeCode).not.toMatch(/state\.thawPassword(?!Hash|Salt)/)
+    expect(freezeCode).not.toMatch(/record\.thawPassword(?!Hash|Salt)/)
+    expect(freezeCode).not.toMatch(/\bsupplied\s*===/)
+    expect(freezeCode).not.toMatch(/thawPassword\s*===/)
+    expect(gateCode).not.toMatch(/state\.thawPassword(?!Hash|Salt)/)
+    expect(gateCode).not.toMatch(/record\.thawPassword(?!Hash|Salt)/)
+    expect(gateCode).not.toMatch(/\bsupplied\s*===/)
+    // The candidate is always derived and compared constant-time.
+    expect(freezeCode).toContain('hashThawPassword')
+    expect(freezeCode).toContain('timingSafeEqual')
+    // The full source may name the legacy field only to detect it (comments
+    // may describe the ban); the executable surface above proves the rest.
+    expect(freezeSource).toContain("Object.hasOwn(record, 'thawPassword')")
+    expect(freezeCode).not.toMatch(/return\s+0\b/)
   })
 })

@@ -42,7 +42,7 @@ const t = makeTranslate(zh) as WorkspaceBrowserProps['t']
 type Statuses = Parameters<typeof SessionStatusDots>[0]['statuses']
 const statuses: Statuses = [{ state: 'error', label: '失败' }]
 
-const WAKE_ROUTE = '/api/task-fsm/wake'
+const WAKE_ROUTE = '/api/session-freeze/wake'
 
 /** One summary row; projection keys are read structurally (SessionClassLine 先例). */
 function summary(id: string, projectionValues?: Record<string, unknown>): SessionSummary {

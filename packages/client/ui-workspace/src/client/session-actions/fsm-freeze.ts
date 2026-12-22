@@ -49,7 +49,7 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import type { SortTier } from '../tree.ts'
 
 /** The wake route (kept: the write face is not a poll); the server fences it to loopback. */
-const FSM_WAKE_ROUTE = '/api/task-fsm/wake'
+const FSM_WAKE_ROUTE = '/api/session-freeze/wake'
 
 /** Request ceiling for the wake POST: local and tiny; five seconds is a wedged host. */
 const FSM_TIMEOUT_MS = 5_000
