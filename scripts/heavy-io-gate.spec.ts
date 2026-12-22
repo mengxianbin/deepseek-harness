@@ -1742,6 +1742,18 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     }
   })
 
+  it('maps the artifacts shard form to its own matrix row without touching row 4 (artifacts-shard-run-1222)', () => {
+    // 行4b = 分片形新行（矩阵 §三 立行、档位日常）：结构映射 additive 在场。
+    expect(NIGHT_FORM_ROWS['4b']).toBeDefined()
+    expect(NIGHT_FORM_ROWS['4b']?.test('tsx scripts/build.ts --scope shard')).toBe(true)
+    expect(NIGHT_FORM_ROWS['4b']?.test('pnpm run build:artifacts:shard')).toBe(true)
+    // 既有行4 形态零改（红线「只加不改既有行语义」自证）：整跑形照旧命中。
+    expect(NIGHT_FORM_ROWS['4']?.test('tsx scripts/build.ts --scope artifacts')).toBe(true)
+    expect(NIGHT_FORM_ROWS['4']?.test('pnpm run build:artifacts')).toBe(true)
+    // 新形 inner `--scope shard` 靠 scope 取名零命中行4（无需收边）。
+    expect(NIGHT_FORM_ROWS['4']?.test('scripts/build.ts --scope shard')).toBe(false)
+  })
+
   it('fails open when the duty matrix is unreadable (识别 fail-open: N2 不判, queue semantics keep)', async () => {
     const name = `fs-n2-nomatrix-${Date.now()}`
     const directory = lockDir(name)

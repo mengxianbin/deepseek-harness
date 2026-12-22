@@ -132,14 +132,18 @@ const LINKED_CAPTURE_CAP_BYTES = 1024 * 1024
 const LINKED_JOURNAL_TAIL_CHARS = 1500
 
 /**
- * Default build command: the gate-wrapped artifacts leg, then the split check
- * face (`build.ts --scope check-split` — sink self-held, 32 quanta with
- * yieldStage between them). Two gate invocations = two lock quanta groups, the
- * same release/queue boundary the umbrella stage chain used; the check leg no
- * longer runs host/client full aggregates in one long hold (that hold was the
- * floor-tier kill loop, auto-build-check-split-1201).
+ * Default build command: the shard-form artifacts leg (`build:artifacts:shard` =
+ * `build.ts --scope shard` — artifacts gate graph under the分片 form, sink
+ * self-held, one lock quantum per gate boundary, artifacts-shard-run-1222), then
+ * the split check face (`build.ts --scope check-split` — sink self-held, 32
+ * quanta with yieldStage between them). Two gate invocations = two lock quanta
+ * groups, the same release/queue boundary the umbrella stage chain used; the
+ * check leg no longer runs host/client full aggregates in one long hold (that
+ * hold was the floor-tier kill loop, auto-build-check-split-1201). The check
+ * leg is untouched by artifacts-shard-run-1222 (check-split face =
+ * #checksplit-band-1222).
  */
-const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts && pnpm run build:check-split'
+const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts:shard && pnpm run build:check-split'
 
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000
