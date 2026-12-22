@@ -16,6 +16,7 @@ import {
   defaultLockDirectory,
   dutyMatrixNightRows,
   dutyMatrixPath,
+  fullScanAdmission,
   fullScanBandStatus,
   fullScanForm,
   fullcheckTicketPath,
@@ -24,6 +25,7 @@ import {
   isFullColdCommand,
   isNonEssentialCommand,
   isProcessAlive,
+  isStagedLintForm,
   NIGHT_FORM_ROWS,
   readHeavyIoLock,
   releaseHeavyIoLock,
@@ -1174,6 +1176,31 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(fullScanForm('pnpm install')).toBeNull()
     expect(fullScanForm('pnpm install && pnpm run typecheck')).toEqual({ kind: 'full', family: 'typecheck' })
     expect(fullScanForm('node -e "process.exit(7)"')).toBeNull()
+  })
+
+  it('excludes the pure .oxlintrc.staged.json command form from the S1/N2 faces (lint-s1n2-pathmis-1222)', async () => {
+    // 缺陷原形（lefthook staged 形 + 位置参含 scripts/build.ts / typecheck-split.ts）。
+    const staged = 'run-oxlint.ts --config .oxlintrc.staged.json --fix --no-error-on-unmatched-pattern scripts/build.ts scripts/typecheck-split.ts'
+    // N1 同款外层守卫：纯 staged 形 = 含 staged 配置 ∧ 无链式分隔符（& ; |）。
+    expect(isStagedLintForm(staged)).toBe(true)
+    expect(isStagedLintForm('run-oxlint.ts --fix scripts/build.ts')).toBe(false)
+    expect(isStagedLintForm('run-oxlint.ts --config .oxlintrc.staged.json --fix && run-oxlint.ts . --fix')).toBe(false)
+    // N1 面读数不变（⛔ 不动黑名单语义）：两位置参的纯 staged 形仍被 N1 守卫排除。
+    expect(isNonEssentialCommand(staged)).toBeUndefined()
+    // S1 face：位置参文件路径不再把纯 staged 形判成 build/typecheck family。
+    expect(fullScanForm(staged)).toBeNull()
+    // 不误放（反例面）：链含全形照旧 full（wiring 形 = spec 顶层「链含全形保持 full」钉）…
+    expect(fullScanForm('tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json packages/typert/generator/tests/fixtures/type-model --fix && tsx scripts/run-oxlint.ts . --fix')).toEqual({ kind: 'full', family: 'lint' })
+    // …无 staged 配置的同名路径照旧 S1 build（守卫只认 staged 配置，非文件名白名单）。
+    expect(fullScanForm('run-oxlint.ts --fix scripts/build.ts')).toEqual({ kind: 'full', family: 'build' })
+    // N2 face（direct admission，矩阵单源显式钉死）：纯 staged 形放行；同 env 下
+    // 链形仍入夜跑行 = 守卫只及纯形、不外溢。
+    const env = {
+      DSH_FULLSCAN_NOW_MS: noon,
+      DSH_IO_DUTY_MATRIX: join(repositoryRoot, '..', '..', '..', 'm-note', 'content', 'tech', 'ai', 'dsh', 'io-duty-matrix.md'),
+    }
+    expect(await fullScanAdmission(staged, env)).toBeUndefined()
+    expect(await fullScanAdmission('run-oxlint.ts --config .oxlintrc.staged.json --fix && pnpm run typecheck:split', env)).toMatchObject({ kind: 'nightly', signal: 'N2' })
   })
 
   it('reads the S3 nightly window as local [05:00, 06:00)', () => {

@@ -859,6 +859,23 @@ export type FullScanForm =
   | null
 
 /**
+ * `.oxlintrc.staged.json` 命令形判定（lint-s1n2-pathmis-1222 · N1 同款外层守卫）：
+ * 纯 staged lint 形 = 含 staged 配置且无链式分隔符（`&` / `;` / `|`）—— S1 family
+ * 与 N2 档位行共用的整体排除面。位置参里的文件路径（`scripts/build.ts`、
+ * `typecheck-split.ts` 等）是 lint 目标而非构建/拆分命令，白日双路关即此误配；
+ * staged 提交反馈 = 矩阵 §三 row1 日常档正式成员。链式形不算纯 staged 形：
+ * 含全形的链保持 full（「a chain containing a full form stays full」—— 不误放，
+ * spec 钉的 wiring 形 `… staged … && run-oxlint.ts .` 照旧命中 S1 lint 族）。
+ * ⛔ 非文件名白名单：只认 staged 配置 + 纯命令形，与 N1 的
+ * `!/\.oxlintrc\.staged\.json/.test(command)` 同款外层判定，不放宽任何行语义。
+ * @param command - The gated command string to classify.
+ * @returns true when the command is a pure staged-lint form.
+ */
+export function isStagedLintForm(command: string): boolean {
+  return /\.oxlintrc\.staged\.json/.test(command) && !/[&;|]/.test(command)
+}
+
+/**
  * Classify a gated command for full-scan admission (S1 families first, then
  * the q2 install exemption, then the whitelist/model-face exemption, then
  * whitelist/band grouping).
@@ -866,8 +883,13 @@ export type FullScanForm =
  * @returns the S1 family hit, the S2 band key, or null (no opinion).
  */
 export function fullScanForm(command: string): FullScanForm {
-  const family = FULL_SCAN_FAMILIES.find(entry => entry.pattern.test(command))
-  if (family !== undefined) return { kind: 'full', family: family.family }
+  // S1 匹配面外层守卫（N1 同款，lint-s1n2-pathmis-1222）：纯 staged lint 形整体
+  // 跳过 family 扫描（位置参文件路径 ≠ 构建命令）；install / 白名单 / band 语义
+  // 一字不动（S2 不在本单匹配面）。
+  if (!isStagedLintForm(command)) {
+    const family = FULL_SCAN_FAMILIES.find(entry => entry.pattern.test(command))
+    if (family !== undefined) return { kind: 'full', family: family.family }
+  }
   if (INSTALL_PATTERN.test(command)) return null
   // Whitelisted split faces (§十一.1 放行形): their q1 band was ruled on the
   // per-shard instrument (q1 worked example: typecheck:split p95 1215 达标),
@@ -1276,6 +1298,9 @@ function nightScopedRows(env: NodeJS.ProcessEnv): ReadonlySet<string> | undefine
  * @returns the matched row id (诊断用), or undefined when no night-tier row matches.
  */
 function nightScopedFormRow(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  // N2 匹配面外层守卫（N1 同款，lint-s1n2-pathmis-1222）：纯 staged lint 形不入
+  // 档位行判定（位置参文件路径 ≠ 夜跑档命令形态）。
+  if (isStagedLintForm(command)) return undefined
   const rows = nightScopedRows(env)
   if (rows === undefined) return undefined
   for (const id of rows) {
