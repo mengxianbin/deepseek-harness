@@ -208,7 +208,24 @@ describe('freeze acceptance ① — frozen non-build command holds and never ret
         })
         let stdout = ''
         child.stdout.on('data', (chunk) => { stdout += String(chunk) })
-        setTimeout(() => { rmSync(fixture.stateFile, { force: true }) }, 600)
+        // tsx boot is variable under machine load: a fixed delay can delete the
+        // state file before the child's first freeze check, so the gate never
+        // holds (no freeze-hold line) and the observation asserts fail. Poll for
+        // the hold line instead — delete only once the gate observably holds;
+        // a 15s ceiling still deletes on deadline so a missing hold fails loudly
+        // rather than hanging the child in an endless hold.
+        const deadline = Date.now() + 15_000
+        const deleteAfterHold = (): void => {
+          if (
+            historyLines(fixture).some(line => line.includes(' freeze-hold '))
+            || Date.now() > deadline
+          ) {
+            rmSync(fixture.stateFile, { force: true })
+            return
+          }
+          setTimeout(deleteAfterHold, 50)
+        }
+        setTimeout(deleteAfterHold, 50)
         child.on('error', reject)
         child.on('close', (code) => { resolve({ code, stdout }) })
       })
