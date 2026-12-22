@@ -72,6 +72,9 @@ export const zh = {
   'menu.fork': '分叉会话',
   'menu.archiveSession': '归档会话',
   'menu.unarchiveSession': '取消归档',
+  // 动作区 (row-perm-triaxis-1221 §二.3): 冻结/解冻 迁行「…」菜单.
+  'menu.freezeSession': '冻结会话',
+  'menu.thawSession': '解冻会话',
   'menu.pinSession': '置顶会话',
   'menu.unpinSession': '取消置顶',
   'menu.sessionId': '复制 Session ID',
@@ -369,6 +372,9 @@ export const en = {
   'menu.fork': 'Fork session',
   'menu.archiveSession': 'Archive session',
   'menu.unarchiveSession': 'Unarchive session',
+  // Action section (row-perm-triaxis-1221 §二.3): freeze/thaw live in the row "…" menu.
+  'menu.freezeSession': 'Freeze session',
+  'menu.thawSession': 'Thaw session',
   'menu.pinSession': 'Pin session',
   'menu.unpinSession': 'Unpin session',
   'menu.sessionId': 'Copy Session ID',
@@ -660,6 +666,9 @@ export const ja = {
   'menu.fork': 'セッションをフォーク',
   'menu.archiveSession': 'セッションをアーカイブ',
   'menu.unarchiveSession': 'セッションのアーカイブを解除',
+  // Action section (row-perm-triaxis-1221 §二.3): freeze/thaw live in the row "…" menu.
+  'menu.freezeSession': 'セッションを凍結',
+  'menu.thawSession': 'セッションを解凍',
   'menu.pinSession': 'セッションをピン留め',
   'menu.unpinSession': 'セッションのピン留めを解除',
   'menu.sessionId': 'セッションIDをコピー',

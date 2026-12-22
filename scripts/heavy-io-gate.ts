@@ -48,7 +48,11 @@
  * Exemptions = build family (segment-wise allow ∪ deny over
  * `scripts/heavy-io-stages.json`), an allow token (`DSH_HEAVY_IO_ALLOW` +
  * `~/.dsh/heavy-io-allow/<token>`), or the state file's thaw password
- * (`DSH_HEAVY_IO_THAW`); deleting the state file is the global manual thaw.
+ * (`DSH_HEAVY_IO_THAW`, hashed with the file's salt and compared to
+ * `thawPasswordHash` — never against a stored plaintext);
+ * deleting the state file is the global manual thaw. A state file still
+ * carrying a legacy **plaintext** password is refused fail-closed and alarmed
+ * with a loud `freeze-legacy-plaintext` line (thaw-password-hash-1130).
  * Detail + failure semantics = `scripts/heavy-io-freeze.ts` (state read error
  * = frozen, fail-safe, loud `freeze-state-error` line).
  *
@@ -88,7 +92,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -234,7 +238,7 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * @param file - History file path.
  * @param event - Event name (acquire / waiting / tier1-hold / stale-break / release / passthrough /
  *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout /
- *   freeze-state-error / jump).
+ *   freeze-state-error / freeze-legacy-plaintext / jump).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -700,13 +704,15 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
   { key: 'stage-plan', pattern: /--stage-plan\b/ },
 ]
 
-/* ── N1 非刚需黑名单（nightly-defer-expand-1215 · 黑名单 v1，段二回执 2026-12-17 照准）──
+/* ── N1 非刚需黑名单（nightly-defer-expand-1215 · 黑名单 v1，段二回执 2026-12-17 照准;
+ * 第 5 行 `oxlint-target-scan` = runnable-floor-admit-1221 件①甲案，Q3/Q4 回执 2026-12-21）──
  * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
  * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
- * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径）。
+ * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
+ * 票口只对既有四行开 = `N1_TICKET_ESCAPABLE`，第 5 行不给票逃）。
  * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
  * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
- * （增列 = 改判据面，须同批补 spec）。 */
+ * （v1 四行）+ runnable-floor-admit-1221 §七（第 5 行，回执在案）（增列 = 改判据面，须同批补 spec）。 */
 
 /**
  * Positional (non-flag) argument scan for the oxlint blacklist rows: skips
@@ -742,11 +748,14 @@ function oxlintPositionals(command: string, from: number): string[] {
 }
 
 /**
- * N1 non-essential blacklist verdict (v1 四条): returns the matched blacklist
- * key, or undefined when the command stays essential (今天语义不变 —— 黑名单
- * 结构性防反例「刚需也拦」：不在表 = 刚需). Zero IO, microsecond-cheap, runs on
- * every would-be admission. Each row's 理由/数据锚/逃生口 lives in the design doc
- * (§非刚需分类清单); adding a row there = 判据面变更 and must land with a spec.
+ * N1 non-essential blacklist verdict (v1 四行 + 第 5 行 `oxlint-target-scan`,
+ * runnable-floor-admit-1221 件①甲案 · Q3 回执 2026-12-21 = 甲): returns the
+ * matched blacklist key, or undefined when the command stays essential (今天语义
+ * 不变 —— 黑名单结构性防反例「刚需也拦」：不在表 = 刚需). Zero IO,
+ * microsecond-cheap, runs on every would-be admission. v1 四行的 理由/数据锚/逃生口
+ * lives in the design doc (nightly-defer-expand-1215 §非刚需分类清单); 第 5 行的
+ * 判据面 = runnable-floor-admit-1221 §七 (Q3=甲 / Q4=不给票逃 回执在案); adding a
+ * row = 判据面变更 and must land with a spec.
  * @param command - The gated command string to classify.
  * @returns the matched blacklist key, or undefined for an essential command.
  */
@@ -777,9 +786,33 @@ export function isNonEssentialCommand(command: string): string | undefined {
     if (oxExec !== null && oxlintPositionals(command, oxExec.index + oxExec[0].length).length >= 1) {
       return 'oxlint-dir-scan'
     }
+    // 5 run-oxlint.ts 定向扫（≥1 非 `.` 位置参；runnable-floor-admit-1221 件①甲案，
+    //    Q3 回执 = 甲）：单目录/单文件定向形白日 defer 夜窗 —— 事故原形三重逃逸的收口行。
+    //    裸 `.` 显式排除（S1 lint 族主导序，spec 钉 `run-oxlint.ts .` → undefined）；
+    //    staged 由外层守卫排除（提交命门轻活 = 日常档正式成员，非档位豁免）；
+    //    本行不入票口（Q4 回执 = 票面零扩权，见 N1_TICKET_ESCAPABLE）。
+    if (oxScript !== null) {
+      const target = oxlintPositionals(command, oxScript.index + oxScript[0].length)
+      if (target.length >= 1 && target.some(positional => positional !== '.')) {
+        return 'oxlint-target-scan'
+      }
+    }
   }
   return undefined
 }
+
+/**
+ * N1 既有四行 = 票可逃面（fullcheck 票 > 夜窗 > defer 次序对这四行原样生效）。
+ * 第 5 行 `oxlint-target-scan` 刻意不入本集：Q4 回执（2026-12-21，ask signal-face
+ * / ticket-escape 批）= 新 defer 不给票逃、票面零扩权 —— 一张自签 5 分钟票不得
+ * 打穿新闸；既有四行的票口一字不动（边界「不动 N1 既有四行语义」）。
+ */
+const N1_TICKET_ESCAPABLE: ReadonlySet<string> = new Set([
+  'vitest-fast-bare',
+  'vitest-web-scan',
+  'oxlint-multi-dir',
+  'oxlint-dir-scan',
+])
 
 /**
  * Band grouping key for S2: the SAME function classifies a candidate command
@@ -1095,16 +1128,18 @@ async function fullScanAdmissionBase(
 
 /**
  * full-scan admission = 既有 S1–S4 判定 + N1 非刚需 backstop
- * (nightly-defer-expand-1215 · 段二回执 2026-12-17 照准). The freeze layer
- * (`admissionVerdict` 的 CI → 全冷票 → full-scan → 透传相对序) is untouched:
+ * (nightly-defer-expand-1215 · 段二回执 2026-12-17 照准) + N2 档位对齐 backstop
+ * (runnable-floor-admit-1221 件② · B1 · Q3/Q4/Q5 回执 2026-12-21). The freeze
+ * layer (`admissionVerdict` 的 CI → 全冷票 → full-scan → 透传相对序) is untouched:
  * `fullScanAdmissionBase` (S1–S4, 含其 S2/S3/S4 信号一字不动) runs first and
  * its verdicts pass through unchanged; only when it would ADMIT does the
- * blacklist backstop ask `isNonEssentialCommand` —命中 → 票 > 夜窗 > defer
- * (signal 'N1', rendered through the same nightly/queue path as S2/S3/S4, so
- * the history grammar and queue ledger gain no new shape).
+ * blacklist backstop ask `isNonEssentialCommand` — 既有四行 → 票 > 夜窗 > defer
+ * (signal 'N1'); 第 5 行与 N2 档位面 → 夜窗 > defer、无票分支 (Q4 回执 = 票面零扩权).
+ * Both render through the same nightly/queue path as S1–S4, so the history
+ * grammar and queue ledger gain no new shape.
  * @param command - The command string to judge.
  * @param env - Environment supplying clock / ticket / metrics / queue seats.
- * @returns a nightly-defer verdict (S1–S4 or N1), or undefined when admission may continue.
+ * @returns a nightly-defer verdict (S1–S4, N1 or N2), or undefined when admission may continue.
  */
 export async function fullScanAdmission(
   command: string,
@@ -1112,16 +1147,142 @@ export async function fullScanAdmission(
 ): Promise<AdmissionVerdict | undefined> {
   const verdict = await fullScanAdmissionBase(command, env)
   if (verdict !== undefined) return verdict
-  const key = isNonEssentialCommand(command)
-  if (key === undefined) return undefined
   const nowMs = fullScanNowMs(env)
-  if ((await fullcheckTicketStatus(env, nowMs / 1000)).ok) return undefined
-  if (inNightlyWindow(nowMs)) return undefined
-  return {
-    kind: 'nightly',
-    signal: 'N1',
-    detail: `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`,
+  const key = isNonEssentialCommand(command)
+  if (key !== undefined) {
+    // 票口只开给既有四行（Q4 回执 2026-12-21 = 新行不给票逃，票面零扩权）。
+    if (N1_TICKET_ESCAPABLE.has(key) && (await fullcheckTicketStatus(env, nowMs / 1000)).ok) return undefined
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'N1',
+      detail: N1_TICKET_ESCAPABLE.has(key)
+        ? `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`
+        : `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
+    }
   }
+  const nightRow = nightScopedFormRow(command, env)
+  if (nightRow !== undefined) {
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'N2',
+      detail: `duty-matrix §三 row ${nightRow} is 夜跑档 — daytime defer (N2 档位对齐 backstop; no ticket escape per runnable-floor-admit-1221)`,
+    }
+  }
+  return undefined
+}
+
+/* ── N2 档位对齐 backstop（runnable-floor-admit-1221 件② · B1 运行时读矩阵）──
+ * 单源 = m-note `content/tech/ai/dsh/io-duty-matrix.md` §三 档位列（Q2 回执 = B1
+ * 运行时读矩阵，不另造清单）：档位 = 夜跑过渡 / 夜跑常态 的行，白日一律 defer 夜窗
+ * （Q5 回执 = defer 落既有夜队列，夜槽 leg2 消费 —— 夜槽无这些活的独立排程，队列
+ * 是唯一夜送达通道）。本文件只嵌「行号 → 形态正则」结构映射（不是「哪些是夜跑」的
+ * 第二份判定 —— 后者每轮现读活矩阵，翻档即刻生效；新夜跑行未入表 = spec 单源机检红）。
+ * 识别失败（矩阵不可读 / 无 §三）= 响亮 stderr 行 + 不判（识别 fail-open —— 识别不了
+ * 无从 defer；保守面由既有 S1–S4/N1/band 兜，与可用性评估④ 的 metrics band 保守侧分工）。 */
+
+/** 行号 → 形态正则（结构映射；行号 = 矩阵 # 列原样字符串，含 14b 复合号）。 */
+export const NIGHT_FORM_ROWS: Readonly<Record<string, RegExp>> = {
+  '2': /typecheck:split|typecheck-split\.ts/,
+  '3': /--scope\s+check-split|build:check-split/,
+  '4': /--scope\s+artifacts|build:artifacts/,
+  '6': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:check(?![\w-])|scripts\/build\.ts(?!\s*--scope)/,
+  '8': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?test:coverage(?![\w:-])|run-slow-lane|test:slowlane|\bh06\b/,
+  '9': /^(?!.*(?:DSH_SNAPSHOT=(?:refresh|record|replay)|\be2e\b|\.(?:spec|test)\.)).*(?:vitest\.web|--project=web)/,
+  '10': /lint-chunks\.mjs/,
+  '12': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w-])/,
+  '13': /run-slow-lane|test:slowlane/,
+  '14b': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:lib(?::(?:host|client))?(?![\w-])/,
+}
+
+/**
+ * 矩阵路径：env `DSH_IO_DUTY_MATRIX` 覆盖 > 从本文件向上找 sibling m-note 布局
+ * （与 repos.yaml `../m-note` 同布局约定；主检出与 `.wt/<slug>` 深度不同，向上走
+ * 即两侧同解）。返回 undefined = 找不到（识别 fail-open 的第一种形态）。
+ * @param env - Environment supplying the matrix path override.
+ * @returns the io-duty-matrix.md path, or undefined when no sibling layout exists.
+ */
+export function dutyMatrixPath(env: NodeJS.ProcessEnv): string | undefined {
+  const override = env.DSH_IO_DUTY_MATRIX
+  if (override !== undefined && override !== '') return override
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 8; depth += 1) {
+    const candidate = join(directory, 'm-note', 'content', 'tech', 'ai', 'dsh', 'io-duty-matrix.md')
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return undefined
+}
+
+/**
+ * 解析矩阵 §三 表：档位列（第 6 格）主档位 = 夜跑* 的行号集。主档位 = 截断到首个
+ * 全/半角括号再剥 `*` —— 行 7（日常）的档位随注里含「前态夜跑过渡」历史词面，
+ * 整格 includes 会把它误判成夜跑档（spec 钉 `row 7 ∉ night`）。
+ * @param text - Full io-duty-matrix.md content.
+ * @returns the row ids whose 档位 starts with 夜跑.
+ */
+export function dutyMatrixNightRows(text: string): Set<string> {
+  const rows = new Set<string>()
+  const section = text.split(/^## §三.*$/m)[1]?.split(/^## §四.*$/m)[0] ?? ''
+  for (const line of section.split('\n')) {
+    if (!line.startsWith('|')) continue
+    const cells = line.split('|')
+    const id = cells[1]?.trim() ?? ''
+    if (id === '' || id === '#' || /^-+$/.test(id)) continue
+    const duty = (cells[6] ?? '').split(/[（(]/)[0]?.replace(/\*/g, '').trim() ?? ''
+    if (duty.startsWith('夜跑')) rows.add(id)
+  }
+  return rows
+}
+
+/** mtime 缓存：一次准入一次 stat，翻档/改矩阵即失效重读（零轮询零定时器）。 */
+let dutyMatrixCache: {
+  readonly path: string
+  readonly mtimeMs: number
+  readonly rows: ReadonlySet<string>
+} | undefined
+
+/**
+ * 现读活矩阵的夜跑档行集（识别层）。失败 = 响亮 stderr 行 + undefined（不判）——
+ * 判定层零写史（fullScanAdmission 是无副作用判定），留痕通道 = stderr。
+ * @param env - Environment supplying the matrix path override.
+ * @returns the live night-tier row ids, or undefined when identification failed.
+ */
+function nightScopedRows(env: NodeJS.ProcessEnv): ReadonlySet<string> | undefined {
+  const path = dutyMatrixPath(env)
+  if (path === undefined) {
+    console.warn('heavy-io-gate: N2 duty matrix not found (DSH_IO_DUTY_MATRIX / sibling m-note) — 档位面不判 (识别 fail-open)')
+    return undefined
+  }
+  try {
+    const mtimeMs = statSync(path).mtimeMs
+    if (dutyMatrixCache?.path === path && dutyMatrixCache.mtimeMs === mtimeMs) return dutyMatrixCache.rows
+    const rows = dutyMatrixNightRows(readFileSync(path, 'utf8'))
+    dutyMatrixCache = { path, mtimeMs, rows }
+    return rows
+  } catch (error) {
+    console.warn(`heavy-io-gate: N2 duty matrix unreadable (${String(error)}) — 档位面不判 (识别 fail-open)`)
+    return undefined
+  }
+}
+
+/**
+ * N2 命中判定 = 命令落在「现读夜跑档行」的结构映射正则上。
+ * @param command - The gated command string to judge.
+ * @param env - Environment supplying the matrix path override.
+ * @returns the matched row id (诊断用), or undefined when no night-tier row matches.
+ */
+function nightScopedFormRow(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  const rows = nightScopedRows(env)
+  if (rows === undefined) return undefined
+  for (const id of rows) {
+    const pattern = NIGHT_FORM_ROWS[id]
+    if (pattern !== undefined && pattern.test(command)) return id
+  }
+  return undefined
 }
 
 /**
@@ -1190,11 +1351,13 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
 
 /**
  * Dedupe keys for freeze observations (process-scoped): one `freeze-pass`
- * line per exempt command, one `freeze-state-error` alarm per state file —
- * a hold loop polls every ~2s and must not flood the history log.
+ * line per exempt command, one `freeze-state-error` alarm per state file and
+ * one `freeze-legacy-plaintext` alarm per state file — a hold loop polls every
+ * ~2s and must not flood the history log.
  */
 const freezePassLogged = new Set<string>()
 const freezeStateErrorLogged = new Set<string>()
+const freezeLegacyPlaintextLogged = new Set<string>()
 
 /**
  * Freeze-aware admission (heavy-freeze-1130): the freeze layer runs BEFORE
@@ -1233,6 +1396,19 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
         // stderr unavailable: the audit line already carries the alarm.
       }
     }
+    if (freeze.state.legacyPlaintextRefused === true && !freezeLegacyPlaintextLogged.has(stateFile)) {
+      freezeLegacyPlaintextLogged.add(stateFile)
+      recordHistory(history, 'freeze-legacy-plaintext', command, { detail: freeze.state.detail, stateFile })
+      try {
+        process.stderr.write(
+          `heavy-io-gate: FREEZE STATE CARRIES A LEGACY PLAINTEXT PASSWORD — refused, fail-closed (reading it grants nothing): ${stateFile}\n`
+          + '  rotate to thawPasswordHash + thawPasswordSalt (scrypt), or delete the file to thaw. '
+          + 'Non-exempt commands keep holding.\n',
+        )
+      } catch {
+        // stderr unavailable: the audit line already carries the alarm.
+      }
+    }
     if (freeze.exempt !== null) {
       const key = `${freeze.exempt}:${command}`
       if (!freezePassLogged.has(key)) {
@@ -1248,7 +1424,7 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
       recordHistory(history, 'freeze-timeout', command, { heldMs, stateFile, detail: freeze.state.detail })
       throw new Error(
         `heavy-io-gate: frozen — hold timeout after ${String(Math.round(heldMs))}ms, exit is non-zero by design (never a green skip): ${command}\n`
-        + `  thaw = delete ${stateFile} · one-shot pass = DSH_HEAVY_IO_THAW=<thawPassword from that file> · `
+        + `  thaw = delete ${stateFile} · one-shot pass = DSH_HEAVY_IO_THAW=<rotated password, human-held — the file stores only its hash> · `
         + 'exempt = build family or DSH_HEAVY_IO_ALLOW=<token> (~/.dsh/heavy-io-allow/<token>).\n',
       )
     }
@@ -1261,7 +1437,7 @@ async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Pr
       try {
         process.stderr.write(
           `heavy-io-gate: FROZEN — holding non-build command (waited ${String(Math.round(heldMs / 1000))}s): ${command}\n`
-          + `  thaw = delete ${stateFile} · password = DSH_HEAVY_IO_THAW=<thawPassword> · `
+          + `  thaw = delete ${stateFile} · password = DSH_HEAVY_IO_THAW=<rotated password, human-held — the file stores only its hash> · `
           + 'build family + DSH_HEAVY_IO_ALLOW=<token> pass.\n',
         )
       } catch {

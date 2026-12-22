@@ -14,6 +14,8 @@ import {
   breakStaleHeavyIoLock,
   defaultHistoryFile,
   defaultLockDirectory,
+  dutyMatrixNightRows,
+  dutyMatrixPath,
   fullScanBandStatus,
   fullScanForm,
   fullcheckTicketPath,
@@ -22,6 +24,7 @@ import {
   isFullColdCommand,
   isNonEssentialCommand,
   isProcessAlive,
+  NIGHT_FORM_ROWS,
   readHeavyIoLock,
   releaseHeavyIoLock,
   splitEnvAssignments,
@@ -1262,7 +1265,10 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     const directory = lockDir(name)
     const history = historyPath(name)
     try {
-      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+      // runnable-floor-admit-1221 件②：`typecheck:split` 白日直放语义已按矩阵行 2
+      // （夜跑过渡）翻为 N2 defer（金丝雀夹具见下方 N2 节）；白日放行面迁 `--shard`
+      //（矩阵行 7 日常）同钉「whitelist face keeps queue semantics」。
+      const result = runGate(['node -e "process.exit(7)" vitest run --shard 1/4'], {
         DSH_HEAVY_IO_LOCK_DIR: directory,
         DSH_HEAVY_IO_HISTORY: history,
         DSH_FULLSCAN_NOW_MS: noon,
@@ -1510,6 +1516,222 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
 
       expect(result.error).toBeUndefined()
       expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  // ── runnable-floor-admit-1221（准入「跑得动底线」收口 · 段三施工 2026-12-21）──
+  // 回执锁定 = Q2 B1 运行时读矩阵 · Q3 甲（N1 第 5 行）· Q4 不给票逃（票面零扩权）·
+  // Q5 defer 落既有夜队列（夜槽无独立排程，队列是唯一夜送达通道）。
+
+  it('classifies the targeted run-oxlint scan row (N1 第 5 行 oxlint-target-scan)', () => {
+    // 事故原形单目录 + 单文件定向 → 新行命中（件①甲案）
+    expect(isNonEssentialCommand('run-oxlint.ts packages/client/ui-workspace')).toBe('oxlint-target-scan')
+    expect(isNonEssentialCommand('run-oxlint.ts scripts/heavy-io-gate.ts')).toBe('oxlint-target-scan')
+    expect(isNonEssentialCommand('tsx scripts/run-oxlint.ts scripts/dsh')).toBe('oxlint-target-scan')
+    // 裸 `.` 显式排除（S1 lint 族主导序；既有 spec:1155/:1405 断言不回归）
+    expect(isNonEssentialCommand('run-oxlint.ts .')).toBeUndefined()
+    // 多目录仍归行 3 既有键（四行语义不动 = 其票可逃面不变）
+    expect(isNonEssentialCommand('run-oxlint.ts ui-conversation ui-user-questions')).toBe('oxlint-multi-dir')
+    // staged 提交门轻活 = 日常档正式成员，排除项不入新行
+    expect(isNonEssentialCommand('run-oxlint.ts --config .oxlintrc.staged.json --fix scripts/a.ts')).toBeUndefined()
+    // 黑名单外面 = 刚需（既有反例一字不动）
+    expect(isNonEssentialCommand('pnpm run typecheck:split')).toBeUndefined()
+  })
+
+  it('defers targeted single-directory oxlint scans in daytime (N1 第 5 行; queue ledger + nightly-defer line)', async () => {
+    const targets = ['run-oxlint.ts packages/client/ui-workspace', 'run-oxlint.ts scripts/heavy-io-gate.ts']
+    for (const [index, target] of targets.entries()) {
+      const name = `fs-n1-target-${String(index)}-${Date.now()}`
+      const directory = lockDir(name)
+      const history = historyPath(name)
+      const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+      try {
+        const result = runGate([`node -e "process.exit(7)" ${target}`], {
+          DSH_HEAVY_IO_LOCK_DIR: directory,
+          DSH_HEAVY_IO_HISTORY: history,
+          DSH_FULLSCAN_NOW_MS: noon,
+          DSH_FULLSCAN_QUEUE: queue,
+          DSH_HEAVY_IO_POLL_MS: '100',
+        })
+
+        expect(result.error).toBeUndefined()
+        expect(result.status).toBe(2)
+        const output = `${result.stdout}${result.stderr}`
+        expect(output).toContain('deferred to the nightly window (N1)')
+        expect(output).toContain('oxlint-target-scan')
+        // 排队前 defer：锁从未被取、命令从未被跑。
+        expect(existsSync(directory)).toBe(false)
+        const lines = readFileSync(history, 'utf8')
+        expect(lines).toMatch(/ nightly-defer pid=\d+ .*signal=N1 .*cmd=node -e /)
+        expect(lines).not.toContain(' acquire ')
+        // 与 S1–S4/N1 同队列同形（渲染路径复用，队列账零新形）。
+        const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
+        expect(queued.signal).toBe('N1')
+        expect(queued.command).toContain(target)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+        rmSync(history, { force: true })
+        rmSync(queue, { force: true })
+      }
+    }
+  }, 180_000)
+
+  it('still defers a targeted oxlint scan with a valid fullcheck ticket (Q4 回执 = 票面零扩权)', async () => {
+    const name = `fs-n1-target-ticket-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    // 判定时刻钉 noon、票 issuedAt 同步钉在 noon-5s（跨钟判票 = 票必失效，测不到票口）。
+    const ticket = writeTicket(name, { issuedAt: Number(noon) / 1000 - 5 })
+    try {
+      const result = runGate(['node -e "process.exit(7)" run-oxlint.ts scripts/heavy-io-gate.ts'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLCHECK_TICKET: ticket,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      const output = `${result.stdout}${result.stderr}`
+      expect(output).toContain('deferred to the nightly window (N1)')
+      expect(output).toContain('not ticket-escapable')
+      const lines = readFileSync(history, 'utf8')
+      expect(lines).toMatch(/ nightly-defer pid=\d+ .*signal=N1 /)
+      expect(lines).not.toContain(' acquire ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+      rmSync(ticket, { force: true })
+    }
+  }, 90_000)
+
+  it('defers a night-tier whitelist form in daytime with N2 (矩阵行 2 金丝雀; queue ledger + nightly-defer line)', async () => {
+    const name = `fs-n2-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      const output = `${result.stdout}${result.stderr}`
+      expect(output).toContain('deferred to the nightly window (N2)')
+      expect(output).toContain('row 2')
+      expect(existsSync(directory)).toBe(false)
+      const lines = readFileSync(history, 'utf8')
+      expect(lines).toMatch(/ nightly-defer pid=\d+ .*signal=N2 .*cmd=node -e /)
+      expect(lines).not.toContain(' acquire ')
+      const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
+      expect(queued.signal).toBe('N2')
+      expect(queued.command).toContain('typecheck:split')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  it('admits the night-tier form inside the nightly window (N2 与 S3 同窗 = 夜窗就是给它们的)', async () => {
+    const name = `fs-n2-window-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: nightly,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      const text = readFileSync(history, 'utf8')
+      expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
+      expect(text).not.toContain(' nightly-defer ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+    }
+  }, 90_000)
+
+  it('still defers the night-tier form with a valid fullcheck ticket (Q4 回执 = N2 无票口)', async () => {
+    const name = `fs-n2-ticket-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    const ticket = writeTicket(name, { issuedAt: Number(noon) / 1000 - 5 })
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_FULLCHECK_TICKET: ticket,
+        DSH_FULLSCAN_QUEUE: queue,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(2)
+      expect(`${result.stdout}${result.stderr}`).toContain('deferred to the nightly window (N2)')
+      const lines = readFileSync(history, 'utf8')
+      expect(lines).toMatch(/ nightly-defer pid=\d+ .*signal=N2 /)
+      expect(lines).not.toContain(' acquire ')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+      rmSync(ticket, { force: true })
+    }
+  }, 90_000)
+
+  it('keeps the duty-matrix single source honest (live 夜跑档行 ⊆ NIGHT_FORM_ROWS; row 7 daily stays out)', () => {
+    const path = dutyMatrixPath({})
+    expect(path).toBeDefined()
+    const night = dutyMatrixNightRows(readFileSync(path as string, 'utf8'))
+    // 金丝雀行在夜跑档；行 7 = 日常 —— 其档位随注含「前态夜跑过渡」历史词面，
+    // 主档位前缀截断防误判（整格 includes 会把行 7 误判进夜跑档）。
+    expect(night.has('2')).toBe(true)
+    expect(night.has('7')).toBe(false)
+    // 单源机检：矩阵翻出的新夜跑行若未入结构映射表 = 红（缺行 = 打回补映射）。
+    for (const id of night) {
+      expect(NIGHT_FORM_ROWS[id], `duty-matrix night row ${id} missing from NIGHT_FORM_ROWS`).toBeDefined()
+    }
+  })
+
+  it('fails open when the duty matrix is unreadable (识别 fail-open: N2 不判, queue semantics keep)', async () => {
+    const name = `fs-n2-nomatrix-${Date.now()}`
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const missing = join(tmpdir(), `heavy-io-gate-spec-missing-matrix-${Date.now()}.md`)
+    try {
+      const result = runGate(['node -e "process.exit(7)" pnpm run typecheck:split'], {
+        DSH_HEAVY_IO_LOCK_DIR: directory,
+        DSH_HEAVY_IO_HISTORY: history,
+        DSH_FULLSCAN_NOW_MS: noon,
+        DSH_IO_DUTY_MATRIX: missing,
+        DSH_HEAVY_IO_POLL_MS: '100',
+      })
+
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(7)
+      expect(`${result.stdout}${result.stderr}`).toContain('档位面不判')
       const text = readFileSync(history, 'utf8')
       expect(text).toMatch(/ acquire pid=\d+ cmd=node -e /)
       expect(text).not.toContain(' nightly-defer ')

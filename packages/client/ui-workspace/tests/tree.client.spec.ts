@@ -1337,8 +1337,8 @@ describe('队列段抬顶退役（2026-12-03 对齐四键 · ask four-key-adopti
       [sid('rest-gray'), status(undefined)],
     ])
     const tiers = new Map<string, SortTier>([
-      [sid('thaw-green'), 'human-thaw'],
-      [sid('thaw-gray'), 'human-thaw'],
+      [sid('thaw-green'), 'human'],
+      [sid('thaw-gray'), 'human'],
       [sid('failed-red'), 'auto'],
       [sid('rest-gray'), 'auto'],
     ])
@@ -1563,22 +1563,24 @@ describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状�
       .toEqual([sid('done'), sid('parent'), sid('child')])
   })
 
-  it('键② 档位：人解 > 托管 > 人冻（同色同活跃时间）—— freezeControl 快照接线（2026-12-03 接通）', () => {
+  it('键③ 档位（二值分道）：人解 ＞ 托管未冻 ＞ 人冻 —— freezeControl 快照接线（row-perm-triaxis-1221 二值化）', () => {
     const fixture = stateOrderFixture([
       { summary: summary('auto', 100), status: statusRow({}) },
       { summary: summary('thaw', 100), status: statusRow({}) },
       { summary: summary('freeze', 100), status: statusRow({}) },
     ])
+    // 二值 SortTier ('human' | 'auto'): 人解/人冻的差别不在档位里，而在键②
+    // `frozen` —— 'freeze' 必须真的已冻，才落进已冻道垫底（人冻区）。
     const tiers = new Map<string, SortTier>([
       [sid('auto'), 'auto'],
-      [sid('thaw'), 'human-thaw'],
-      [sid('freeze'), 'human-freeze'],
+      [sid('thaw'), 'human'],
+      [sid('freeze'), 'human'],
     ])
     expect(orderByResting(
       [sid('freeze'), sid('auto'), sid('thaw')],
       fixture.list,
       fixture.statuses,
-      undefined,
+      new Set([sid('freeze')]),
       tiers,
     )).toEqual([sid('thaw'), sid('auto'), sid('freeze')])
     // 快照缺席 = schema 默认 'auto'：全体同档 → 同色同时间按 Session id 决胜
@@ -1612,8 +1614,8 @@ describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键
     ])
     const frozen = new Set<string>(['r01', 'r02', 'r03'])
     const tiers = new Map<string, SortTier>([
-      ['r01', 'human-freeze'], ['r02', 'human-freeze'], ['r03', 'human-freeze'], // 行1-3 按钮 = 🔒
-      ['r05', 'human-thaw'], // 行5 按钮 = ☀
+      ['r01', 'human'], ['r02', 'human'], ['r03', 'human'], // 行1-3 人冻（human + 已冻 → 已冻道垫底）
+      ['r05', 'human'], // 行5 人解（human + 未冻 → 未冻道居首）
       // 其余 = schema 默认 auto (行4 无钮无记录、行8-10 按钮 = ⚙)
     ])
     // WorkspaceBrowser 接线 (L1093): 四键先排 memberIds, 排好的序再进组。
@@ -1708,13 +1710,14 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
 
   // 用户三行分组第 2 行的四行（照旧成立）: 人工绿灯 > 人工灰灯 > 托管未冻结绿灯 > 托管未冻结灰灯。
   // 时间戳刻意倒挂（越该排后的越新），顺序只能来自键①~③。
-  const humanThawGreen: FourKeyFacts = { frozen: false, tier: 'human-thaw', color: 'green', updatedAt: 1 }
-  const humanThawGray: FourKeyFacts = { frozen: false, tier: 'human-thaw', color: 'gray', updatedAt: 2 }
+  // 二值 tier (row-perm-triaxis-1221): 人解 = `human` + 未冻，人冻 = `human` + 已冻。
+  const humanThawGreen: FourKeyFacts = { frozen: false, tier: 'human', color: 'green', updatedAt: 1 }
+  const humanThawGray: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 2 }
   const autoGreen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 3 }
   const autoGray: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 4 }
   // 用户三行分组第 3 行（照旧成立）: 托管已冻结 > 人工冻结 —— 人冻给最好的色与最新的时间也垫底。
   const autoFrozenGray: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 5 }
-  const humanFreezeRed: FourKeyFacts = { frozen: true, tier: 'human-freeze', color: 'red', updatedAt: 99 }
+  const humanFreezeRed: FourKeyFacts = { frozen: true, tier: 'human', color: 'red', updatedAt: 99 }
   // 四键新序: 人解灰 ＞ 托管红（档位压过状态色）。
   const autoRed: FourKeyFacts = { frozen: false, tier: 'auto', color: 'red', updatedAt: 100 }
   // 冻结沉底: 未冻的灰灯也压过已冻的红灯（键① 压过键③）。
@@ -1762,6 +1765,30 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
     expect(compareFourKeyRows(older, newer)).toBeGreaterThan(0)
     expect(compareFourKeyRows(newer, { ...newer })).toBe(0)
   })
+
+  it('四键（二值分道）：拍板四区序 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 —— 时间与色都翻不了盘', () => {
+    // 时间戳递增（越该垫底的越新）、颜色全部同为灰：顺序只能来自键②+③ 的分道。
+    const humanThaw: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 1 }
+    const autoUnfrozen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 2 }
+    const autoFrozen: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 3 }
+    const humanFrozen: FourKeyFacts = { frozen: true, tier: 'human', color: 'gray', updatedAt: 4 }
+    expect(sorted(humanFrozen, autoFrozen, autoUnfrozen, humanThaw))
+      .toEqual([humanThaw, autoUnfrozen, autoFrozen, humanFrozen])
+    expect(compareFourKeyRows(humanThaw, autoUnfrozen)).toBeLessThan(0) // 人解 ＞ 托管未冻
+    expect(compareFourKeyRows(autoUnfrozen, autoFrozen)).toBeLessThan(0) // 托管未冻 ＞ 托管已冻
+    expect(compareFourKeyRows(autoFrozen, humanFrozen)).toBeLessThan(0) // 托管已冻 ＞ 人冻
+  })
+
+  it('四键（二值分道）：同一二值 tier 在两道内翻转 —— 未冻道 human 先，已冻道 auto 先（tierRankInLane）', () => {
+    const humanUnfrozen: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 1 }
+    const autoUnfrozen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 2 }
+    expect(compareFourKeyRows(humanUnfrozen, autoUnfrozen)).toBeLessThan(0)
+    expect(compareFourKeyRows(autoUnfrozen, humanUnfrozen)).toBeGreaterThan(0)
+    const autoFrozen: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 1 }
+    const humanFrozen: FourKeyFacts = { frozen: true, tier: 'human', color: 'gray', updatedAt: 2 }
+    expect(compareFourKeyRows(autoFrozen, humanFrozen)).toBeLessThan(0)
+    expect(compareFourKeyRows(humanFrozen, autoFrozen)).toBeGreaterThan(0)
+  })
 })
 
 // ── abcd-attention-landing-1206 分期2：五层排序链（键① 注意力温度） ──
@@ -1782,7 +1809,7 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
       tiered('y-auto-red-new', 'C', 20), // 托管未冻红（显式 C 投影）
       summary('x-auto-red-old', 15), // 托管未冻红（旧）
       summary('w-auto-frozen', 99), // 托管已冻红 —— 键② 已冻沉底（即便最新）
-      summary('v-human-freeze', 40), // 人冻未冻 —— 键③ 档位压过时间
+      summary('v-human-freeze', 40), // 人冻（human + 已冻）—— 已冻道内垫在托管已冻之后
     )
     const statuses: SessionStatusSnapshot = new Map([
       [sid('z-human-thaw'), status(undefined)],
@@ -1791,15 +1818,16 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
       [sid('w-auto-frozen'), failed],
       [sid('v-human-freeze'), status(undefined)],
     ])
-    const tiers = new Map<string, SortTier>([['z-human-thaw', 'human-thaw'], ['v-human-freeze', 'human-freeze']])
-    const frozenIds = new Set(['w-auto-frozen'])
+    const tiers = new Map<string, SortTier>([['z-human-thaw', 'human'], ['v-human-freeze', 'human']])
+    const frozenIds = new Set(['w-auto-frozen', 'v-human-freeze'])
     // 输入断言：缺省路与显式路都读成 C（fail-open 不崩、显式不漂）。
     for (const id of sessions.ids) expect(attentionTierOf(sessions.byId[id]!)).toBe('C')
-    // 今日四键序（手算，独立于实现）：键② 未冻(z,y,x,v) ＞ 已冻(w)；键③
-    // 人解(z) ＞ 托管(y,x) ＞ 人冻(v)；托管段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
+    // 今日五层序（手算，独立于实现）：键② 未冻(z,y,x) ＞ 已冻(w,v)；未冻道
+    // 键③ 人解(z) ＞ 托管(y,x)；已冻道键③ 托管(w) ＞ 人冻(v)（拍板四区序）；
+    // 托管段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
     expect(orderByResting(sessions.ids, sessions, statuses, frozenIds, tiers)).toEqual([
       sid('z-human-thaw'), sid('y-auto-red-new'), sid('x-auto-red-old'),
-      sid('v-human-freeze'), sid('w-auto-frozen'),
+      sid('w-auto-frozen'), sid('v-human-freeze'),
     ])
   })
 

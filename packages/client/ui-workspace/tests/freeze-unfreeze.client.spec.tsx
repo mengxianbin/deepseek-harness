@@ -18,11 +18,18 @@
  * 4. The badge renders only while frozen, carries the reason in its label,
  *    and its click posts the wake body WITHOUT letting the row's own click
  *    through (stopPropagation) — the wake is human-only, never row-wide.
- * 5. 键② 缺省单源一条规则 (§6.2, ask `birth-gear-default`, 2026-12-04): a
- *    missing `freezeControl` (null / key absent) falls back by session class
- *    — human·unknown → `human-thaw`, bot → `auto` — with ONE console.warn;
- *    the three stored values pass through unchanged. A wake asks the source
- *    for ONE list refresh (§6.7.1 推送 + 列表刷新), never a re-poll.
+ * 5. 键② 缺省单源一条规则 (§6.2, ask `birth-gear-default`, 2026-12-04;
+ *    row-perm-triaxis-1221 二值化): a missing `freezeControl` (null / key
+ *    absent / unreadable) falls back by session class — human·unknown →
+ *    `human`, bot → `auto` — with ONE console.warn; the two stored values
+ *    (`human` / `auto`) pass through unchanged, and the legacy three-value
+ *    spellings (`human-thaw` / `human-freeze`) normalize to `human` with NO
+ *    warn — their difference lives in the 现态, carried by 键② `frozen`.
+ * 6. The write faces (row-perm-triaxis-1221): wake POSTs
+ *    `/api/session-freeze/wake` (the fsm-era `/api/task-fsm/wake` constant
+ *    was a dead route) and freeze POSTs `/api/session-freeze/freeze` with the
+ *    compound body `{taskRef, reason, actor: 'row-menu'}` — each asks the
+ *    source for ONE list refresh (§6.7.1 推送 + 列表刷新), never a re-poll.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -32,7 +39,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
 import { zh } from '../src/client/locales.ts'
 import {
-  bindFreezeSummary, frozenSnapshot, resetFrozenStore, subscribeFrozen, tiersSnapshot,
+  bindFreezeSummary, freezeSession, frozenSnapshot, resetFrozenStore, subscribeFrozen, tiersSnapshot,
   useFrozenSession, wakeFrozen, wakeTrigger,
 } from '../src/client/session-actions/fsm-freeze.ts'
 import { SessionStatusDots } from '../src/client/rows/Rows.tsx'
@@ -42,7 +49,9 @@ const t = makeTranslate(zh) as WorkspaceBrowserProps['t']
 type Statuses = Parameters<typeof SessionStatusDots>[0]['statuses']
 const statuses: Statuses = [{ state: 'error', label: '失败' }]
 
-const WAKE_ROUTE = '/api/task-fsm/wake'
+/** post-批4 routes: the fsm-era `/api/task-fsm/*` bag is dead (row-perm-triaxis-1221). */
+const WAKE_ROUTE = '/api/session-freeze/wake'
+const FREEZE_ROUTE = '/api/session-freeze/freeze'
 
 /** One summary row; projection keys are read structurally (SessionClassLine 先例). */
 function summary(id: string, projectionValues?: Record<string, unknown>): SessionSummary {
@@ -186,17 +195,16 @@ describe('fsm-freeze store', () => {
     expect(wakeTrigger('前置未终态：content/x.md#dep')).toBe('prereq-terminal')
   })
 
-  it('键② 缺省单源一条规则: explicit values pass; null/absent fall back by session class, warn once', () => {
+  it('键② 缺省单源一条规则 (二值): explicit values pass; null/absent fall back by session class, warn once', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const list = new ListSource([
-      summary('sess-thaw', { freezeControl: 'human-thaw', sessionClass: 'human' }),
-      summary('sess-freeze', { freezeControl: 'human-freeze', sessionClass: 'bot-boss' }),
+      summary('sess-human', { freezeControl: 'human', sessionClass: 'human' }),
       summary('sess-auto', { freezeControl: 'auto', sessionClass: 'bot-worker' }),
-      // Null (never set) + human class → human-thaw.
+      // Null (never set) + human class → human.
       summary('sess-null-human', { freezeControl: null, sessionClass: 'human' }),
       // Key absent + bot class → auto.
       summary('sess-absent-bot', { sessionClass: 'bot-worker' }),
-      // Key absent + unknown class → human-thaw (宁保守不误冻).
+      // Key absent + unknown class → human (宁保守不误冻).
       summary('sess-absent-unknown'),
       // Drifted value treated as missing → class fallback.
       summary('sess-drifted', { freezeControl: 'sideways', sessionClass: 'bot-boss' }),
@@ -204,15 +212,31 @@ describe('fsm-freeze store', () => {
     bindFreezeSummary({ list })
 
     const tiers = tiersSnapshot()
-    expect(tiers.get('sess-thaw')).toBe('human-thaw')
-    expect(tiers.get('sess-freeze')).toBe('human-freeze')
+    expect(tiers.get('sess-human')).toBe('human')
     expect(tiers.get('sess-auto')).toBe('auto')
-    expect(tiers.get('sess-null-human')).toBe('human-thaw')
+    expect(tiers.get('sess-null-human')).toBe('human')
     expect(tiers.get('sess-absent-bot')).toBe('auto')
-    expect(tiers.get('sess-absent-unknown')).toBe('human-thaw')
+    expect(tiers.get('sess-absent-unknown')).toBe('human')
     expect(tiers.get('sess-drifted')).toBe('auto')
     // 响亮报 one-shot: four missing rows, exactly one warn.
     expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('legacy three-value freezeControl (human-thaw / human-freeze) normalizes to human with NO warn', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const list = new ListSource([
+      summary('sess-thaw', { freezeControl: 'human-thaw', sessionClass: 'human' }),
+      // Read-compat: the legacy spelling wins over the class — the 人解/人冻
+      // difference now lives in 键② `frozen`, so the tier collapses to `human`.
+      summary('sess-freeze', { freezeControl: 'human-freeze', sessionClass: 'bot-boss' }),
+    ])
+    bindFreezeSummary({ list })
+
+    const tiers = tiersSnapshot()
+    expect(tiers.get('sess-thaw')).toBe('human')
+    expect(tiers.get('sess-freeze')).toBe('human')
+    // Legacy values are known values: no 缺省 warning fires for either row.
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('posts {taskRef: sessionId, trigger} on wake and refreshes the list once', async () => {
@@ -247,6 +271,44 @@ describe('fsm-freeze store', () => {
     const result = await wakeFrozen({ taskRef: 'sess-x', mode: 'frozen', reason: '排队位' })
 
     expect(result).toEqual({ ok: false, message: 'not frozen (nothing to wake)' })
+  })
+
+  it('posts {taskRef, reason, actor} on freeze — ONE compound write — and refreshes the list once', async () => {
+    const list = new ListSource(frozenRows())
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url !== FREEZE_ROUTE) throw new Error(`unexpected route ${url}`)
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) } as Response)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    bindFreezeSummary({ list, refresh })
+
+    const result = await freezeSession('sess-active', '人工冻结（行尾「…」菜单）')
+
+    expect(result).toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, { method: string; headers: Record<string, string>; body: string }]
+    expect(url).toBe(FREEZE_ROUTE)
+    expect(init.method).toBe('POST')
+    expect(init.headers['content-type']).toBe('application/json')
+    // 复合写 (Q1 裁定): the whole freeze lands in this one body —
+    // freezeControl + frozen are never written half-open.
+    expect(JSON.parse(init.body)).toEqual({
+      taskRef: 'sess-active',
+      reason: '人工冻结（行尾「…」菜单）',
+      actor: 'row-menu',
+    })
+    // Same event-driven re-pull as wake: one refresh, no timer, no re-poll.
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers the server error instead of throwing on a refused freeze', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      { ok: false, status: 409, json: async () => ({ error: 'already frozen' }) }))
+
+    const result = await freezeSession('sess-x', '重复冻结')
+
+    expect(result).toEqual({ ok: false, message: 'already frozen' })
   })
 })
 

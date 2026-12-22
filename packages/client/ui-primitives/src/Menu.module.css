@@ -219,9 +219,18 @@
   text-align: left;
 }
 
+/* Hover/focus fill (row-perm-triaxis-1221 §二.5#5, 三选一实测定 = (a)):
+ * derive the tint from the ITEM'S OWN text color — skin-immune by
+ * construction (whatever background the label stays readable on, 12% of that
+ * same color is a perceivable step on it). The alias hover token (dark
+ * default 8% white; skins weaker — cyan 8% on near-white = fill-step 1.07)
+ * painted a fill nobody could see. 判据⑤ readings (text vs hover face over
+ * each theme/skin page backdrop, contrast-check): NOW 5.17–16.83 → FIXED
+ * 4.86–14.53, every scenario ≥4.5:1 (min 4.86 = cyber-night light); fill
+ * step rises everywhere (default dark 1.27→1.44, harbor 1.22→1.43). */
 @media (hover: hover) {
   .item:hover:not(:disabled):not([aria-disabled='true']) {
-    background: var(--dsw-alias-interactive-bg-hover);
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
 
@@ -229,7 +238,7 @@
    same fill the pointer gets: the fill is the row's focus indication, and the
    browser's default ring would double it. */
 .item:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   outline: none;
 }
 
@@ -339,9 +348,10 @@
   background: transparent;
 }
 
-/* Fill-mode selection: the row holds the hover fill instead of a check. */
+/* Fill-mode selection: the row holds the hover fill instead of a check
+ * (same label-derived tint — row-perm-triaxis-1221 §二.5#5). */
 .selectedFill {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 
 /* Destructive row: error text/icon, danger hover fill. */
