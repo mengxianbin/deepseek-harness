@@ -29,7 +29,7 @@ export {
   setProfileVersionExemption, validatePluginVersionExemption, type ProfileCompatibility,
 } from './profile-compatibility.ts'
 import { prepareProfilePatches } from './compatibility-preflight.ts'
-import { ProfileRuntimeResolution, type RuntimeResolution } from './profile.ts'
+import { ProfileRuntimeResolution, noteProfilePatchParse, type RuntimeResolution } from './profile.ts'
 import { ResolutionRestartRequired } from './profile-resolution/resolver.ts'
 export { prepareProfileEntries, prepareProfilePatches } from './compatibility-preflight.ts'
 export { readPluginMeta, resolvePluginResource } from './package-meta.ts'
@@ -79,6 +79,8 @@ export {
   resolveBundleDir,
   resolveProfileDir,
   writeProfileManifest,
+  profileCacheStats,
+  type ProfileCacheStats,
   type Profile,
   type ProfileLayer,
   type SkippedBundle,
@@ -592,6 +594,8 @@ function anchorInsertedPluginNames(patches: PatchOptions[], file: string): Patch
 function parsePatchList(
   binName: string, file: string, content: string, label: string,
 ): PatchOptions[] {
+  // Test seam: a profile cache hit must not reach this function, so the counter stays flat across one.
+  noteProfilePatchParse()
   let parsed: unknown
   try {
     parsed = parseEntryYaml(content)

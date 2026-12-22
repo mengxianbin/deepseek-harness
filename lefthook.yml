@@ -18,8 +18,6 @@ pre-commit:
       glob: '*.{ts,tsx,mts,cts,mjs}'
       exclude:
         - 'vendor/*/src/**'
-      env:
-        DSH_HEAVY_IO: "0"
       run: node_modules/.bin/tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
@@ -48,12 +46,35 @@ pre-merge-commit:
       glob: '.agents/notes/archived/**'
       run: node_modules/.bin/tsx scripts/verify-archived-agent-notes.ts
 
-pre-push:
-  jobs:
-    - name: typecheck
-      run: pnpm exec tsx scripts/heavy-io-gate.ts 'pnpm run typecheck'
+# 2026-12-21 typecheck-split-kick-1221（用户裁定逐字「根治不了，就还是踢出日常档，
+# 然后推送门也注释掉对应调用」）：整跑 typecheck:split p95 1445 / max 2489 超日常带
+# （p95≤1331.2MB），尾片 2G+ = host 闭包地板（typecheck-granularity-1215 A 裁定
+# 不可再拆）→ 判定根治不了，pre-push stage 整段注释停用；白日推送不再跑 typecheck，
+# 夜侧 05:00 nightly（nightly-build leg1 全量）兜底。恢复 = 取消注释 + 整跑进带
+# 另裁（矩阵行2 回流）。
+# pre-push:
+#   jobs:
+#     # mainline-split-1130 件①：大颗粒 typecheck 只在主线统一跑。本 job 按 cwd
+#     # 分流（scripts/prepush-typecheck.ts）——linked worktree 响亮 SKIP 不跑重
+#     # 检查，主检出才跑 typecheck:split（分片串行 + 每片峰值实测）。
+#     - name: typecheck (mainline only)
+#       run: pnpm exec tsx scripts/prepush-typecheck.ts
 
 commit-msg:
   jobs:
     - name: mainline direct-commit gate
       run: python scripts/check-mainline-direct-commit.py
+
+# signal-event-trigger-1213 (design §三 路④): a mainline commit/merge triggers
+# the restart-signal judgment immediately instead of waiting for the minute
+# schtask. The script gates branches first (worktree commits exit before node
+# boots) and serializes with the scheduled run through the collect lock.
+post-commit:
+  jobs:
+    - name: restart-signal event collect (mainline only)
+      run: sh scripts/restart-signal/event-hook.sh
+
+post-merge:
+  jobs:
+    - name: restart-signal event collect (mainline only)
+      run: sh scripts/restart-signal/event-hook.sh

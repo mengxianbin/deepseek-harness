@@ -426,8 +426,10 @@ describe('ui-schedule browser half', () => {
       expect(chip.taskBindings).toBe(body.taskBindings)
       expect(chip.hooks.catalog).toBe(body.hooks.catalog)
       const panel = injectedFace(ctx.slots.entries('main')[0]!, undefined as never) as TaskManagerInjected
-      expect(Object.keys(managerLocales).sort()).toEqual(['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
-      for (const [language, dictionary] of Object.entries(managerLocales)) {
+      expect(Object.keys(managerLocales)).toEqual(expect.arrayContaining(['zh', 'en']))
+      // Only the two shipped languages are registered (2026-12-05 ruling).
+      for (const language of ['zh', 'en'] as const) {
+        const dictionary = managerLocales[language]
         expect(dictionary['host.createPrompt']).not.toContain('\n')
         ctx.locale.setLocale(language)
         panel.onNewTask()
@@ -435,7 +437,7 @@ describe('ui-schedule browser half', () => {
           prompt: dictionary['host.createPrompt'], whenDraftExists: 'append',
         })
       }
-      expect(startSession).toHaveBeenCalledTimes(8)
+      expect(startSession).toHaveBeenCalledTimes(2)
     } finally {
       await fiber.dispose()
       owner()
@@ -443,7 +445,7 @@ describe('ui-schedule browser half', () => {
     }
   })
 
-  it('starts each recommendation in a new conversation with its single-line request in every language', async () => {
+  it('starts each recommendation in a new conversation with its single-line request in every shipped language', async () => {
     const sidebar = sidebarStubs()
     const ctx = await baseContext(undefined, sidebar)
     const owner = ctx.slots.register({
@@ -459,7 +461,7 @@ describe('ui-schedule browser half', () => {
     await fiber.await()
     try {
       const panel = injectedFace(ctx.slots.entries('main')[0]!, undefined as never) as TaskManagerInjected
-      for (const dictionary of Object.values(managerLocales)) {
+      for (const dictionary of [managerLocales.zh, managerLocales.en]) {
         const prompts = Object.entries(dictionary).filter(([key]) => key.startsWith('recommend.') && key.endsWith('.prompt'))
         expect(prompts).toHaveLength(8)
         for (const [, prompt] of prompts) {
@@ -468,7 +470,7 @@ describe('ui-schedule browser half', () => {
           expect(startSession).toHaveBeenLastCalledWith(undefined, { prompt, whenDraftExists: 'append' })
         }
       }
-      expect(startSession).toHaveBeenCalledTimes(64)
+      expect(startSession).toHaveBeenCalledTimes(16)
     } finally {
       await fiber.dispose()
       owner()
@@ -476,8 +478,8 @@ describe('ui-schedule browser half', () => {
     }
   })
 
-  it('states each recommendation\'s shown run time in its request in every language', () => {
-    for (const dictionary of Object.values(managerLocales)) {
+  it('states each recommendation\'s shown run time in its request in every shipped language', () => {
+    for (const dictionary of [managerLocales.zh, managerLocales.en]) {
       const schedules = Object.entries(dictionary).filter(([key]) => key.startsWith('recommend.') && key.endsWith('.schedule'))
       expect(schedules).toHaveLength(8)
       for (const [key, schedule] of schedules) {

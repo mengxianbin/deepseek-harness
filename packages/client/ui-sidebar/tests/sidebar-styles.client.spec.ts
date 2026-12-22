@@ -44,6 +44,18 @@ describe('SidebarRoot.module.css', () => {
     expect(railAnchor?.get('margin-top')).toBe('12px')
   })
 
+  it('fills the foot settings seat so the trailing cluster tracks the sidebar width (FORK sidebar-foot-dock-1202)', () => {
+    // The seat must consume the row's spare width: content-sized (flex: none)
+    // it packed the whole foot left and froze the start stamp / frame pill /
+    // restart / ⋯ at one x while the sidebar widened. The launcher's growth
+    // inside the filled seat does the docking; no other rule distributes it.
+    const seat = declarations('.footRow .settingsArea')
+    expect(seat?.get('flex')).toBe('1 1 auto')
+    expect(seat?.get('width')).toBe('auto')
+    expect(declarations('.footRow')?.get('justify-content')).toBeUndefined()
+    expect(declarations('.settingsArea')?.get('min-width')).toBe('0')
+  })
+
   it('fits expanded navigation into 32px rows while retaining 36px rail controls', () => {
     const row = declarations('.panelRow')
     expect(row?.get('min-height')).toBe('32px')
@@ -71,9 +83,18 @@ describe('SidebarRoot.module.css', () => {
     expect(scrollport?.get('overflow-y')).toBe('auto')
     expect(scrollport?.get('overflow-x')).toBe('hidden')
     expect(scrollport?.get('grid-template-columns')).toBe('4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px)')
-    expect(scrollport?.get('grid-template-rows')).toBe('8px max-content 2px max-content')
-    expect(declarations('.scrollRegion')?.get('margin-top')).toBe('4px')
-    expect(declarations('.collapsed .scrollRegion')?.get('margin-top')).toBe('0')
+    // The two spacer rows are named so the section can subtract them from its
+    // own height cap; they are this viewport's only remaining slack now that the
+    // navigation lives in the foot ⋯ menu (sticky-list-anchored-1206). The top
+    // row is retired to 0 and the region seat dropped its own 4px margin: the
+    // section subtracts both, so neither ever scrolled — together they held the
+    // toolbar twice as far below the usage glance as the glance sits below the
+    // sidebar edge (sidebar-head-gap-1213).
+    expect(scrollport?.get('--dsh-sidebar-scroll-gap-top')).toBe('0px')
+    expect(scrollport?.get('--dsh-sidebar-scroll-gap-bottom')).toBe('2px')
+    expect(scrollport?.get('grid-template-rows'))
+      .toBe('var(--dsh-sidebar-scroll-gap-top) max-content var(--dsh-sidebar-scroll-gap-bottom) max-content')
+    expect(declarations('.scrollRegion')?.get('margin-top')).toBeUndefined()
     expect(scrollport?.get('margin-left')).toBe('-4px')
     expect(scrollport?.get('margin-right')).toBe('calc(2px - var(--dsh-sidebar-inline-padding))')
     expect(scrollport?.get('scroll-padding-block')).toBeUndefined()

@@ -1,7 +1,4 @@
-/** French common-namespace dictionary. */
-import type { en } from './en.ts'
-
-/** Complete French copy for the common namespace. */
+/** French common vocabulary: retired language kept as inert data (no key constraint). */
 export const fr = {
   'ok': 'OK',
   'cancel': 'Annuler',
@@ -44,4 +41,4 @@ export const fr = {
   'markdown.truncatedCharacters': '… tronqué à {total} caractères',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

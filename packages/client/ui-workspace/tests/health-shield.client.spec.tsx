@@ -76,7 +76,18 @@ const repairSignalsMirror: SessionHealthState = {
     total: 1,
     counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
     issues: [],
-    repairSignals: { repairing: 2, queued: 1, unmanaged: 0, oldestMin: 47 },
+    repairSignals: {
+      repairing: 2,
+      queued: 1,
+      unmanaged: 0,
+      oldestMin: 47,
+      // 盾逐行 (期3): one row per identified signal, counters stay in sync.
+      entries: [
+        { source: 'linked-build:dsh-web:env/abc123', state: 'repairing', sessionId: 'session-repair-1', alarm: 'env is not recognized', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:deepseek-harness:code/def456', state: 'repairing', sessionId: 'session-repair-2', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:dsh-web:oom/789', state: 'queued', lastSeen: 1_700_000_000_000 },
+      ],
+    },
   },
 }
 
@@ -87,7 +98,17 @@ const repairSignalsUnmanaged: SessionHealthState = {
     total: 1,
     counts: { running: 1, awaiting: 0, failed: 0, rest: 0 },
     issues: [],
-    repairSignals: { repairing: 0, queued: 0, unmanaged: 3, oldestMin: 95 },
+    repairSignals: {
+      repairing: 0,
+      queued: 0,
+      unmanaged: 3,
+      oldestMin: 95,
+      entries: [
+        { source: 'linked-build:dsh-web:env/abc123', state: 'unmanaged', alarm: 'env is not recognized', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:deepseek-harness:code/def456', state: 'unmanaged', sessionId: 'session-repair-2', lastSeen: 1_700_000_000_000 },
+        { source: 'linked-build:dsh-web:oom/789', state: 'unmanaged', lastSeen: 1_700_000_000_000 },
+      ],
+    },
   },
 }
 
@@ -282,42 +303,39 @@ describe('HealthShield', () => {
     expect(detail.querySelector('[data-health-section="reviveHealth"]')?.textContent).toContain('复活机制未接入')
   })
 
-  // 三态账 + 盾挂 (segment 4): the repair-signal mirror line is READ-ONLY —
-  // it renders the counts, and even 无人管 > 0 must never light the shield.
-  it('renders the repair-signal counts line when the ledger is wired (三态账 mirror)', () => {
+  // 撤修复信号段 (inbox-shield-split-1206, 2026-12-06): the mirror section is
+  // GONE from the detail — 信封 `build-repair-*` 条目承载同类信息（分工不包
+  // 含）。report 的修复信号字段保留（服务端 fold 输入零改），明细面零渲染；
+  // shield verdict has never read the field and still must not.
+  it('renders NO repair-signal section when the ledger is wired (撤盾·字段仍在)', () => {
     render(<HealthShield useSessionHealth={selector => selector(repairSignalsMirror)} t={t} />)
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
 
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    const section = detail.querySelector('[data-health-section="repairSignals"]') as HTMLElement
-    expect(section.textContent).toContain('修复信号')
-    expect(section.textContent).toContain('在修 2 · 排队 1 · 无人管 0 · 最老 47min')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
+    // 撤的只是这一段：其余四段（会话/值守/自动路由/复活）原样在场。
+    expect(detail.querySelectorAll('[data-health-section]')).toHaveLength(4)
   })
 
-  it('reddens ONLY the mirror line when 无人管 > 0 — the shield stays green (read-only mirror)', () => {
+  it('shield stays green with 无人管 > 0 in the report — the broken verdict ignores the field (read-only)', () => {
     render(<HealthShield useSessionHealth={selector => selector(repairSignalsUnmanaged)} t={t} />)
-    // Never an alarm: the broken verdict ignores repairSignals entirely.
+    // Never an alarm: the broken verdict ignores the repair-signal field entirely.
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
 
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    const line = detail.querySelector('[data-health-section="repairSignals"] [data-repair-signals]') as HTMLElement
-    expect(line.textContent).toContain('无人管 3')
-    expect(line.getAttribute('data-repair-signals')).toBe('unmanaged')
-    // Reuses the existing red notice class (no new CSS): dutyUntrusted, the
-    // single red notice line — never a new style, never an alarm.
-    expect(line.className).toContain('dutyUntrusted')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
   })
 
-  it('shows a quiet not-wired line when the repair-signal ledger is absent (optional plane)', () => {
+  it('renders NO repair-signal section when the ledger is absent either (撤盾·两态一致)', () => {
     render(<HealthShield useSessionHealth={selector => selector(noAutoRoute)} t={t} />)
     const shield = screen.getByLabelText('安康位：对账平，点击展开明细').closest('[data-health-state]') as HTMLElement
     expect(shield.getAttribute('data-health-state')).toBe('ok')
     fireEvent.click(screen.getByLabelText('安康位：对账平，点击展开明细'))
     const detail = document.querySelector('[data-health-detail=""]') as HTMLElement
-    expect(detail.querySelector('[data-health-section="repairSignals"]')?.textContent).toContain('修复信号账未接入')
+    expect(detail.querySelector('[data-health-section="repairSignals"]')).toBeNull()
   })
 })

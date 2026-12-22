@@ -32,7 +32,7 @@ import type { DshBundleManifest, DshPackageManifest } from '@deepseek-ai/dsh-pac
 import { INSTALLATION_OWNED_PROFILE_TUPLES, PROFILE_TEMPLATES, RETIRED_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { assertBundlePlatform } from './bundle-platform.ts'
 import { evaluatePluginCompatibility, pluginCompatibilityWarning } from './plugin-compatibility.ts'
-import { readProfileVersionExemptions } from './profile-compatibility.ts'
+import { PROFILE_COMPATIBILITY_FILENAME, readProfileVersionExemptions } from './profile-compatibility.ts'
 import { loadOverlayPatches } from './index.ts'
 import { realModuleDirectory } from './profile-resolution/legacy-links.ts'
 
@@ -673,6 +673,200 @@ export function resolveBundleDir(
 }
 
 /**
+ * Counters of the profile read cache and of patch-list parsing. Read-only for consumers: only
+ * {@link loadProfileDirectory}'s cache and `parsePatchList` (through {@link noteProfilePatchParse}) increment
+ * them, and tests assert deltas rather than resetting, so suites never share a zero point.
+ */
+export interface ProfileCacheStats {
+  /** Lookups that returned the profile the previous call already read. */
+  hits: number
+  /** Lookups with no usable cache: a cold key, or a recorded input whose stat changed. */
+  misses: number
+  /** Full reads forced because no fingerprint could be judged (a deleted input, a failed stat, an unresolvable bundle). */
+  fallbacks: number
+  /** Reads that actually went through the full read-and-parse path. */
+  fullLoads: number
+  /** Patch lists parsed by `parsePatchList`: bundle, profile, home, local, and overlay layers. */
+  patchParses: number
+}
+
+/** One input file a profile read consumes: where it is, and whether its absence may be a cached state. */
+interface ProfileInput {
+  /** Absolute path of the file, through {@link resolveLinkedPath} for a file the read opens through a link. */
+  path: string
+  /**
+   * Whether the read cannot produce a profile without this file (the profile manifest, a bundle manifest). Its
+   * `ENOENT` is not a storable state — the package was deleted or renamed — so a fingerprint naming it is
+   * uncomputable and the caller must fall back to a full read. Optional files (compatibility, patch layers)
+   * record `absent` instead, which still invalidates the entry the moment the file appears.
+   */
+  required: boolean
+}
+
+/**
+ * Stat one input for the fingerprint: `mtimeMs:size` while the file is there, `absent` for a missing optional
+ * file, and `undefined` when no state can be judged at all.
+ * @param input - the file and whether its absence is a storable state.
+ * @returns the state token, or `undefined` when this input is unjudgeable.
+ */
+function profileInputState(input: ProfileInput): string | undefined {
+  try {
+    const stat = statSync(input.path)
+    return `${stat.mtimeMs}:${stat.size}`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !input.required) return 'absent'
+    return undefined
+  }
+}
+
+/**
+ * Fingerprint a whole input list, stopping at the first input that cannot be judged.
+ * @param inputs - the files, in the order the read recorded them.
+ * @returns the fingerprint, or `undefined` as soon as one input is unjudgeable.
+ */
+function profileFingerprint(inputs: readonly ProfileInput[]): string | undefined {
+  const states: string[] = []
+  for (const input of inputs) {
+    const state = profileInputState(input)
+    if (state === undefined) return undefined
+    states.push(`${input.path}\u0000${state}`)
+  }
+  return states.join('\u0001')
+}
+
+/** What one key's last full read recorded: its inputs, their fingerprint at read time, and the shared result. */
+interface ProfileCacheEntry {
+  /** Inputs that decide the bundle list, read first: profile manifest, compatibility file, user patch file. */
+  level1: readonly ProfileInput[]
+  /** Inputs read once the list was known: every resolved bundle manifest and patch file, in load order. */
+  level2: readonly ProfileInput[]
+  /** Fingerprint of {@link level1} taken immediately before each of those reads; `''` for an unusable entry. */
+  level1Fingerprint: string
+  /** Fingerprint of {@link level2} taken the same way; `''` for an unusable entry. */
+  level2Fingerprint: string
+  /** Whether every input could be recorded; a `false` entry always falls back to a full read. */
+  cacheable: boolean
+  /** The profile that read produced, handed out shared to every later hit. */
+  profile: Profile
+}
+
+/**
+ * The input-fingerprint cache of {@link loadProfileDirectory}, keyed by `binName`, profile directory,
+ * installation anchor, and whether the user layer is read. There is no TTL and no time window: an entry is
+ * reused only while every input file it recorded still has the `mtimeMs`+`size` it had when the profile was
+ * read, so a write invalidates on the next call and an untouched tree never re-reads.
+ */
+const profileDirectoryCache = new Map<string, ProfileCacheEntry>()
+
+/** Mutable counters behind {@link profileCacheStats}. */
+const profileCacheCounters: ProfileCacheStats = { hits: 0, misses: 0, fallbacks: 0, fullLoads: 0, patchParses: 0 }
+
+/** Read-only view of the cache and parse counters; see {@link ProfileCacheStats}. */
+export const profileCacheStats: Readonly<ProfileCacheStats> = profileCacheCounters
+
+/**
+ * Count one patch-list parse. Package-internal test seam: `parsePatchList` in `./index.ts` reports through
+ * this so a test can prove that a cache hit parsed nothing.
+ */
+export function noteProfilePatchParse(): void {
+  profileCacheCounters.patchParses += 1
+}
+
+/**
+ * Run the full read of a profile directory, recording every input file it consumes.
+ *
+ * Each input is stat'ed immediately before the read that consumes it, never after, so the stored fingerprint
+ * never describes a state newer than the content the returned profile was parsed from: a write that lands
+ * between the stat and the read (or any time after it) leaves the recorded state behind the file and the next
+ * call misses. Recording a stat never changes the read itself — a failure only marks the entry uncacheable —
+ * so every error the read throws is exactly the error it threw before the cache existed.
+ *
+ * @param key - the cache key of this call (see {@link loadProfileDirectory}).
+ * @param binName - the diagnostic prefix on thrown errors.
+ * @param dir - absolute profile package directory.
+ * @param installAnchor - absolute path of the owning dsh app's package.json.
+ * @param userLayer - whether `cordis.patch.yml` is read as part of this result.
+ * @returns the loaded profile, stored under `key` when every input could be recorded.
+ */
+function readProfileDirectory(
+  key: string, binName: string, dir: string, installAnchor: string, userLayer: boolean,
+): Profile {
+  profileCacheCounters.fullLoads += 1
+  const level1: ProfileInput[] = []
+  const level2: ProfileInput[] = []
+  const level1States: string[] = []
+  const level2States: string[] = []
+  let cacheable = true
+  /** Record one input and stat it now, before the read that consumes it. */
+  const record = (bucket: ProfileInput[], states: string[], path: string, required: boolean): void => {
+    const input: ProfileInput = { path, required }
+    bucket.push(input)
+    const state = profileInputState(input)
+    if (state === undefined) cacheable = false
+    else states.push(`${path}\u0000${state}`)
+  }
+  // Level 1: the profile's own files, which decide the bundle list below. Recording them first is what makes
+  // the two levels safe — the bundle manifest and patch paths only become stat-able once the manifest has
+  // named them, and a changed manifest may have dropped or replaced them, so level 2 is only ever compared
+  // when level 1 says the list is the same one these paths were recorded for.
+  record(level1, level1States, join(dir, 'package.json'), true)
+  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
+  const bundles = manifest.dsh?.profile?.bundles ?? []
+  const layers: ProfileLayer[] = []
+  const skippedBundles: SkippedBundle[] = []
+  if (bundles.length > 0) record(level1, level1States, join(dir, PROFILE_COMPATIBILITY_FILENAME), false)
+  const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
+  for (const packageName of bundles) {
+    let packageDir: string
+    try {
+      packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
+    } catch (error) {
+      // No path to stat: this bundle resolved to nothing, so no fingerprint of this profile can be judged.
+      cacheable = false
+      skippedBundles.push({ packageName, reason: String(error) })
+      continue
+    }
+    try {
+      record(level2, level2States, join(packageDir, 'package.json'), true)
+      const bundleManifest = readProfileManifest(binName, packageDir)
+      const bundle = bundleManifest.dsh?.bundle
+      if (bundle === undefined) {
+        throw new Error(`${binName}: profile bundle ${JSON.stringify(packageName)} declares no dsh.bundle in its package.json`)
+      }
+      assertBundlePlatform(bundle.platforms, process.platform)
+      // A bundle is not a plugin row, so row admission never reads its own dsh requirements.
+      const issue = evaluatePluginCompatibility(bundleManifest, exemptions)
+      if (issue !== undefined && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue))
+      const patchPaths = bundlePatchPaths(packageDir, bundle)
+      const patches: PatchOptions[] = []
+      for (const patchPath of patchPaths) {
+        record(level2, level2States, resolveLinkedPath(patchPath), false)
+        patches.push(...loadOverlayPatches(binName, patchPath))
+      }
+      layers.push({ packageName, packageDir, patchPaths, patches })
+    } catch (error) {
+      skippedBundles.push({ packageName, reason: String(error) })
+    }
+  }
+  const patchPath = resolveLinkedPath(join(dir, PROFILE_PATCH_FILENAME))
+  let patches: PatchOptions[] = []
+  if (userLayer) {
+    record(level1, level1States, patchPath, false)
+    if (existsSync(patchPath)) patches = loadOverlayPatches(binName, patchPath)
+  }
+  const profile: Profile = { name: basename(dir), dir, layers, patchPath, patches, skippedBundles }
+  profileDirectoryCache.set(key, {
+    level1,
+    level2,
+    level1Fingerprint: level1States.join('\u0001'),
+    level2Fingerprint: level2States.join('\u0001'),
+    cacheable,
+    profile,
+  })
+  return profile
+}
+
+/**
  * Load an already initialized profile directory without resolving it through
  * the shared Harness home. This is used by application-owned profiles whose
  * package project and lifecycle belong to that application.
@@ -680,6 +874,16 @@ export function resolveBundleDir(
  * manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
  * the profile does not exempt are skipped
  * without changing the manifest and listed in `skippedBundles`; nothing is printed.
+ *
+ * Reads are memoized on an input fingerprint: while the stat (`mtimeMs`+`size`) of every file the previous
+ * read consumed — the profile manifest, the compatibility file, each bundle manifest, each patch file, and
+ * `cordis.patch.yml` when the user layer is read — is unchanged, the call returns the profile that read
+ * produced. **The returned object is shared cache, not a fresh copy: callers must treat it as read-only and
+ * never mutate `layers`, `patches`, or anything they nest** (composing clones first — `composeEntries`,
+ * `readProfilePatches`, `structuredClone` — which is what every caller does today). When no fingerprint can be
+ * judged (a deleted bundle package, a failed stat, or any input this reader could not record) the call falls
+ * back to a full read exactly as it behaved before the cache existed, counted in {@link profileCacheStats}.
+ *
  * @param binName - the diagnostic prefix on thrown errors.
  * @param dir - absolute profile package directory.
  * @param installAnchor - absolute path of the owning dsh app's package.json.
@@ -692,35 +896,30 @@ export function loadProfileDirectory(
   installAnchor: string,
   options: { userLayer?: boolean } = {},
 ): Profile {
-  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
-  const bundles = manifest.dsh?.profile?.bundles ?? []
-  const layers: ProfileLayer[] = []
-  const skippedBundles: SkippedBundle[] = []
-  const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
-  for (const packageName of bundles) {
-    try {
-      const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
-      const bundleManifest = readProfileManifest(binName, packageDir)
-      const bundle = bundleManifest.dsh?.bundle
-      if (bundle === undefined) {
-        throw new Error(`${binName}: profile bundle ${JSON.stringify(packageName)} declares no dsh.bundle in its package.json`)
+  const userLayer = options.userLayer !== false
+  const key = `${binName}\u0000${dir}\u0000${installAnchor}\u0000${userLayer ? '1' : '0'}`
+  const cached = profileDirectoryCache.get(key)
+  if (cached === undefined) profileCacheCounters.misses += 1
+  else if (!cached.cacheable) profileCacheCounters.fallbacks += 1
+  else {
+    // Two levels, cheapest and most decisive first: level 1 is the profile's own files, which decide which
+    // bundles and patch files are inputs at all. Only when it is unchanged do the paths recorded last time
+    // still name this call's inputs, so level 2 is stat'ed afterwards — a manifest change must report a miss,
+    // not a fallback caused by a path the new list no longer has.
+    const level1 = profileFingerprint(cached.level1)
+    if (level1 === undefined) profileCacheCounters.fallbacks += 1
+    else if (level1 !== cached.level1Fingerprint) profileCacheCounters.misses += 1
+    else {
+      const level2 = profileFingerprint(cached.level2)
+      if (level2 === undefined) profileCacheCounters.fallbacks += 1
+      else if (level2 !== cached.level2Fingerprint) profileCacheCounters.misses += 1
+      else {
+        profileCacheCounters.hits += 1
+        return cached.profile
       }
-      assertBundlePlatform(bundle.platforms, process.platform)
-      // A bundle is not a plugin row, so row admission never reads its own dsh requirements.
-      const issue = evaluatePluginCompatibility(bundleManifest, exemptions)
-      if (issue !== undefined && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue))
-      const patchPaths = bundlePatchPaths(packageDir, bundle)
-      const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))
-      layers.push({ packageName, packageDir, patchPaths, patches })
-    } catch (error) {
-      skippedBundles.push({ packageName, reason: String(error) })
     }
   }
-  const patchPath = resolveLinkedPath(join(dir, PROFILE_PATCH_FILENAME))
-  const patches = options.userLayer !== false && existsSync(patchPath)
-    ? loadOverlayPatches(binName, patchPath)
-    : []
-  return { name: basename(dir), dir, layers, patchPath, patches, skippedBundles }
+  return readProfileDirectory(key, binName, dir, installAnchor, userLayer)
 }
 
 /**

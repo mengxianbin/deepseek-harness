@@ -245,7 +245,7 @@ Later system messages supplied to the adapter stay out of the initial prompt, pr
 
 #### What the model sees
 
-pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. If pi-ai reports invalid completed arguments, the attempt fails with `MALFORMED_RESPONSE` before tool dispatch and publishes no successful replay state. The default normal retry policy excludes this code; an explicit retry policy still controls recovery.
+pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. If pi-ai reports invalid completed arguments, the adapter still publishes the call as an ordinary tool-call block carrying the model's own raw argument text, so the harness's argument validation reports the failure to the model in-band and the turn continues instead of failing with `MALFORMED_RESPONSE`; a `length`-truncated stream keeps its incomplete call unpublished. Validation runs before any tool body, so an invalid call never executes.
 
 #### Token effect
 

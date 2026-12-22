@@ -6,7 +6,10 @@
  * declarations already on disk; the default runs both step sets as one dependency graph, so the
  * aggregate checks overlap the remaining artifact steps. `--scope typecheck` (`pnpm run typecheck`)
  * generates Typert declarations before package compilation, then type-checks every package project
- * and both aggregate programs without bundling.
+ * and both aggregate programs without bundling. `--scope check-split` (`pnpm run build:check-split`)
+ * runs the 32-quantum split driver of `typecheck:split` under this process's own gate lease —
+ * the auto-build check face (auto-build-check-split-1201): one lock quantum per slice, `yieldStage`
+ * between quanta, peak table on stdout, so no single hold reaches the floor-tier kill window.
  */
 
 import { rmSync } from 'node:fs'
@@ -25,17 +28,20 @@ import { memorySnapshot, recordDie } from './die-log.ts'
 import { enterHeavyIoGate } from './heavy-io-gate.ts'
 import type { LibraryStep } from './compile-referenced-projects.ts'
 import { beginBuild, endBuild, STAMP_ACTIVE_ENV } from './restart-signal/build-stamp.ts'
-import { readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
+import { currentToolchain, readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
+import { formatVersionLabel } from '../packages/client/ui-settings-general/src/restart.ts'
 import { pnpmCommand } from './release/process.ts'
 import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { runAggregate } from './run-gates.ts'
 import type { AggregateHooks, Gate } from './run-gates.ts'
+import { runSplitQuanta } from './typecheck-split.ts'
+import { planWorkspaceBatches } from './workspace-batches.ts'
 
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
- * or every type check with the generated Typert declarations it needs.
+ * every type check with the generated Typert declarations it needs, or the 32-quantum split check.
  */
-export type BuildScope = 'complete' | 'artifacts' | 'check' | 'typecheck'
+export type BuildScope = 'complete' | 'artifacts' | 'check' | 'typecheck' | 'check-split'
 
 /** Parsed command-line selection of one build invocation. */
 export interface BuildArguments {
@@ -50,8 +56,8 @@ export interface BuildArguments {
  * Parse the build command line.
  * @param args - Arguments after the script path.
  * @returns The selected scope and requested client build profile.
- * @throws If an option is unknown, the scope is not `artifacts`, `check`, or `typecheck`,
- *   or `--profile` accompanies `--scope check` or `--scope typecheck`.
+ * @throws If an option is unknown, the scope is not `artifacts`, `check`, `check-split`, or `typecheck`,
+ *   or `--profile` accompanies `--scope check`, `--scope check-split` or `--scope typecheck`.
  */
 export function parseBuildArguments(args: readonly string[]): BuildArguments {
   const { values } = parseArgs({
@@ -63,11 +69,11 @@ export function parseBuildArguments(args: readonly string[]): BuildArguments {
     },
     allowPositionals: false,
   })
-  if (values.scope !== undefined && values.scope !== 'artifacts' && values.scope !== 'check' && values.scope !== 'typecheck') {
-    throw new Error(`build: --scope must be artifacts, check, or typecheck, got ${JSON.stringify(values.scope)}; omit it for the complete build`)
+  if (values.scope !== undefined && values.scope !== 'artifacts' && values.scope !== 'check' && values.scope !== 'typecheck' && values.scope !== 'check-split') {
+    throw new Error(`build: --scope must be artifacts, check, check-split, or typecheck, got ${JSON.stringify(values.scope)}; omit it for the complete build`)
   }
   const scope: BuildScope = values.scope ?? 'complete'
-  if ((scope === 'check' || scope === 'typecheck') && values.profile !== undefined) {
+  if ((scope === 'check' || scope === 'typecheck' || scope === 'check-split') && values.profile !== undefined) {
     throw new Error(`build: --profile selects artifact values and does not apply to --scope ${scope}`)
   }
   return { scope, profile: values.profile, serial: values.serial }
@@ -104,10 +110,45 @@ export function buildGates(
   const gates: Gate[] = []
   if (scope === 'complete' || scope === 'artifacts') {
     gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], [], env))
+    let hostBundleLast = 'host-src'
+    let clientBundleLast = 'client-src'
     for (const step of libraryBuildSteps(root, 'all')) {
-      gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
+      if (step.id === 'host-bundle' || step.id === 'client-bundle') {
+        // One gate per planned workspace batch, chained serially: the batches
+        // of one face never overlap, so the leg's tree never stacks two
+        // tsdown processes, and the next step waits for the last batch. The
+        // shared plan puts each heavy member alone in its own batch, so no
+        // single gate inherits that member's full in-process cost
+        // (artifacts-tsdown-split-1202).
+        const plan = planWorkspaceBatches(step.id === 'host-bundle' ? 'host' : 'client', root)
+        let previous = step.id === 'host-bundle' ? 'host-src' : 'client-src'
+        for (let index = 1; index <= plan.length; index++) {
+          const batch = plan[index - 1]
+          if (batch === undefined) throw new Error(`tsdown: batch ${String(index)} missing from ${step.id} plan`)
+          const batchId = `${step.id}-${String(index)}`
+          const batchLabel = `${String(index)}/${String(plan.length)}`
+          const unit = batch?.unit
+          const unitFlag = unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`
+          gates.push({
+            id: batchId,
+            label: `${step.label} ${batchLabel}`,
+            displayCommand: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}${unitFlag}`,
+            command: step.command,
+            args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel, ...(unit === undefined ? [] : ['--env.DSH_TSDOWN_UNIT', unit])],
+            needs: [previous],
+            env,
+          })
+          previous = batchId
+        }
+        if (step.id === 'host-bundle') hostBundleLast = previous
+        else clientBundleLast = previous
+      } else if (step.id === 'desktop-bundle') {
+        gates.push(libraryGate(step, step.needs.map(id => (id === 'host-bundle' ? hostBundleLast : id)), env))
+      } else {
+        gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
+      }
     }
-    gates.push(pnpmGate('web', 'Web build', ['run', 'build:web'], ['client-bundle'], env))
+    gates.push(pnpmGate('web', 'Web build', ['run', 'build:web'], [clientBundleLast], env))
   }
   if (scope === 'typecheck') {
     for (const step of contractSteps(root, 'all')) gates.push(libraryGate(step, step.needs, env))
@@ -184,7 +225,7 @@ async function main(): Promise<number> {
   // 整段（并行门图不可让出）；裸 complete 形未声明 → 入闸 nudge 指路 package
   // key 的拆分形。显式 DSH_GATE_CONCURRENCY>1 时退回整段现状。
   const command = `scripts/build.ts${process.argv.slice(2).map(arg => ` ${arg}`).join('')}`
-  const stageCapable = scope === 'typecheck' || scope === 'check'
+  const stageCapable = scope === 'typecheck' || scope === 'check' || scope === 'check-split'
   const concurrencyOverride = process.env.DSH_GATE_CONCURRENCY
   const parallelOverride = concurrencyOverride !== undefined && concurrencyOverride !== ''
     && Number(concurrencyOverride) > 1
@@ -236,6 +277,13 @@ async function executeBuild(
     workers: serial ? 1 : Math.min(gates.length, budget),
     source: serial ? '--serial' : describeDefaultParallelism(),
   })
+  // Split check face (auto-build-check-split-1201): this process holds the gate
+  // lease itself, so the 32 quanta can yieldStage between slices — one lock
+  // quantum each, never one long aggregate hold. The aggregate gates below stay
+  // untouched for the classic `check` / `typecheck` scopes.
+  if (scope === 'check-split') {
+    return await runSplitQuanta(lease)
+  }
   if (scope === 'check' || scope === 'typecheck') {
     const gates = buildGates(root, scope, {}, serial)
     // Stage-split (heavy-io-stage-split-1129): one machine-lock quantum per
@@ -269,8 +317,20 @@ async function executeBuild(
   // (build:web, the desktop bundle) into a passthrough of this owner.
   const marker = process.env[STAMP_ACTIVE_ENV]
   const ownsStamp = marker === undefined || marker === '' || marker === '0'
-  if (ownsStamp) beginBuild(root, ['host', 'client'])
-  const childEnvironment = { ...clientBuildProcessEnvironment(process.env, clientEnvironment), [STAMP_ACTIVE_ENV]: '1' }
+  const stampedLabel = ownsStamp ? beginBuild(root, ['host', 'client']) : undefined
+  // E案生效版本: the opening step's frozen label rides this build's own child
+  // environment — the exact key the bundlers inline as
+  // `process.env.DSH_CLIENT_VERSION_LABEL` (the page's `page …` seat). A
+  // nested owner passes the OUTER capture through instead of losing it to
+  // clientBuildProcessEnvironment's DSH_CLIENT_* strip.
+  const effectiveVersion = stampedLabel === undefined
+    ? process.env.DSH_CLIENT_VERSION_LABEL
+    : formatVersionLabel(stampedLabel)
+  const childEnvironment = {
+    ...clientBuildProcessEnvironment(process.env, clientEnvironment),
+    [STAMP_ACTIVE_ENV]: '1',
+    ...(effectiveVersion === undefined || effectiveVersion === '' ? {} : { DSH_CLIENT_VERSION_LABEL: effectiveVersion }),
+  }
   const environment = environmentOverlay(process.env, childEnvironment)
   rmSync(resolve(root, CLIENT_BUILD_RECORD_PATH), { force: true })
   const gates = buildGates(root, scope, environment, serial)
@@ -288,6 +348,7 @@ async function executeBuild(
           faces: start.faces,
           sStart: start.sStart,
           exitCode,
+          toolchain: currentToolchain(),
         })
       }
     }

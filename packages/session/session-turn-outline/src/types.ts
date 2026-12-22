@@ -45,6 +45,18 @@ export interface TurnOutlineEntry {
   readonly response: string
   /** Human interventions inside this Turn, ascending by seq; empty for a Turn its opening input alone touched. */
   readonly interventions: readonly TurnOutlineIntervention[]
+  /**
+   * Ask calls issued inside this Turn, ascending by issue order — the
+   * `tool/call` order, not the order the answers landed: `index + 1` is the
+   * card's within-Turn ordinal, printed by both the transcript row and the
+   * answer composer so several look-alike asks cannot be answered against the
+   * wrong one. `qCount` carries how many questions the call asked, so a
+   * reader can number the questions themselves (ask-question-number-1216):
+   * absent when the fold could not read the call's arguments, which stops
+   * the within-Turn question ladder at that card rather than inventing a
+   * count. Empty for a Turn that asked nothing.
+   */
+  readonly issuedAsks: readonly { readonly callId: string; readonly qCount?: number | undefined }[]
 }
 
 /**

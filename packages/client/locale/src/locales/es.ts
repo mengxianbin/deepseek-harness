@@ -1,7 +1,4 @@
-/** Spanish common-namespace dictionary. */
-import type { en } from './en.ts'
-
-/** Complete Spanish copy for the common namespace. */
+/** Spanish common vocabulary: retired language kept as inert data (no key constraint). */
 export const es = {
   'ok': 'OK',
   'cancel': 'Cancelar',
@@ -44,4 +41,4 @@ export const es = {
   'markdown.truncatedCharacters': '… truncado a {total} caracteres',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

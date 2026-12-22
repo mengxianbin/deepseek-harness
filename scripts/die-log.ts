@@ -8,7 +8,9 @@
  * may contain spaces):
  *
  * - `exit` — this process finished a job it ran: `path=normal|killed|timeout|
- *   spawn-error` plus a `freeMb`/`floorMb` memory snapshot taken at exit. Written
+ *   spawn-error|over-budget` plus a `freeMb`/`floorMb` memory snapshot taken at
+ *   exit. (`over-budget` = the typecheck-split budget alarm: the process itself
+ *   exits 0, the line is a warning record, not a death.) Written
  *   in-process; Windows OOM kills are `TerminateProcess` and never reach any
  *   hook — that gap is exactly why the `die` writeback exists.
  * - `release` — the machine lock left, always carrying a non-empty
@@ -41,8 +43,11 @@ import { dirname, join } from 'node:path'
 /** How the machine lock left — every release line carries one of these, never empty. */
 export type LockReleaseReason = '正常收口' | '被杀' | '超时' | 'stale-break'
 
-/** Exit path recorded on `exit`/`die` lines. `spawn-error` = the child never started. */
-export type ExitPath = 'normal' | 'killed' | 'timeout' | 'spawn-error'
+/**
+ * Exit path recorded on `exit`/`die` lines. `spawn-error` = the child never started;
+ * `over-budget` = typecheck-split 预算红灯告警留痕（进程 exit 0，非死因）。
+ */
+export type ExitPath = 'normal' | 'killed' | 'timeout' | 'spawn-error' | 'over-budget'
 
 /** Fields rendered before `cmd` on one audit line. */
 export type DieFields = Record<string, string | number | boolean>

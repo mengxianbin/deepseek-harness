@@ -233,6 +233,9 @@ describe('SessionObservationReader cold path', () => {
     expect(observed.revision).toBe(brandString<SessionPersistenceRevision>('r1'))
     expect(observed.persistedEventCount).toBe(2)
     expect(observed.events.map(event => event.type)).toEqual(['turn/start', 'user/message', 'turn/end'])
+    // In-memory synthesis carries no closedAt: nothing was durably written,
+    // so there is no append wall clock to record (repair-close-time-1213).
+    expect(observed.events[2]).not.toMatchObject({ data: { reason: { closedAt: expect.anything() } } })
     expect(observed.events[0]).toBe(restoredSource?.[0])
     expect(Object.isFrozen(restoredSource?.[0]?.data)).toBe(false)
     expect(observed.cursor).toBe(2)

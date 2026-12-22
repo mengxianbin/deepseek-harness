@@ -306,13 +306,18 @@ async function pointAt(page: Page, where: 'list' | 'away'): Promise<void> {
  * @param page - the page under test.
  */
 async function expandSeededSessions(page: Page): Promise<void> {
-  const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
+  // Anchor the bucket as THE group treeitem: session rows carry their
+  // workspace label segment (五段行, session-row-build-1202), so a bare
+  // `getByText('Ungrouped', { exact: true })` also matches the chip inside
+  // every visible row once the group expands — six matches, strict-mode
+  // violation. The group row's accessible name stays unique.
+  const bucket = page.getByRole('treeitem', { name: /^Ungrouped \d+ sessions/ })
   await bucket.waitFor({ timeout: 15_000 })
   const rows = page.locator('[role="tree"][aria-label="Sessions"] [role="treeitem"]')
   const deadline = Date.now() + 30_000
   for (;;) {
     if (await bucket.getAttribute('aria-expanded') !== 'true') {
-      await page.getByText('Ungrouped', { exact: true }).click()
+      await bucket.click()
     }
     const showMore = page.getByRole('button', { name: /Show \d+ more sessions/ })
     if (await bucket.getAttribute('aria-expanded') === 'true'
@@ -331,24 +336,28 @@ async function expandSeededSessions(page: Page): Promise<void> {
 /**
  * Scroll positions of the sidebar viewport and the session list, with the fixed controls around them.
  * @param page - the page under test.
- * @returns both scroll offsets and ranges, plus the toolbar, navigation, and fixed-control edges.
+ * @returns both scroll offsets and ranges, plus the toolbar and fixed-control edges.
  */
 function nestedScrollGeometry(page: Page) {
   return page.evaluate(() => {
     const viewport = document.querySelector<HTMLElement>('[data-sidebar-scrollport]')!
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')!
     const column = viewport.closest('[class*="sidebarCol"]')!
-    const edge = (selector: string) => column.querySelector(selector)!.getBoundingClientRect()
+    // A fixed control may legitimately be absent on this surface: the fork's
+    // sidebar-layout round 2 folded the wide non-darwin New Session capsule
+    // into the footer ⋯ menu, so `button[class*="newSession"]` has no node
+    // there (macOS and the rail keep it). Report null instead of throwing so
+    // the paired before/after assertions stay intact and equal on both sides.
+    const edge = (selector: string) => column.querySelector(selector)?.getBoundingClientRect() ?? null
     return {
       viewportTop: viewport.getBoundingClientRect().top,
       viewportScroll: viewport.scrollTop,
       viewportRange: viewport.scrollHeight - viewport.clientHeight,
       listScroll: list.scrollTop,
       listRange: list.scrollHeight - list.clientHeight,
-      headerTop: edge('[data-sidebar-workspace-header]').top,
-      navBottom: edge('[class*="panelList"]').bottom,
-      buttonTop: edge('button[class*="newSession"]').top,
-      footerTop: edge('[class*="footArea"]').top,
+      headerTop: edge('[data-sidebar-workspace-header]')?.top ?? null,
+      buttonTop: edge('button[class*="newSession"]')?.top ?? null,
+      footerTop: edge('[class*="footArea"]')?.top ?? null,
     }
   })
 }
@@ -482,13 +491,15 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     const viewport = page.locator('[data-sidebar-list-area]')
     const height = await viewport.evaluate(el => el.scrollHeight)
     expect(await measureRowInset(page)).toEqual({ overflows: true, rowEdgeInset: 8, rowPaintInset: 11 })
-    const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
+    const bucket = page.getByRole('treeitem', { name: /^Ungrouped \d+ sessions/ })
     await bucket.click()
     try {
       await expect.poll(async () => viewport.evaluate(el => el.scrollHeight)).toBeLessThan(height)
       await expect.poll(async () => (await measureRowInset(page)).overflows).toBe(false)
       expect(await measureRowInset(page)).toEqual({ overflows: false, rowEdgeInset: 8, rowPaintInset: 11 })
-      // A section that fits leaves the sidebar viewport nothing to scroll, so the navigation stays.
+      // Whether the grouped content fits or overflows, the shell viewport keeps
+      // a zero range: the navigation left it and the section subtracts its
+      // spacer rows, so nothing stays behind to scroll (sticky-list-anchored-1206).
       expect((await nestedScrollGeometry(page)).viewportRange).toBe(0)
     } finally {
       await expandSeededSessions(page)
@@ -497,28 +508,33 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 
-  it('hands one downward wheel event from the navigation to the session list and back', async () => {
+  it('hands one downward wheel event to the session list and back, with the shell viewport anchored', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-nested-scroll'))
     const size = page.viewportSize()!
     try {
       await page.setViewportSize({ width: size.width, height: 500 })
       await resetNestedScroll(page)
       const before = await nestedScrollGeometry(page)
-      expect(before.viewportRange).toBeGreaterThan(0)
+      // The navigation that used to scroll away left the shell viewport
+      // (FORK rail-more-sync-1030), and the section now subtracts the
+      // viewport's own spacer rows — so even an overflowing list leaves the
+      // shell with nothing to scroll, which is what keeps the toolbar and the
+      // list top on the y the controls above them set (sticky-list-anchored-1206).
+      expect(before.viewportRange).toBe(0)
       expect(before.listRange).toBeGreaterThan(60)
       expect(before.headerTop).toBeGreaterThan(before.viewportTop)
       await pointInto(page, '[data-sidebar-list-area] [role="treeitem"]')
-      await page.mouse.wheel(0, before.viewportRange + 60)
+      await page.mouse.wheel(0, 60)
       await expect.poll(async () => (await nestedScrollGeometry(page)).listScroll).toBe(60)
       const after = await nestedScrollGeometry(page)
-      expect(after.viewportScroll).toBe(before.viewportRange)
-      expect(after.headerTop).toBe(after.viewportTop)
-      expect(after.navBottom).toBeLessThanOrEqual(after.viewportTop)
+      expect(after.viewportScroll).toBe(0)
+      expect(after.headerTop).toBe(before.headerTop)
       expect(after.buttonTop).toBe(before.buttonTop)
       expect(after.footerTop).toBe(before.footerTop)
-      await page.mouse.wheel(0, -110)
-      await expect.poll(async () => (await nestedScrollGeometry(page)).viewportScroll).toBe(before.viewportRange - 50)
-      expect((await nestedScrollGeometry(page)).listScroll).toBe(0)
+      await page.mouse.wheel(0, -60)
+      await expect.poll(async () => (await nestedScrollGeometry(page)).listScroll).toBe(0)
+      expect((await nestedScrollGeometry(page)).viewportScroll).toBe(0)
+      expect((await nestedScrollGeometry(page)).headerTop).toBe(before.headerTop)
     } finally {
       await page.setViewportSize(size)
       await resetNestedScroll(page)
@@ -526,17 +542,19 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 
-  it('continues a wheel event that starts over the navigation into the session list', async () => {
+  it('continues a wheel event that starts over the toolbar into the session list', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-nested-scroll-navigation'))
     const size = page.viewportSize()!
     try {
       await page.setViewportSize({ width: size.width, height: 500 })
       await resetNestedScroll(page)
       const before = await nestedScrollGeometry(page)
-      await pointInto(page, '[data-sidebar-scrollport] [class*="panelList"]')
-      await page.mouse.wheel(0, before.viewportRange + 30)
+      await pointInto(page, '[data-sidebar-scrollport] [data-sidebar-workspace-header]')
+      await page.mouse.wheel(0, 30)
       await expect.poll(async () => (await nestedScrollGeometry(page)).listScroll).toBe(30)
-      expect((await nestedScrollGeometry(page)).viewportScroll).toBe(before.viewportRange)
+      const after = await nestedScrollGeometry(page)
+      expect(after.viewportScroll).toBe(0)
+      expect(after.headerTop).toBe(before.headerTop)
     } finally {
       await page.setViewportSize(size)
       await resetNestedScroll(page)
@@ -544,7 +562,7 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 
-  it('keeps the toolbar at the top through empty search results', async () => {
+  it('keeps the toolbar anchored through empty search results', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-nested-scroll-search'))
     const header = page.locator('[data-sidebar-workspace-header]')
     const input = header.locator('input')
@@ -552,13 +570,15 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     try {
       await page.setViewportSize({ width: size.width, height: 500 })
       await resetNestedScroll(page)
-      const range = (await nestedScrollGeometry(page)).viewportRange
+      const before = await nestedScrollGeometry(page)
+      // Empty results must not shrink the section into a shorter scrollport:
+      // the shell keeps its zero range and the toolbar keeps its y
+      // (sticky-list-anchored-1206).
+      expect(before.viewportRange).toBe(0)
       await pointInto(page, '[data-sidebar-list-area] [role="treeitem"]')
-      await page.mouse.wheel(0, range)
-      await expect.poll(async () => {
-        const geometry = await nestedScrollGeometry(page)
-        return geometry.headerTop === geometry.viewportTop
-      }).toBe(true)
+      await page.mouse.wheel(0, 400)
+      await expect.poll(async () => (await nestedScrollGeometry(page)).listScroll).toBeGreaterThan(0)
+      expect((await nestedScrollGeometry(page)).headerTop).toBe(before.headerTop)
       const searchButton = await page.getByRole('button', { name: 'Search sessions', exact: true }).boundingBox()
       if (searchButton === null) throw new Error('Search sessions has no layout box')
       await page.mouse.click(searchButton.x + searchButton.width / 2, searchButton.y + searchButton.height / 2)
@@ -566,8 +586,8 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
       await input.fill('no-sidebar-scroll-matches-9f4c')
       await page.locator('[class*="searchTree"]').locator('..').locator('[class*="empty"]').waitFor()
       const filtered = await nestedScrollGeometry(page)
-      expect(filtered.viewportScroll).toBe(range)
-      expect(filtered.headerTop).toBe(filtered.viewportTop)
+      expect(filtered.viewportScroll).toBe(0)
+      expect(filtered.headerTop).toBe(before.headerTop)
       expect((await header.boundingBox())?.height).toBe(36)
     } finally {
       if (await input.isVisible()) { await input.fill(''); await input.press('Escape') }

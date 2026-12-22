@@ -1,7 +1,4 @@
-/** Russian common-namespace dictionary. */
-import type { en } from './en.ts'
-
-/** Complete Russian copy for the common namespace. */
+/** Russian common vocabulary: retired language kept as inert data (no key constraint). */
 export const ru = {
   'ok': 'OK',
   'cancel': 'Отмена',
@@ -44,4 +41,4 @@ export const ru = {
   'markdown.truncatedCharacters': '… обрезано до {total} символов',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

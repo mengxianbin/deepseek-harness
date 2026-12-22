@@ -122,7 +122,6 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
     ))
   }, [pendingSubmissions, queue])
   const rowCount = queue.length + pendingQueue.length
-  const running = useSession(s => s.running)
   const queueMutable = useSession(s => s.subagent === null || s.subagent.address.mode === 'continuable')
   const [editing, setEditing] = useState<{ id: MessageId; text: string } | null>(null)
   const [busy, setBusy] = useState<MessageId | null>(null)
@@ -298,13 +297,12 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             <IconTrashOutlineRegular size={14} />
                           </button>
                         </Tooltip>
-                        <Tooltip portal label={t('queue.steer')} side="bottom" delayMs={500} disabled={!running}>
+                        <Tooltip portal label={t('queue.steer')} side="bottom" delayMs={500}>
                           <button
                             type="button"
                             className={css.action}
                             aria-label={t('queue.steer')}
-                            title={running ? undefined : t('queue.steer.unavailable')}
-                            disabled={busy !== null || !running}
+                            disabled={busy !== null}
                             onClick={() => {
                               void applyAction(
                                 row.id,

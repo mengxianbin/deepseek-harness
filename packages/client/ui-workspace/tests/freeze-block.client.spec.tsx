@@ -10,16 +10,13 @@
  *    and keep the raised set exact (dispose clears exactly what it raised).
  * 3. 零 LLM、零回合 — preview set/clear and every sync are local writes:
  *    the fetch spy never fires.
- * 4. The row banner renders the announcement as `role=status`, and the wiring
- *    pin keeps the main row reading `usePreview` + the `previewing` modifier.
+ * (The row-end preview banner retired with session-row-redesign-1202 face①;
+ * the preview store it read stays covered here.)
  */
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh } from '../src/client/locales.ts'
-import { FreezePreviewBanner } from '../src/client/rows/Rows.tsx'
 import { freezeBlockReason, syncFreezeBlocks, type FreezeBlockSessions } from '../src/client/session-actions/freeze-block.ts'
 import { clearPreview, resetPreviewStore, setPreview, subscribePreview } from '../src/client/session-actions/fsm-freeze.ts'
 import type { FrozenMap } from '../src/client/session-actions/fsm-freeze.ts'
@@ -162,21 +159,5 @@ describe('零 LLM、零回合（preview 与 sync 皆本地写）', () => {
     off()
     expect(listener).toHaveBeenCalledTimes(1)
     clearPreview('sess-repeat')
-  })
-})
-
-describe('预告横幅（行内可见，role=status）', () => {
-  it('renders the announcement text as a status strip', () => {
-    render(<FreezePreviewBanner reason={PREVIEW_TEXT} />)
-    expect(screen.getByRole('status').textContent).toBe(PREVIEW_TEXT)
-  })
-
-  it('wiring pin: the main row reads usePreview, applies the previewing modifier, and mounts the banner', () => {
-    // jsdom rewrites import.meta.url off the file scheme — resolve from the
-    // vitest cwd (the worktree root, as the ENOENT path proved).
-    const src = readFileSync(join(process.cwd(), 'packages/client/ui-workspace/src/client/rows/Rows.tsx'), 'utf8')
-    expect(src).toContain('usePreview(node.id)')
-    expect(src).toContain('previewReason !== undefined && css.previewing')
-    expect(src).toContain('<FreezePreviewBanner reason={previewReason} />')
   })
 })

@@ -9,13 +9,13 @@
  * optimistic flip reads this response); the listener itself never builds
  * document state.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { alertInboxRequest } from '../src/alert-inbox-route.ts'
-import { syncAlertInbox } from '../src/alert-inbox.ts'
+import { syncAlertInbox, SHIELD_PUSH_SHADOW_FILE, SHIELD_PUSH_SHADOW_SCHEMA } from '../src/alert-inbox.ts'
 import { ALERT_INBOX_PATH } from '../src/types.ts'
 
 /** One row of the report's two-column union (the fold's published entry view). */
@@ -169,5 +169,34 @@ describe('alertInboxRequest', () => {
     expect(report.unread).toBe(1)
     expect(report.entries).toHaveLength(1)
     expect(report.entries[0]?.cause).toBe('restart-storm')
+  })
+
+  it('影子期双端 (shield-push-leg-1213): 读 shield-alert-source → shadow 落 records/pushes/mode，箱零写', () => {
+    home = mkdtempSync(join(tmpdir(), 'inbox-route-shield-'))
+    vi.stubEnv('DSH_HOME', home)
+    const at = Date.now()
+    writeFileSync(join(home, 'shield-alert-source.json'), JSON.stringify({
+      at,
+      schema: 'shield-alert-source/1',
+      push: { mode: 'shadow', thresholdMin: null },
+      facts: {
+        'main-dirty-episode:m-note': {
+          firstSeen: '2026-12-13 13:40:00', lastAt: at - 510 * 60_000, ageMin: 510,
+          kind: 'main-dirty', target: 'm-note', entries: 1,
+        },
+      },
+    }), 'utf8')
+    syncAlertInbox(at)
+    const shadow = JSON.parse(
+      readFileSync(join(home, SHIELD_PUSH_SHADOW_FILE), 'utf8'),
+    ) as Record<string, unknown>
+    expect(shadow).toMatchObject({
+      schema: SHIELD_PUSH_SHADOW_SCHEMA,
+      records: 1,
+      pushes: 0,
+      mode: 'shadow',
+    })
+    // 影子期不投递 → 箱从未被创建（推送发出 = 0）.
+    expect(existsSync(join(home, 'alert-inbox.json'))).toBe(false)
   })
 })

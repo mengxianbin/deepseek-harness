@@ -1,5 +1,6 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { promises as fs } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -8,12 +9,14 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { emitAgentEvent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import { jobSpoolDir, jobSpoolPath, type JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import type { JobAppendOptions, JobHandle, JobHooks, JobOutcome, JobOutputSource, JobSpec, JobView } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -82,7 +85,12 @@ interface FakeDelivery {
  * A fake agent with the shared agent/session identity, registered in
  * `ctx.agents` with a dedicated lifecycle scope.
  */
-async function fakeAgent(ctx: Context, sessionId: string, delivery: FakeDelivery = {}): Promise<Agent> {
+async function fakeAgent(
+  ctx: Context,
+  sessionId: string,
+  delivery: FakeDelivery = {},
+  snapshot: () => SessionEvent[] = () => [],
+): Promise<Agent> {
   const scopeFiber = ctx.plugin(() => {})
   const id = brandString<SessionId>(sessionId)
   const agent = {
@@ -93,8 +101,22 @@ async function fakeAgent(ctx: Context, sessionId: string, delivery: FakeDelivery
     status: delivery.status ?? 'running',
     session: { id, header: { version: 0, id, createdAt: 0 } },
   } as unknown as Agent
-  // Session projections fold the fake Session when a test logs a notice into it.
-  Object.assign(agent.session, { inheritedEventCount: 0, snapshotEvents: () => [] })
+  // Session projections fold the fake Session: the default transcript is empty,
+  // a test may pass one (restart receipt) or replace it after registration.
+  // logged() appends through __emitted, so snapshotEvents() answers the full
+  // log and eventAt(seq) finds by seq — the registry's advance gate then never
+  // walks a gap the fake does not have.
+  const emitted: SessionEvent[] = []
+  const fullLog = (): SessionEvent[] => [...snapshot(), ...emitted]
+  Object.assign(agent.session, {
+    inheritedEventCount: 0,
+    snapshotEvents: (from?: number, to?: number) => {
+      const all = fullLog()
+      return from === undefined ? all : all.slice(from, to)
+    },
+    eventAt: (seq: number) => fullLog().find(event => event.seq === seq),
+    __emitted: emitted,
+  })
   const nextStep: ReturnType<typeof createUserMessage>[] = []
   Object.assign(agent, { inbox: { nextStep, nextTurn: [], remove: delivery.remove ?? (() => true) } })
   fakeInboxes.set(agent, nextStep)
@@ -343,7 +365,7 @@ describe('tool-jobs setup', () => {
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LocalJobRegistry)
-    ToolJobs.apply(ctx, {})
+    await ToolJobs.apply(ctx, {})
     expect(ctx.tools.get('job_output')).toBeDefined()
     expect(() => ctx.jobs.start(producer().spec)).not.toThrow()
   })
@@ -581,6 +603,31 @@ describe('job_output', () => {
     expect(await call(ctx, 'job_output', { job_id: 'bash-99', wait: true, timeout_ms: 0 })).toMatchObject({
       isError: true,
       error: { info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } },
+    })
+  })
+
+  it('falls back to the spool tail for an id the registry lost in a restart', async () => {
+    const { ctx } = await setup()
+    const id = brandString<JobId>('bash-lostinspurun')
+    const path = jobSpoolPath(id)
+    await fs.mkdir(jobSpoolDir(), { recursive: true })
+    await fs.writeFile(path, 'tail recovered from spool\n', 'utf8')
+    try {
+      const result = await call(ctx, 'job_output', { job_id: id })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toContain('tail recovered from spool')
+      expect(text(result)).toContain('killed')
+    } finally {
+      await fs.rm(path, { force: true })
+    }
+  })
+
+  it('keeps the shape gate: a traversal-shaped id never reaches the spool', async () => {
+    const { ctx } = await setup()
+    const result = await call(ctx, 'job_output', { job_id: '../../secret' })
+    expect(result).toMatchObject({
+      isError: true,
+      error: { info: { name: 'JobError', code: 'JOB_NOT_FOUND' } },
     })
   })
 })
@@ -936,6 +983,107 @@ describe('completion notice delivery', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('work may be orphaned'))
     expect(followup).not.toHaveBeenCalled()
     expect(inject).not.toHaveBeenCalled()
+  })
+
+  it('reports a teardown settlement to the dispatching parent, not the dying owner', async () => {
+    const { ctx } = await setup()
+    const parentInject = vi.fn()
+    const parent = await fakeAgent(ctx, 'parent-1', { inject: parentInject, status: 'running' })
+    const ownerInject = vi.fn()
+    const ownerFollowup = vi.fn()
+    const owner = await fakeAgent(ctx, 'sess-sub', { inject: ownerInject, followup: ownerFollowup, status: 'idle' })
+    Object.assign(owner.session.header, { origin: 'subagent', parentSession: parent.id, cwd: 'C:/work' })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    // The owner's inbox dies with it, so the rerun notice goes to the session
+    // that dispatched the subagent (teardown-job-silence-1220).
+    await disposeAgentScope(owner)
+    await tick()
+    expect(ownerFollowup).not.toHaveBeenCalled()
+    expect(ownerInject).not.toHaveBeenCalled()
+    expect(parentInject).toHaveBeenCalledTimes(1)
+    const message = parentInject.mock.calls[0]![0] as UserMessage
+    expect(message.source).toMatchObject({ kind: 'tool-jobs', form: 'notice' })
+    expect(JSON.stringify(message)).toContain('teardown receipt')
+    expect(JSON.stringify(message.content)).toContain('cause: teardown')
+    expect(JSON.stringify(message.content)).toContain('Re-run it here: bash .tmp/long-task.sh')
+  })
+
+  it('dispatches a takeover session when the dispatcher is gone', async () => {
+    const { ctx } = await setup()
+    const ownerFollowup = vi.fn()
+    const owner = await fakeAgent(ctx, 'sess-orphan', { followup: ownerFollowup, status: 'idle' })
+    Object.assign(owner.session.header, {
+      origin: 'subagent',
+      parentSession: brandString<SessionId>('gone-parent'),
+      cwd: 'C:/work',
+      agentPreset: 'standard',
+    })
+    const takeoverFollowup = vi.fn()
+    const created: CreateAgentOptions[] = []
+    ctx.agents.setFactory({
+      async createAgent(_ownerCtx, options) {
+        created.push(options)
+        return { agent: { followup: takeoverFollowup } as unknown as Agent, dispose: async () => {} }
+      },
+      async resume() { throw new Error('unused in this spec') },
+    })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    await disposeAgentScope(owner)
+    await tick()
+    await tick()
+    expect(ownerFollowup).not.toHaveBeenCalled()
+    expect(created).toHaveLength(1)
+    expect(created[0]!.meta?.cwd).toBe('C:/work')
+    expect(created[0]!.meta?.agentPreset).toBe('standard')
+    expect(takeoverFollowup).toHaveBeenCalledTimes(1)
+    const message = takeoverFollowup.mock.calls[0]![0] as UserMessage
+    expect(message.source).toMatchObject({ kind: 'tool-jobs', form: 'notice' })
+    expect(JSON.stringify(message)).toContain('teardown receipt')
+    expect(JSON.stringify(message.content)).toContain('Re-run it here')
+  })
+
+  it('warns instead of throwing when the takeover cannot be dispatched', async () => {
+    const { ctx } = await setup()
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const owner = await fakeAgent(ctx, 'sess-orphan-2', { status: 'idle' })
+    Object.assign(owner.session.header, { origin: 'subagent', parentSession: brandString<SessionId>('gone-parent') })
+    let settle!: (outcome: JobOutcome) => void
+    ctx.jobs.start({
+      kind: 'bash',
+      label: 'bash .tmp/long-task.sh',
+      owner: owner.id,
+      run: () => ({
+        cancel() { settle({ status: 'killed' }) },
+        done: new Promise<JobOutcome>((res) => { settle = res }),
+      }),
+    })
+
+    // No factory is registered in this composition: the create rejects, the
+    // report contains it, and the teardown path stays fail-open.
+    await disposeAgentScope(owner)
+    await tick()
+    await tick()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('cannot dispatch a takeover'), expect.any(Error))
   })
 
   it('keeps the budget spent when the owner only claims plugin notices', async () => {
@@ -1301,7 +1449,12 @@ describe('completion notice output', () => {
 
   /** Report the notice as logged into the owner's Session, the point it reaches the model. */
   function logged(ctx: Context, owner: Agent, message: UserMessage): void {
-    ctx.emit('session/event', owner.session, { type: 'user/message', seq: 1, time: 0, data: message } as SessionEvent)
+    const session = owner.session as unknown as { snapshotEvents: () => SessionEvent[]; __emitted: SessionEvent[] }
+    // Seq = the log length BEFORE this event, so the registry's advance gate
+    // (observedSeq >= seq - 1) always early-exits on a contiguous fake log.
+    const event = { type: 'user/message', seq: session.snapshotEvents().length, time: 0, data: message } as SessionEvent
+    session.__emitted.push(event)
+    ctx.emit('session/event', owner.session, event)
   }
 
   it('carries unread output that fits, and the read is spent once the notice is logged', async () => {
@@ -1699,5 +1852,167 @@ describe('released waits crossed by a settlement', () => {
         expect(inject).not.toHaveBeenCalled()
       } finally { p.settle({ status: 'completed' }) }
     } finally { await ctx.fiber.dispose() }
+  })
+})
+
+
+describe('restart receipt (job-restart-receipt-1214)', () => {
+  /** Let the registration effect's announce dispatch settle before asserting. */
+  const flushAnnounce = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+
+  /**
+   * A transcript that registered a job and never learned its fate. The
+   * lifecycle account opens the id (bgjob-receipt-wake-1216 §二.5): a quoted
+   * start line alone no longer would, so the registration half is explicit.
+   */
+  const brokenHistory = (): SessionEvent[] => [
+    {
+      type: 'job/registered',
+      seq: 0,
+      time: 0,
+      data: {
+        jobId: 'bash-1234abcd',
+        owner: brandString<SessionId>('sess-broken-history'),
+        kind: 'bash',
+        label: 'pnpm test',
+        startedAt: 0,
+      },
+    } as SessionEvent,
+    {
+      type: 'tool/result',
+      seq: 1,
+      time: 0,
+      data: {
+        turn: 1,
+        step: 0,
+        message: createToolResultMessage({
+          callId: brandString<ToolCallId>('call-start'),
+          content: [{ type: 'text', text: 'started background job bash-1234abcd' }],
+          isError: false,
+        }),
+      },
+    } as SessionEvent,
+  ]
+
+  /** The joined text of every delivered message. */
+  const deliveredText = (messages: readonly UserMessage[]): string => {
+    const parts: string[] = []
+    for (const message of messages) {
+      for (const block of message.content) {
+        if (block.type === 'text') parts.push(block.text)
+      }
+    }
+    return parts.join('\n')
+  }
+
+  it('delivers a receipt naming the id that started without a delivery', async () => {
+    const { ctx } = await setup()
+    const delivered: UserMessage[] = []
+    try {
+      await fakeAgent(ctx, 'sess-receipt-open', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, brokenHistory)
+      await flushAnnounce()
+      expect(delivered).toHaveLength(1)
+      const text = deliveredText(delivered)
+      expect(text).toContain('background job bash-1234abcd')
+      expect(text).toContain('outcome unknown')
+      expect(text).toContain('output lost')
+      expect(text).not.toContain('failed')
+      expect(text).toContain('job_output and job_list cannot see them')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('stays silent when the transcript already carries the settlement notice', async () => {
+    const { ctx } = await setup()
+    const delivered: UserMessage[] = []
+    const history = (): SessionEvent[] => [...brokenHistory(), {
+      type: 'user/message',
+      seq: SessionSeq(2),
+      time: 0,
+      surfaceOp: 'append',
+      data: createUserMessage({
+        content: [{ type: 'text', text: 'background job bash-1234abcd (bash: label) finished [status: completed]. Output:\ndone' }],
+        source: { kind: 'tool-jobs', form: 'notice', summary: 'notice' },
+      }),
+    }]
+    try {
+      await fakeAgent(ctx, 'sess-receipt-noticed', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, history)
+      await flushAnnounce()
+      expect(delivered).toHaveLength(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('stays silent when job_output already returned a terminal result', async () => {
+    const { ctx } = await setup()
+    const delivered: UserMessage[] = []
+    const history = (): SessionEvent[] => [
+      ...brokenHistory(),
+      { type: 'tool/call', seq: 2, time: 0, data: { turn: 1, step: 0, callId: brandString<ToolCallId>('call-read'), name: 'job_output', arguments: JSON.stringify({ job_id: 'bash-1234abcd' }) } } as SessionEvent,
+      { type: 'tool/result', seq: 3, time: 0, data: { turn: 1, step: 0, message: createToolResultMessage({ callId: brandString<ToolCallId>('call-read'), content: [{ type: 'text', text: 'done\n[status: completed]' }], isError: false }) } } as SessionEvent,
+    ]
+    try {
+      await fakeAgent(ctx, 'sess-receipt-read', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, history)
+      await flushAnnounce()
+      expect(delivered).toHaveLength(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('still receipts a job_output result that left the job running', async () => {
+    const { ctx } = await setup()
+    const delivered: UserMessage[] = []
+    const history = (): SessionEvent[] => [
+      ...brokenHistory(),
+      { type: 'tool/call', seq: 2, time: 0, data: { turn: 1, step: 0, callId: brandString<ToolCallId>('call-read'), name: 'job_output', arguments: JSON.stringify({ job_id: 'bash-1234abcd' }) } } as SessionEvent,
+      { type: 'tool/result', seq: 3, time: 0, data: { turn: 1, step: 0, message: createToolResultMessage({ callId: brandString<ToolCallId>('call-read'), content: [{ type: 'text', text: '3/10 files\n[status: running]' }], isError: false }) } } as SessionEvent,
+    ]
+    try {
+      await fakeAgent(ctx, 'sess-receipt-still-running', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, history)
+      await flushAnnounce()
+      expect(delivered).toHaveLength(1)
+      expect(deliveredText(delivered)).toContain('background job bash-1234abcd')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('wakes an idle owner with a follow-up turn instead of injecting', async () => {
+    const { ctx } = await setup()
+    const followed: UserMessage[] = []
+    const injected: UserMessage[] = []
+    try {
+      await fakeAgent(ctx, 'sess-receipt-idle', {
+        status: 'idle',
+        followup: (m: unknown) => { followed.push(m as UserMessage) },
+        inject: (m: unknown) => { injected.push(m as UserMessage) },
+      }, brokenHistory)
+      await flushAnnounce()
+      expect(followed).toHaveLength(1)
+      expect(injected).toHaveLength(0)
+      expect(deliveredText(followed)).toContain('background job bash-1234abcd')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not fail agent creation when the fold cannot read the transcript', async () => {
+    const { ctx } = await setup()
+    const delivered: UserMessage[] = []
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    try {
+      await fakeAgent(ctx, 'sess-receipt-unreadable', { inject: (m: unknown) => { delivered.push(m as UserMessage) } }, () => {
+        throw new Error('transcript unavailable')
+      })
+      await flushAnnounce()
+      expect(delivered).toHaveLength(0)
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+      await ctx.fiber.dispose()
+    }
   })
 })

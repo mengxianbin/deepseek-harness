@@ -13,32 +13,32 @@ export const en = {
   'language.title': 'Language',
 } satisfies Record<SettingsLocaleKey, string>
 
-/** Japanese copy, checked against the English keys. */
+/** Japanese copy: retired language kept as inert data (no key constraint). */
 export const ja = {
   'language.title': '言語',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Spanish dictionary, checked against the English keys. */
+/** Spanish dictionary: retired language kept as inert data (no key constraint). */
 export const es = {
   'language.title': 'Idioma',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** French dictionary, checked against the English keys. */
+/** French dictionary: retired language kept as inert data (no key constraint). */
 export const fr = {
   'language.title': 'Langue',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** German dictionary, checked against the English keys. */
+/** German dictionary: retired language kept as inert data (no key constraint). */
 export const de = {
   'language.title': 'Sprache',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Russian dictionary, checked against the English keys. */
+/** Russian dictionary: retired language kept as inert data (no key constraint). */
 export const ru = {
   'language.title': 'Язык',
-} satisfies Record<keyof typeof en, string>
+}
 
-/** Portuguese dictionary, checked against the English keys. */
+/** Portuguese dictionary: retired language kept as inert data (no key constraint). */
 export const pt = {
   'language.title': 'Idioma',
-} satisfies Record<keyof typeof en, string>
+}

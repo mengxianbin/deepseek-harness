@@ -8,7 +8,9 @@ import { Recording } from '../src/client/audio.ts'
  * @returns the recording, device controls, and resource observations.
  */
 export function captureFixture(options: { empty?: boolean; recorderError?: boolean; constructError?: boolean } = {}) {
-  const trackStop = vi.fn(), close = vi.fn(async () => {}), disposed = vi.fn()
+  // 显式类型参数：无参 vi.fn() 会推断成 Mock<Procedure>（@vitest/spy），使 captureFixture 的
+  // 推断返回类型不可命名（TS2883）；标注为具体签名后返回类型可移植（lead 2026-12-02 裁定单点披露）。
+  const trackStop = vi.fn<() => void>(), close = vi.fn(async () => {}), disposed = vi.fn<() => void>()
   const decoding = vi.fn(async (_data: ArrayBuffer) => ({ duration: 2 }))
   const rendering = vi.fn(async () => ({ getChannelData: () => new Float32Array([0.5, -0.5]) }))
   let failRecorder: () => void

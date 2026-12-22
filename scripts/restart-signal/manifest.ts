@@ -16,6 +16,7 @@
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { resolveVersion, type RestartVersionLabel } from '../../packages/client/ui-settings-general/src/restart.ts'
 
 /** Gitignored directory holding the per-tree build stamp. */
 export const STAMP_DIR = '.dsh-build'
@@ -58,10 +59,30 @@ export interface HarnessManifest {
   readonly hostFaceHash: string | null
   /** Client-face baseline; `null` until a client build has run in this tree. */
   readonly clientFaceHash: string | null
+  /**
+   * Public commit identity of the client artifacts this manifest describes
+   * (7-char prefix, the value the client build baked). Advances only when a
+   * build rebuilds the client face; a host-only build carries the previous
+   * value forward so old artifacts are never relabeled with a newer tree.
+   * `null` when no client build has recorded an identity yet.
+   */
+  readonly commit?: string | null
+  /** True when the tree was dirty at the last client build that recorded an identity. */
+  readonly dirty?: boolean
   /** Source stamps captured when the build started. */
   readonly sStart: FaceHashes
   /** Source stamps captured when the build ended. */
   readonly sEnd: FaceHashes
+  /**
+   * Build-frozen version label (E案生效版本, prod-version-mgmt-1211 分期3):
+   * `{branch, time, hash, dirty}` captured at the OPENING step — before any
+   * artifact exists — so the page bake (reads the start stamp) and the
+   * host-effective seat (reads it back through R) fold ONE frozen block and
+   * a label equality means "same build" by construction. Absent on manifests
+   * written before this seat existed, or when a git leg was unreadable at
+   * capture (the seat hides; display data never fails a build — 不撒谎).
+   */
+  readonly versionLabel?: RestartVersionLabel
 }
 
 /** Build-start capture left by the opening step. */
@@ -78,6 +99,12 @@ export interface StartStamp {
   readonly faces: readonly BuildFace[]
   /** Source stamps captured at build start. */
   readonly sStart: FaceHashes
+  /**
+   * Build-frozen version label captured with this opening step (E案生效版本);
+   * the closing step carries it into the manifest verbatim. Absent when a git
+   * leg was unreadable — the label hides instead of guessing (不撒谎).
+   */
+  readonly versionLabel?: RestartVersionLabel
 }
 
 /** Failure record the runner leaves when the build command exits non-zero. */
@@ -92,6 +119,19 @@ export interface FailedStamp {
   readonly sStart: FaceHashes
   /** Exit code the build command returned. */
   readonly exitCode: number
+  /** Toolchain fingerprint pinned at failure write time
+   * (build-fail-version-anchor-1209 风险①): the Node runtime the failing build
+   * ran under. pnpm intent rides the tracked `packageManager` field and
+   * dependencies ride the lockfile — both already inside `sStart.repo`; only
+   * the runtime itself changes without moving any stamped file, and a toolchain
+   * move must not read as "content unchanged". Absent on pre-anchor records:
+   * readers treat the absence as a mismatch (one transition rebuild, fail-open). */
+  readonly toolchain?: string
+}
+
+/** The toolchain fingerprint failure records pin — single source for writers and the failed-branch anchor. */
+export function currentToolchain(): string {
+  return process.version
 }
 
 /** Absolute path of a tree's manifest. */
@@ -153,6 +193,21 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
   if (typeof parsed.midBuildDirty !== 'boolean') return undefined
   if (!isNullableString(parsed.hostFaceHash) || !isNullableString(parsed.clientFaceHash)) return undefined
   if (!isFaceHashes(parsed.sStart) || !isFaceHashes(parsed.sEnd)) return undefined
+  // Release identity: optional so pre-P1 manifests stay readable; when present
+  // it must be well-formed (a malformed value fails the whole read, loudly).
+  let commit: string | null | undefined
+  if (parsed.commit !== undefined) {
+    if (!isNullableString(parsed.commit)) return undefined
+    commit = parsed.commit
+  }
+  let dirty: boolean | undefined
+  if (parsed.dirty !== undefined) {
+    if (typeof parsed.dirty !== 'boolean') return undefined
+    dirty = parsed.dirty
+  }
+  // Display seat (E案生效版本): absent or malformed → absent, never a failed
+  // baseline read — a label must not take the manifest down with it (不撒谎).
+  const versionLabel = resolveVersion(Reflect.get(parsed, 'versionLabel'))
   return {
     version: 1,
     kind: 'harness',
@@ -162,6 +217,9 @@ export function readHarnessManifest(root: string): HarnessManifest | undefined {
     midBuildDirty: parsed.midBuildDirty,
     hostFaceHash: parsed.hostFaceHash,
     clientFaceHash: parsed.clientFaceHash,
+    ...(commit === undefined ? {} : { commit }),
+    ...(dirty === undefined ? {} : { dirty }),
+    ...(versionLabel === undefined ? {} : { versionLabel }),
     sStart: parsed.sStart,
     sEnd: parsed.sEnd,
   }
@@ -182,6 +240,9 @@ export function readStartStamp(root: string): StartStamp | undefined {
   if (typeof parsed.pid !== 'number') return undefined
   if (!Array.isArray(parsed.faces) || !parsed.faces.every(isBuildFace)) return undefined
   if (!isFaceHashes(parsed.sStart)) return undefined
+  // Display seat: a malformed versionLabel drops to absent (fail-soft — the
+  // label hides, the start stamp itself stays readable).
+  const versionLabel = resolveVersion(Reflect.get(parsed, 'versionLabel'))
   return {
     version: 1,
     kind: 'harness-start',
@@ -189,6 +250,7 @@ export function readStartStamp(root: string): StartStamp | undefined {
     pid: parsed.pid,
     faces: parsed.faces.filter(isBuildFace),
     sStart: parsed.sStart,
+    ...(versionLabel === undefined ? {} : { versionLabel }),
   }
 }
 
@@ -203,6 +265,7 @@ export function readFailedStamp(root: string): FailedStamp | undefined {
   if (typeof parsed.time !== 'string' || typeof parsed.exitCode !== 'number') return undefined
   if (!Array.isArray(parsed.faces) || !parsed.faces.every(isBuildFace)) return undefined
   if (!isFaceHashes(parsed.sStart)) return undefined
+  const toolchain = typeof parsed.toolchain === 'string' ? parsed.toolchain : undefined
   return {
     version: 1,
     kind: 'harness-failed',
@@ -210,6 +273,7 @@ export function readFailedStamp(root: string): FailedStamp | undefined {
     faces: parsed.faces.filter(isBuildFace),
     sStart: parsed.sStart,
     exitCode: parsed.exitCode,
+    ...(toolchain === undefined ? {} : { toolchain }),
   }
 }
 

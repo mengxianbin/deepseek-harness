@@ -147,6 +147,9 @@ export function repositoryClientBuildEnvironment(
   // Branch is repository-owned like the dirty marker: a stale shell value must
   // never label an artifact with a branch this checkout does not carry.
   delete inherited.DSH_CLIENT_BRANCH
+  // The effective version is build-owned (E案生效版本): only the stamp runner's
+  // opening-step capture may label artifacts, never a shell value.
+  delete inherited.DSH_CLIENT_VERSION_LABEL
   const dirty = repositoryGitDirty(root)
   const branch = repositoryBranch(root)
   return {
@@ -289,6 +292,13 @@ export function assertClientBuildEnvironment(
  * evaluate to `undefined` without providing a browser `process` global.
  * Exact substitutions remain longer matches than that fallback. Dynamic
  * property reads and enumeration deliberately observe the empty object.
+ *
+ * The effective-version seat (`DSH_CLIENT_VERSION_LABEL`, E案生效版本) rides
+ * this same env scan: the stamp runner that froze the label at the opening
+ * step injects it into the build's own child environment, so only a stamped
+ * production build ever bakes it — dev servers, tests, and shell-inherited
+ * values never reach the define (repository/build-owned; stripped by
+ * `repositoryClientBuildEnvironment` and `clientBuildProcessEnvironment`).
  *
  * @param environment - environment inherited by the build process.
  * @returns deterministic Vite/tsdown `define` expressions.

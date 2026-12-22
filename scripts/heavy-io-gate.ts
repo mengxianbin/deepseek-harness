@@ -26,6 +26,16 @@
  * shell once ran two full lints unserialized for 2 h (2026-11-14 17:12/17:18).
  * Hot commands keep the off/held passthrough semantics unchanged.
  *
+ * Full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
+ * §十一 S1–S4): after the full-cold ticket and before the passthroughs, a
+ * full/aggregate command (S1 families) is admitted only inside the local
+ * [05:00, 06:00) nightly window or with a fullcheck ticket, and only from a
+ * mainline checkout (S4, reusing prepush detectCheckout); a classified form
+ * whose recent probe peaks violate the q1 band (S2: p95 ≤1.3G · p99 ≤1.5G ·
+ * width ≤3.5) defers the same way. Deferral is loud — a `nightly-defer`
+ * history line plus an append-only queue ledger (q5: 转 nightly 队列, no
+ * cancel op) — never a silent skip; install is exempt (q2: S5 water level).
+ *
  * Freeze layer (heavy-freeze-1130): while the global state file
  * (`~/.dsh/heavy-io-hibernate`, `DSH_HEAVY_IO_FREEZE_STATE` overrides) exists,
  * every command that is not exempt is **held before any other admission rule**
@@ -46,18 +56,15 @@
  * Detail + failure semantics = `scripts/heavy-io-freeze.ts` (state read error
  * = frozen, fail-safe, loud `freeze-state-error` line).
  *
- * Queue release additionally requires a green memory floor
- * (heavy-admit-floor-1124 · 口子②): a waiter polls `os.freemem()` against the
- * floor — 10% of physical total, the same line as the dispatch pre-read
- * (16108MB → 1611MB here; `DSH_HEAVY_IO_FLOOR_MB` overrides it in MB so
- * fixtures can pin red/green) — and while the floor is red it stays queued
- * (`floor-red` history lines, own 60s rate limit): 处置 A = 留队等待至绿, never a
- * mid-queue refusal, so a floor-red wait can never pollute a caller's failure
- * accounting. Cheap in-process read only — ⛔ never a spawned subprocess.
- * The check sits inside the queue path only: CI/off/held passthroughs (the
- * audited 抢修口, pagein-storm-rootcause-1124 ruling ④) and the full-cold
- * refusal order are untouched, and a live holder still keeps the queue waiting
- * exactly as before (地板红管「不起新活」，不管已在跑的).
+ * Queue release no longer consults a memory reading: the admission check that
+ * heavy-admit-floor-1124 · 口子② once added (poll `os.freemem()` against 10%
+ * of physical total, 处置 A = 留队等待至绿) was retired by
+ * heavyio-floor-retire-1207 — memory management belongs to the freeze system
+ * now (档1 黄 段边界协作停 / 档2 杀 / E7·E4 冻醒), so the gate is back to the
+ * 2026-11-12 pure-queue semantics: it watches the lock only, never the RAM.
+ * CI/off/held passthroughs (the audited 抢修口, pagein-storm-rootcause-1124
+ * ruling ④) and the full-cold refusal order are untouched, and a live holder
+ * still keeps the queue waiting exactly as before.
  *
  * A job may declare an ordered stage list (heavy-io-stage-split-1129): the gate
  * then runs one stage — or one atomic group of stages — per lock hold and
@@ -68,12 +75,12 @@
  * through a fair queue (`./heavy-io-queue.ts`: round-robin across task streams
  * + FIFO inside a stream), and a broad command that was never declared gets a
  * one-shot `nudge` on the holder's own stderr — advice only: never a refusal,
- * never a kill, never a bypass of the floor / full-cold / passthrough order.
+ * never a kill, never a bypass of the full-cold / passthrough order.
  *
  * Every transition also appends one observation line to a history.log kept
- * outside the lock directory (acquire / waiting / floor-red / stale-break /
- * release / passthrough / refused / stage / nudge, each with ISO time, pid and
- * command). Pure observation:
+ * outside the lock directory (acquire / waiting / tier1-hold / stale-break /
+ * release / passthrough / refused / nightly-defer / stage / nudge, each with ISO
+ * time, pid and command). Pure observation:
  * no gate decision reads it and every write failure is swallowed, so a full disk
  * costs at most the log line, never the gate.
  *
@@ -85,9 +92,9 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { freemem, homedir, totalmem, tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { killAuditRef, memorySnapshot, recordDie } from './die-log.ts'
@@ -96,14 +103,18 @@ import { isBroadCommand, parseGateArgv, resolveStagePlan } from './heavy-io-stag
 import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
 import { freezeExemption, freezeStatePath, readFreezeState } from './heavy-io-freeze.ts'
 import {
+  electHead,
+  isPriorityArtifactsCommand,
   listQueueEntries,
   markServed,
-  pickQueueHead,
   queueDirectory,
   readLastServed,
   registerQueueEntry,
   removeQueueEntry,
 } from './heavy-io-queue.ts'
+import { detectCheckout } from './prepush-typecheck.ts'
+import { recordShard, recordWait, shardEndingOf } from './heavy-io-timeslice.ts'
+import { resolveRegimeThresholds } from './heavy-io-tiers.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -116,6 +127,35 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000
  * The watchdog tier budgets (`_TIER_*`) are a separate account and untouched.
  */
 const DEFAULT_NUDGE_HOLD_MS = 258_000
+
+/**
+ * 时间片预算 N（heavy-io-timeslice-1220 §3.1/§3.3，P2）：持闸者**预算内可连续
+ * 跑多个分片**（阶段边界不再每片放锁回队），**累计到预算才 yield**（release →
+ * 回队尾 → 重新登记）——按次轮转升级为按时段轮转。
+ * P3 起取值由档位表给出（`heavy-io-tiers.ts`：daily 30s / transition 120s /
+ * nightly 24h），`DSH_HEAVY_IO_TIMESLICE_BUDGET_MS` 仍可覆盖，**0 = 退回按片
+ * 轮转**（旧语义本体，stage 回归夹具与回退通道都用它）；实调待标定（分期 4）。
+ * @param env - Environment of this process.
+ * @returns budget in milliseconds.
+ */
+function timesliceBudgetMs(env: NodeJS.ProcessEnv): number {
+  return resolveRegimeThresholds(env).budgetMs
+}
+
+/**
+ * 票粒度（heavy-io-timeslice-1220 §3.2，P2）：**一个任务/会话一票**——
+ * `options.streamId` > `DSH_HEAVY_IO_STREAM`（host/执行器按 taskRef 注入）
+ * > `DSH_SESSION_ID` > `pid-<pid>` 兜底。空串按未设处理（与 owner.json 的
+ * sessionId 同口径：绝不产生「空票」——空票会让同机所有会话挤进同一条流）。
+ * @param env - Environment of this process.
+ * @param options - Gate options carrying an explicit stream id.
+ * @returns the stream id used for fair-queue rotation and P1 计量.
+ */
+function resolveStreamId(env: NodeJS.ProcessEnv, options: HeavyIoGateOptions): string {
+  const candidates = [options.streamId, env.DSH_HEAVY_IO_STREAM, env.DSH_SESSION_ID]
+  const explicit = candidates.find(value => value !== undefined && value !== '')
+  return explicit ?? `pid-${String(process.pid)}`
+}
 // 纯排队（2026-11-12 定稿）：waiters queue without a bound. The former 45 min
 // wait bound + fail-open let a waiter race a live holder (observed 2026-11-12
 // 09:57Z); memory headroom belongs to interactive sessions, never to a build
@@ -153,6 +193,26 @@ function historyFile(env: NodeJS.ProcessEnv): string {
   return env.DSH_HEAVY_IO_HISTORY ?? defaultHistoryFile(env)
 }
 
+/** 档1 信号 file name (freeze-phase3-1202, C 案回执 `yellow-landing-4`) — shared spelling with the dsh-task-fsm watcher writer. */
+export const TIER1_SIGNAL_NAME = 'tier1-hold'
+
+/**
+ * 档1 黄信号 path (freeze-phase3-1202 §6.6.6「<1600M 30s → 闸级段边界协作停」):
+ * sits beside the history log — the watcher's default seat matches, so the
+ * writer needs no path config either; `DSH_HEAVY_IO_TIER1` overrides it (spec
+ * isolation). Existence = hold the next segment; the human escape hatch is
+ * deleting the file (same 人工接口 posture as the heavy-freeze state file —
+ * a stuck signal blocks gates until a human or the watcher clears it, which
+ * is the design's 「人 = 永远留接口」 direction, never a silent bypass).
+ * @param env - Environment of this process.
+ * @returns the signal file path.
+ */
+function tier1SignalFile(env: NodeJS.ProcessEnv): string {
+  const explicit = env.DSH_HEAVY_IO_TIER1
+  if (explicit !== undefined && explicit !== '') return explicit
+  return join(dirname(historyFile(env)), TIER1_SIGNAL_NAME)
+}
+
 /** Repeat `waiting` lines are rate-limited so a 2s poll cannot flood the log. */
 const HISTORY_WAITING_INTERVAL_MS = 60_000
 
@@ -176,9 +236,9 @@ const OWNERLESS_READ_BACKOFF_MS = 100
  * Every failure path (full disk, missing permission, bad override path) is
  * swallowed here: history is pure observation and must never affect the gate.
  * @param file - History file path.
- * @param event - Event name (acquire / waiting / floor-red / stale-break / release / passthrough /
+ * @param event - Event name (acquire / waiting / tier1-hold / stale-break / release / passthrough /
  *   refused / stage / nudge / freeze-hold / freeze-pass / freeze-thaw / freeze-timeout /
- *   freeze-state-error / freeze-legacy-plaintext).
+ *   freeze-state-error / freeze-legacy-plaintext / jump).
  * @param command - The gated command.
  * @param fields - Extra key=value fields, rendered before `cmd`.
  */
@@ -213,6 +273,14 @@ export interface HeavyIoLockOwner {
   readonly pid: number
   readonly startedAt: string
   readonly command: string
+  /**
+   * Observation only (session-row-redesign-1202 §七): the DSH session that
+   * held the lock, copied from `DSH_SESSION_ID` at acquire time. Absent when
+   * the variable is unset (empty counts as unset) — fail-soft, and ⛔ never
+   * read by any gate decision: lock, stale-break, nudge and queue paths all
+   * ignore it, so a missing field changes nothing.
+   */
+  readonly sessionId?: string
   /** True when a stage plan declared this job (staged or single-quantum). */
   readonly declared?: boolean
   /** True while the holder is executing a declared stage chain. */
@@ -264,10 +332,15 @@ export async function acquireHeavyIoLock(
   command: string,
   options: HeavyIoAcquireOptions = {},
 ): Promise<HeavyIoLockOwner | undefined> {
+  // Pure observation (session-row-redesign-1202 §七): read DSH_SESSION_ID
+  // straight from this process — missing/empty simply omits the field, and no
+  // judgment, lock or wait path ever reads it back (只写不读).
+  const observedSessionId = process.env.DSH_SESSION_ID
   const owner: HeavyIoLockOwner = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
     command: options.ownerCommand ?? command,
+    ...(observedSessionId !== undefined && observedSessionId !== '' ? { sessionId: observedSessionId } : {}),
     ...(options.declared === true ? { declared: true } : {}),
     ...(options.staged === true ? { staged: true } : {}),
   }
@@ -364,13 +437,61 @@ export async function releaseHeavyIoLock(directory: string): Promise<void> {
   await rm(directory, { recursive: true, force: true })
 }
 
+/**
+ * Lift POSIX `NAME=value ` assignments out of a shell command.
+ *
+ * `VAR=value cmd` is how the package keys and the sidecar stage commands carry
+ * their environment, and sh honours it — but the gate spawns with `shell: true`,
+ * which on Windows is cmd.exe, where it dies with `'VAR' is not recognized`
+ * (heavy-test-split-1202 h11). Rather than rewrite every command into the
+ * Windows-only `set VAR=value&& cmd` form (which then silently runs the wrong
+ * mode under sh), the gate strips the assignments and hands them to `spawn`'s
+ * `env`, which both shells honour: same variables, same process, no shell
+ * dialect. Assignments are lifted from the start of the command and from the
+ * start of every `&&` segment, so `npm run build && DSH_SNAPSHOT=refresh vitest …`
+ * keeps applying the variable to the whole spawned process.
+ *
+ * The parse only fires on commands that actually carry an assignment: every
+ * other gated command keeps its exact bytes and its exact spawn environment.
+ * @param command - Shell command as declared by the package key or stage row.
+ * @returns The command with the assignments removed and the variables they carried.
+ * @throws Never — a segment that is nothing but assignments is left untouched so
+ * the shell keeps reporting the real problem instead of running an empty line.
+ */
+export function splitEnvAssignments(command: string): { command: string; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  const segments = command.split('&&')
+  const cleaned = segments.map((segment) => {
+    let rest = segment
+    for (;;) {
+      const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(\S+)/.exec(rest)
+      if (assignment === null) break
+      // `noUncheckedIndexedAccess` types every capture group `string | undefined`.
+      const [matched, name, value] = assignment
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- noUncheckedIndexedAccess widens captures (tsc needs the guard)
+      if (matched === undefined || name === undefined || value === undefined) break
+      const after = rest.slice(matched.length)
+      // A trailing assignment with no command behind it is not an env prefix.
+      if (after.trim() === '') break
+      env[name] = value
+      rest = after
+    }
+    return rest
+  })
+  if (Object.keys(env).length === 0) return { command, env }
+  const stripped = cleaned.map(segment => segment.trim()).join(' && ')
+  if (stripped === '') return { command, env: {} }
+  return { command: stripped, env }
+}
+
 function runCommand(
   command: string,
   env: NodeJS.ProcessEnv,
   onSpawn?: (child: ChildProcess) => void,
 ): Promise<number> {
+  const lifted = splitEnvAssignments(command)
   return new Promise((finish, fail) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit', env: { ...env, DSH_HEAVY_IO_HELD: '1' } })
+    const child = spawn(lifted.command, { shell: true, stdio: 'inherit', env: { ...env, ...lifted.env, DSH_HEAVY_IO_HELD: '1' } })
     onSpawn?.(child)
     child.on('error', fail)
     child.on('close', (code) => {
@@ -381,6 +502,59 @@ function runCommand(
 
 function sleep(ms: number): Promise<void> {
   return new Promise(done => setTimeout(done, ms))
+}
+
+/** Outcome of one shard run under the regime 单片上限 (P3). */
+interface ShardRunResult {
+  /** Exit code of the child (the post-kill code when `capKilled`). */
+  readonly code: number
+  /** True only when the cap timer killed a still-running child of this spawn. */
+  readonly capKilled: boolean
+  /** Wall time from spawn to close — the shard duration (① 的取数面). */
+  readonly shardMs: number
+}
+
+/**
+ * Run one shard (one stage, or the single gated command) with the regime's
+ * 单片上限 S（heavy-io-timeslice-1220 P3，§3.3/§3.5「强杀只看单片」）:
+ * `capMs = 0`（本期默认 —— D2 已裁「先记账再定杀线」，起标线待分期 4 回填后另裁）
+ * = plain run, **zero behavior change**; `capMs > 0` = at expiry kill ONLY this
+ * gate-spawned child tree（与信号处理器同一条 pid 纪律：活 child 才杀，先关了
+ * 就是自然收口不记 cap）and report `capKilled` — the caller writes the die line
+ * and releases the lease with `reason=超时`. ⛔ 不碰 watchdog 族 tOp/tHard、地板、
+ * nudge（三者判定与顺序零改）。
+ * @param command - Shell command to run.
+ * @param env - Gate environment (spawn env + threshold overrides).
+ * @param capMs - 单片上限 in ms (0 = no cap).
+ * @param onSpawn - Receives the spawned child (callers keep their reference).
+ * @returns exit code, cap flag, shard duration.
+ */
+function runShard(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  capMs: number,
+  onSpawn?: (child: ChildProcess) => void,
+): Promise<ShardRunResult> {
+  const startedAt = Date.now()
+  let spawned: ChildProcess | undefined
+  let capKilled = false
+  let timer: NodeJS.Timeout | undefined
+  const settled = runCommand(command, env, (child) => {
+    spawned = child
+    onSpawn?.(child)
+  }).then(code => ({ code, capKilled, shardMs: Date.now() - startedAt }))
+  if (capMs > 0) {
+    timer = setTimeout(() => {
+      const child = spawned
+      if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        capKilled = true
+        killChildTree(child.pid)
+      }
+    }, capMs)
+  }
+  return settled.finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
 
 /**
@@ -461,6 +635,381 @@ export function isFullColdCommand(command: string): boolean {
   return FULL_COLD_PATTERNS.some(pattern => pattern.test(command))
 }
 
+/* ── full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212 §十一) ──
+ * S1 command families: a gated command string matching a full/aggregate form
+ * below is a full-scan candidate — admitted only by the nightly window or a
+ * fullcheck ticket (S3), and only from a mainline checkout (S4). Patterns keep
+ * FULL_COLD's string convention (outer keys + inner expanded forms both occur)
+ * but answer a different question: full-cold = "cold full-repo check tier"
+ * (ticket always required), full-scan = "whole-repo/aggregate form" (time and
+ * token governed). Matching order = families first, so a chain containing a
+ * full form stays full and a whitelist token never rescues one. install is
+ * deliberately absent: q2 ruled its admission signal = the S5 water level in
+ * the queue path (tier1-hold; frozen tier, zero touch). */
+
+/** One S1 full/aggregate form: family tag (for the defer detail) + matcher. */
+interface FullScanFamily {
+  readonly family: string
+  readonly pattern: RegExp
+}
+
+const FULL_SCAN_FAMILIES: readonly FullScanFamily[] = [
+  // typecheck 族 — key form; (?![\w:-]) keeps typecheck:split / -contracts-ready out.
+  { family: 'typecheck', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?typecheck(?![\w:-])/i },
+  // typecheck 族 — build.ts's own sink sees `scripts/build.ts --scope typecheck`
+  { family: 'typecheck', pattern: /\bscripts\/build\.ts\s+--scope\s+typecheck\b/ },
+  // typecheck 族 — aggregate graph (§十一.1: tsc -b/-p tsconfig.host/client.json 全图)
+  { family: 'typecheck', pattern: /\btsc\s+(?:-b|-p)\s+tsconfig\.(?:host|client)\.json\b/ },
+  // build 族 — scripts/build.ts with no --scope = whole scope (--profile/--serial
+  // are build flavors, not scope limits, so they stay full).
+  { family: 'build', pattern: /\bscripts\/build\.ts(?!\s*--scope)/ },
+  // build 族 — the aggregate check leg; (?![\w-]) keeps `--scope check-split` out.
+  { family: 'build', pattern: /\bscripts\/build\.ts\s+--scope\s+check(?![\w-])/ },
+  // build 族 — whole-run key (`pnpm build`); `:`-suffixed keys (build:web …) stay out.
+  { family: 'build', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?build(?![\w:-])/i },
+  // test 族 — the three whole-run keys (§十一.1 test:all · test:coverage · test:e2e).
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:all(?![\w:-])/i },
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:coverage(?![\w:-])/i },
+  { family: 'test', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?test:e2e(?![\w:-])/i },
+  // test 族 — bare full-suite shapes (same lookahead as FULL_COLD's bare vitest).
+  { family: 'test', pattern: /vitest\s+run(?:\s+--coverage)?(?=\s*(?:&&|$))/ },
+  { family: 'test', pattern: /vitest\s+run\s+--config\s+vitest\.e2e\.config\b/ },
+  // lint 族 — key form + full-repository oxlint sink (mirrors FULL_COLD).
+  { family: 'lint', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?lint(?::|[\s]|$)/i },
+  { family: 'lint', pattern: /run-oxlint\.ts\s+\./ },
+  // 其他 (§十一.1) — local full matrix + doc sync.
+  { family: 'check-all', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w:-])/i },
+  { family: 'check-all', pattern: /run-gates\.ts\s+check-all\b/ },
+  { family: 'doc-sync', pattern: /\b(?:pnpm|npm|yarn)\s+(?:run\s+)?doc-sync(?![\w:-])/i },
+  { family: 'doc-sync', pattern: /run-gates\.ts\s+doc-sync\b/ },
+]
+
+/**
+ * q2 supersession (裁定回执 2026-12-14): install never enters S1/S2 — its
+ * admission signal is the S5 water level already carried by the queue path
+ * (tier1-hold, frozen tier, zero touch here). Checked AFTER the families so a
+ * chain that contains a full form (`pnpm install && pnpm run typecheck`) stays
+ * full.
+ */
+const INSTALL_PATTERN = /\b(?:pnpm|npm|yarn)\s+install\b/i
+
+/** Whitelisted split forms (§十一.1 放行形): pass S1, still band-governed (S2). */
+const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: RegExp }[] = [
+  { key: 'typecheck-split', pattern: /typecheck:split/ },
+  { key: 'tsconfig-split', pattern: /tsconfig\.split\./ },
+  { key: 'check-split', pattern: /--scope\s+check-split/ },
+  { key: 'test-shard', pattern: /--shard\b/ },
+  { key: 'lint-chunks', pattern: /lint-chunks\.mjs/ },
+  { key: 'filter-single', pattern: /--filter\b/ },
+  { key: 'stage-plan', pattern: /--stage-plan\b/ },
+]
+
+/* ── N1 非刚需黑名单（nightly-defer-expand-1215 · 黑名单 v1，段二回执 2026-12-17 照准;
+ * 第 5 行 `oxlint-target-scan` = runnable-floor-admit-1221 件①甲案，Q3/Q4 回执 2026-12-21）──
+ * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
+ * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
+ * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
+ * 票口只对既有四行开 = `N1_TICKET_ESCAPABLE`，第 5 行不给票逃）。
+ * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
+ * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
+ * （v1 四行）+ runnable-floor-admit-1221 §七（第 5 行，回执在案）（增列 = 改判据面，须同批补 spec）。 */
+
+/**
+ * Positional (non-flag) argument scan for the oxlint blacklist rows: skips
+ * boolean flags, consumes the value of the known value-taking flags
+ * (`--config/-c/--max-warnings/--formatter/--resolve-plugins-from`), drops
+ * bare numerics, and stops at a chain separator. The heuristic prefers
+ * under-counting (a miscounted value-flag can only keep a command essential =
+ * today's semantics; over-deferring an essential command is the 打回 direction).
+ * @param command - Full command string.
+ * @param from - Offset to start scanning at (just past the oxlint token).
+ * @returns the positional arguments seen (capped at 3 — enough for the ≥2 / ≥1 tests).
+ */
+function oxlintPositionals(command: string, from: number): string[] {
+  const positionals: string[] = []
+  let skipNext = false
+  for (const token of command.slice(from).split(/\s+/)) {
+    if (token === '') continue
+    if (token === '&&' || token === '||' || token === ';' || token === '|') break
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from)$/.test(token)) {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+    if (/^\d+$/.test(token)) continue
+    positionals.push(token)
+    if (positionals.length >= 3) break
+  }
+  return positionals
+}
+
+/**
+ * N1 non-essential blacklist verdict (v1 四行 + 第 5 行 `oxlint-target-scan`,
+ * runnable-floor-admit-1221 件①甲案 · Q3 回执 2026-12-21 = 甲): returns the
+ * matched blacklist key, or undefined when the command stays essential (今天语义
+ * 不变 —— 黑名单结构性防反例「刚需也拦」：不在表 = 刚需). Zero IO,
+ * microsecond-cheap, runs on every would-be admission. v1 四行的 理由/数据锚/逃生口
+ * lives in the design doc (nightly-defer-expand-1215 §非刚需分类清单); 第 5 行的
+ * 判据面 = runnable-floor-admit-1221 §七 (Q3=甲 / Q4=不给票逃 回执在案); adding a
+ * row = 判据面变更 and must land with a spec.
+ * @param command - The gated command string to classify.
+ * @returns the matched blacklist key, or undefined for an essential command.
+ */
+export function isNonEssentialCommand(command: string): string | undefined {
+  // 1 vitest fast 全扫：带 spec/test 路径参数 = targeted dev-loop 刚需不列。
+  if (
+    /vitest\s+run\s+--config\s+vitest\.fast\.config\.ts\b/i.test(command)
+    && !/\.(?:spec|test)\./i.test(command)
+  ) {
+    return 'vitest-fast-bare'
+  }
+  // 2 vitest web 扫：DSH_SNAPSHOT=refresh/record/replay（提交链快照形）与 e2e 专项不列。
+  if (
+    /vitest\s+run\s+--config\s+vitest\.web\.config\.ts\b/i.test(command)
+    && !/DSH_SNAPSHOT=(?:refresh|record|replay)/i.test(command)
+    && !/\be2e\b/i.test(command)
+  ) {
+    return 'vitest-web-scan'
+  }
+  // 3 run-oxlint.ts 多目录扫（≥2 位置参）：staged 提交反馈与裸 `.`（S1 lint 族已管）不列。
+  if (!/\.oxlintrc\.staged\.json/.test(command)) {
+    const oxScript = /run-oxlint\.ts\b/.exec(command)
+    if (oxScript !== null && oxlintPositionals(command, oxScript.index + oxScript[0].length).length >= 2) {
+      return 'oxlint-multi-dir'
+    }
+    // 4 `pnpm exec oxlint <path…>` / 裸 `oxlint <path…>` 目录扫（同 3 语义，≥1 位置参）。
+    const oxExec = /(?:^|\s)oxlint(?:\s|$)/.exec(command)
+    if (oxExec !== null && oxlintPositionals(command, oxExec.index + oxExec[0].length).length >= 1) {
+      return 'oxlint-dir-scan'
+    }
+    // 5 run-oxlint.ts 定向扫（≥1 非 `.` 位置参；runnable-floor-admit-1221 件①甲案，
+    //    Q3 回执 = 甲）：单目录/单文件定向形白日 defer 夜窗 —— 事故原形三重逃逸的收口行。
+    //    裸 `.` 显式排除（S1 lint 族主导序，spec 钉 `run-oxlint.ts .` → undefined）；
+    //    staged 由外层守卫排除（提交命门轻活 = 日常档正式成员，非档位豁免）；
+    //    本行不入票口（Q4 回执 = 票面零扩权，见 N1_TICKET_ESCAPABLE）。
+    if (oxScript !== null) {
+      const target = oxlintPositionals(command, oxScript.index + oxScript[0].length)
+      if (target.length >= 1 && target.some(positional => positional !== '.')) {
+        return 'oxlint-target-scan'
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * N1 既有四行 = 票可逃面（fullcheck 票 > 夜窗 > defer 次序对这四行原样生效）。
+ * 第 5 行 `oxlint-target-scan` 刻意不入本集：Q4 回执（2026-12-21，ask signal-face
+ * / ticket-escape 批）= 新 defer 不给票逃、票面零扩权 —— 一张自签 5 分钟票不得
+ * 打穿新闸；既有四行的票口一字不动（边界「不动 N1 既有四行语义」）。
+ */
+const N1_TICKET_ESCAPABLE: ReadonlySet<string> = new Set([
+  'vitest-fast-bare',
+  'vitest-web-scan',
+  'oxlint-multi-dir',
+  'oxlint-dir-scan',
+])
+
+/**
+ * Band grouping key for S2: the SAME function classifies a candidate command
+ * and a metrics row's `cmd`, so both sides compare in one pool. Whitelist
+ * forms never reach here (see `fullScanForm`: they are model/budget-governed
+ * faces whose q1 band was ruled on per-shard data the probe does not carry —
+ * mixing instruments would over-block the daily driver). `undefined` =
+ * unclassifiable → no band opinion (fail-open, 无账不判).
+ * @param command - The command string to group.
+ * @returns the band pool key, or undefined when the command has no pool.
+ */
+function fullScanBandKey(command: string): string | undefined {
+  const config = /vitest\s+run\s+--config\s+([\w.-]+)/.exec(command)
+  if (config !== null) return `vitest-config:${config[1]}`
+  if (/vitest\s+run\b/.test(command)) {
+    // Targeted spec/test-file runs stay hot-path queue citizens — no band
+    // opinion (FULL_COLD's documented targeted exemption + q3 施工首步细分:
+    // dev-loop `vitest run <path>` must keep today's semantics; the pool would
+    // also be heterogeneous, where one heavy file poisons every light one).
+    return /\.(?:spec|test)\./.test(command) ? undefined : 'vitest-broad'
+  }
+  if (/run-oxlint\.ts/.test(command)) {
+    // lefthook's staged lint (`--config .oxlintrc.staged.json --fix <files>`)
+    // is a hot-path queue citizen: the probe pool keyed on this script is
+    // dominated by full-repo runs — a different instrument (q1 ruling extended
+    // 2026-12-15, live-caught when this gate deferred its own commit's lint
+    // hook). The full form never reaches the band: S1's `run-oxlint.ts \.`
+    // family already defers it.
+    return undefined
+  }
+  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?([\w:.-]+)/i.exec(command)
+  if (key !== null) return `key:${key[1]}`
+  const script = /(?:^|[\s&])((?:[\w.@-]+\/)*[\w.@-]+\.(?:ts|mjs|js))(?:\s+--scope\s+([\w-]+))?/.exec(command)
+  if (script !== null) {
+    return script[2] === undefined ? `script:${script[1]}` : `script:${script[1]}:${script[2]}`
+  }
+  return undefined
+}
+
+/** What full-scan admission thinks of one command (S1/S2 classification). */
+export type FullScanForm =
+  | { readonly kind: 'full'; readonly family: string }
+  | { readonly kind: 'band'; readonly key: string }
+  | null
+
+/**
+ * Classify a gated command for full-scan admission (S1 families first, then
+ * the q2 install exemption, then the whitelist/model-face exemption, then
+ * whitelist/band grouping).
+ * @param command - The command string the gate is about to queue.
+ * @returns the S1 family hit, the S2 band key, or null (no opinion).
+ */
+export function fullScanForm(command: string): FullScanForm {
+  const family = FULL_SCAN_FAMILIES.find(entry => entry.pattern.test(command))
+  if (family !== undefined) return { kind: 'full', family: family.family }
+  if (INSTALL_PATTERN.test(command)) return null
+  // Whitelisted split faces (§十一.1 放行形): their q1 band was ruled on the
+  // per-shard instrument (q1 worked example: typecheck:split p95 1215 达标),
+  // while the probe carries whole-run tree peaks for the same form (tail-100
+  // p95 ≈1433 = a different instrument, not a regression). §十一.1 S2 puts
+  // model faces on the in-register model path — reserved seam, not consumed
+  // here — so these forms keep their S1 pass + queue semantics (无损族日常
+  // 分片不豁免 = they still queue; q3's band question stays with the model seam).
+  if (FULL_SCAN_WHITELIST.some(entry => entry.pattern.test(command))) return null
+  const key = fullScanBandKey(command)
+  return key === undefined ? null : { kind: 'band', key }
+}
+
+/**
+ * Admission clock. `DSH_FULLSCAN_NOW_MS` pins the judged instant (fixture
+ * seam, same convention as `fullcheckTicketStatus`'s nowSec parameter);
+ * production always reads the real clock.
+ * @param env - Environment supplying the fixture override.
+ * @returns epoch ms to judge S3 windows against.
+ */
+export function fullScanNowMs(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env.DSH_FULLSCAN_NOW_MS)
+  return env.DSH_FULLSCAN_NOW_MS !== undefined && env.DSH_FULLSCAN_NOW_MS !== '' && Number.isFinite(raw)
+    ? raw
+    : Date.now()
+}
+
+/**
+ * S3 nightly window = local [05:00, 06:00) — the DSH-Nightly-Full-Build slot.
+ * @param nowMs - Epoch ms to judge (from `fullScanNowMs`).
+ * @returns whether now sits inside the nightly window.
+ */
+export function inNightlyWindow(nowMs: number): boolean {
+  return new Date(nowMs).getHours() === 5
+}
+
+/**
+ * Queue ledger path for deferred full-scan commands (q5 裁定 = 转 nightly
+ * 队列; append-only, 排队无取消). `DSH_FULLSCAN_QUEUE` overrides the seat.
+ * @param env - Environment supplying the queue path override.
+ * @returns the JSONL ledger path.
+ */
+export function nightlyQueuePath(env: NodeJS.ProcessEnv): string {
+  return env.DSH_FULLSCAN_QUEUE ?? join(homedir(), '.dsh', 'heavyio-nightly-queue.jsonl')
+}
+
+/**
+ * Metrics path — same seat as the m-note probe (gate-run-probe.py:139), the
+ * S2 data source ruled by 设计问② (前置 = #gate-probe-revive-1214).
+ * @param env - Environment supplying the metrics path override.
+ * @returns the gate-run-metrics.jsonl path.
+ */
+export function fullScanMetricsPath(env: NodeJS.ProcessEnv): string {
+  return env.DSH_GATE_RUN_METRICS ?? join(homedir(), '.dsh', 'gate-run-metrics.jsonl')
+}
+
+/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5. */
+const BAND_P95_MAX_MB = 1.3 * 1024
+const BAND_P99_MAX_MB = 1.5 * 1024
+const BAND_WIDTH_MAX = 3.5
+/** Fewer rows than this = no band opinion (无账不判 ≠ 0, 方案档 §八.0). */
+const BAND_MIN_ROWS = 10
+/** Judge the recent tail only: pre-refactor peaks must not poison a fixed form. */
+const BAND_TAIL_ROWS = 100
+const BAND_WINDOW_DAYS = 14
+
+function quantileNearestRank(sorted: readonly number[], q: number): number {
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))
+  // Callers gate on BAND_MIN_ROWS first, so the clamp always lands on a real
+  // entry; `?? 0` only satisfies noUncheckedIndexedAccess for the empty edge.
+  return sorted[index] ?? 0
+}
+
+/**
+ * S2 peak-band verdict for one band key (q1 波动带): reads the probe's
+ * metrics rows, keeps the ones whose `cmd` classifies into the same key within
+ * the recent window, and judges the tail against the band. Every read/parse
+ * failure degrades to "no opinion" — this runs on the default-deny path where
+ * a broken read must mean fail-open, never a throw.
+ * @param env - Environment supplying the metrics path override.
+ * @param key - The band key from `fullScanForm`.
+ * @returns whether the band is violated, plus the numbers for the detail line.
+ */
+export async function fullScanBandStatus(
+  env: NodeJS.ProcessEnv,
+  key: string,
+): Promise<{ readonly violated: boolean; readonly detail: string }> {
+  let raw: string
+  try {
+    raw = await readFile(fullScanMetricsPath(env), 'utf8')
+  } catch {
+    return { violated: false, detail: 'no metrics file (fail-open, 无账不判)' }
+  }
+  const floorMs = fullScanNowMs(env) - BAND_WINDOW_DAYS * 86_400_000
+  const peaks: number[] = []
+  for (const line of raw.split('\n')) {
+    if (line === '') continue
+    let row: { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
+    try {
+      row = JSON.parse(line) as { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
+    } catch {
+      continue // a torn line is not data
+    }
+    if (typeof row.cmd !== 'string' || typeof row.peakWS_MB !== 'number') continue
+    if (fullScanBandKey(row.cmd) !== key) continue
+    if (typeof row.ts === 'string') {
+      const tsMs = Date.parse(row.ts)
+      // Only clearly-stale rows drop; an unparseable or skewed timestamp keeps
+      // the row so a clock quirk can never silently empty the pool.
+      if (Number.isFinite(tsMs) && tsMs < floorMs) continue
+    }
+    peaks.push(row.peakWS_MB)
+  }
+  const tail = peaks.slice(-BAND_TAIL_ROWS)
+  if (tail.length < BAND_MIN_ROWS) {
+    return { violated: false, detail: `no band data (${tail.length}<${BAND_MIN_ROWS} rows, fail-open)` }
+  }
+  const sorted = [...tail].sort((left, right) => left - right)
+  const p50 = quantileNearestRank(sorted, 0.5)
+  const p95 = quantileNearestRank(sorted, 0.95)
+  const p99 = quantileNearestRank(sorted, 0.99)
+  const width = p50 > 0 ? p95 / p50 : Number.POSITIVE_INFINITY
+  const detail = `n=${String(sorted.length)} p50=${p50.toFixed(0)} p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} (band p95<=1331.2 p99<=1536 width<=3.5)`
+  return { violated: p95 > BAND_P95_MAX_MB || p99 > BAND_P99_MAX_MB || width > BAND_WIDTH_MAX, detail }
+}
+
+/**
+ * S4 checkout kind for the gate's own cwd — reuses prepush-typecheck's
+ * `detectCheckout` semantics (gitDir === commonDir → mainline) instead of
+ * re-deriving them (§十一.1 S4: 并入，不重造). A git that cannot answer
+ * (non-repo dir, broken git) returns `unknown` and S4 simply does not apply;
+ * S1/S3 still judge the command.
+ * @returns mainline / worktree / unknown for the current working directory.
+ */
+function fullScanCheckoutKind(): 'mainline' | 'worktree' | 'unknown' {
+  try {
+    return detectCheckout(process.cwd()).kind
+  } catch {
+    return 'unknown'
+  }
+}
+
 /**
  * Resolve the fullcheck ticket file path.
  * `DSH_FULLCHECK_TICKET` overrides the location (fixture/isolation seam, the
@@ -525,30 +1074,215 @@ export async function fullcheckTicketStatus(
   return { ok: true, detail: `valid (${Math.round(ttlSec - age)}s left)` }
 }
 
-/** Memory floor as a share of physical total — the dispatch pre-read line (FreeMB ≥10%). */
-const DEFAULT_FLOOR_RATIO = 0.10
+/**
+ * full-scan admission core (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
+ * §十一 S1–S4). Judge one command against the four signals, side-effect free:
+ * - S1 full form → ticket (explicit human authorization, any position) →
+ *   S4 mainline-only → S3 nightly window [05:00,06:00).
+ * - S2 band form → the q1 peak band on recent probe rows; window/ticket release.
+ * - unclassified / install (q2) → no opinion (undefined → ordinary queueing).
+ * Precedence = ticket > S4 > window > S3: the existing full-cold spec admits
+ * a ticketed full command from a worktree cwd (heavy-io-gate.spec.ts:761/900)
+ * and §十一.1 S3's 人工令牌 is the sanctioned override, while the nightly
+ * window excuses nothing about position (the nightly task runs mainline).
+ * No history writes and no throws: callers render the verdict.
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @returns a nightly-defer verdict, or undefined when admission may continue.
+ */
+async function fullScanAdmissionBase(
+  command: string,
+  env: NodeJS.ProcessEnv,
+): Promise<AdmissionVerdict | undefined> {
+  const form = fullScanForm(command)
+  if (form === null) return undefined
+  const nowMs = fullScanNowMs(env)
+  const ticketOk = async (): Promise<boolean> => (await fullcheckTicketStatus(env, nowMs / 1000)).ok
+  if (form.kind === 'full') {
+    if (await ticketOk()) return undefined
+    const checkout = fullScanCheckoutKind()
+    if (checkout === 'worktree') {
+      return {
+        kind: 'nightly',
+        signal: 'S4',
+        detail: `worktree checkout — full-scan family '${form.family}' is mainline-only (prepush detectCheckout semantics); issue a fullcheck ticket to override`,
+      }
+    }
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'S3',
+      detail: `full-scan family '${form.family}' outside the [05:00,06:00) nightly window and without a fullcheck ticket`,
+    }
+  }
+  const band = await fullScanBandStatus(env, form.key)
+  if (!band.violated) return undefined
+  if (inNightlyWindow(nowMs)) return undefined
+  if (await ticketOk()) return undefined
+  return {
+    kind: 'nightly',
+    signal: 'S2',
+    detail: `peak band violated for '${form.key}': ${band.detail}`,
+  }
+}
 
 /**
- * Memory floor state at the moment a queued waiter would be released
- * (heavy-admit-floor-1124 · 口子② 放行前内存复核).
- * Floor = 10% of `os.totalmem()` (16108MB → 1611MB on this machine, matching
- * the board reading), overridable in MB via `DSH_HEAVY_IO_FLOOR_MB` so red/green
- * fixtures pin deterministically (huge value = always red, `0` = always green).
- * Cheap in-process reads only (`os.freemem()` / `os.totalmem()`) — ⛔ never a
- * spawned subprocess (spawn-to-read-memory is the availability-gate anti-pattern).
- * @param env - Environment supplying the floor override.
- * @returns whether the floor is green plus the readings behind the verdict.
+ * full-scan admission = 既有 S1–S4 判定 + N1 非刚需 backstop
+ * (nightly-defer-expand-1215 · 段二回执 2026-12-17 照准) + N2 档位对齐 backstop
+ * (runnable-floor-admit-1221 件② · B1 · Q3/Q4/Q5 回执 2026-12-21). The freeze
+ * layer (`admissionVerdict` 的 CI → 全冷票 → full-scan → 透传相对序) is untouched:
+ * `fullScanAdmissionBase` (S1–S4, 含其 S2/S3/S4 信号一字不动) runs first and
+ * its verdicts pass through unchanged; only when it would ADMIT does the
+ * blacklist backstop ask `isNonEssentialCommand` — 既有四行 → 票 > 夜窗 > defer
+ * (signal 'N1'); 第 5 行与 N2 档位面 → 夜窗 > defer、无票分支 (Q4 回执 = 票面零扩权).
+ * Both render through the same nightly/queue path as S1–S4, so the history
+ * grammar and queue ledger gain no new shape.
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @returns a nightly-defer verdict (S1–S4, N1 or N2), or undefined when admission may continue.
  */
-export function memoryFloorState(env: NodeJS.ProcessEnv): { green: boolean; freeMb: number; floorMb: number } {
-  const totalMb = Math.round(totalmem() / (1024 * 1024))
-  // Empty string must NOT read as 0 (Number('') === 0 would silently pin green).
-  const raw = env.DSH_HEAVY_IO_FLOOR_MB
-  const override = raw !== undefined && raw.trim() !== '' ? Number(raw) : Number.NaN
-  const floorMb = Number.isFinite(override) && override >= 0
-    ? Math.round(override)
-    : Math.round(totalMb * DEFAULT_FLOOR_RATIO)
-  const freeMb = Math.round(freemem() / (1024 * 1024))
-  return { green: freeMb >= floorMb, freeMb, floorMb }
+export async function fullScanAdmission(
+  command: string,
+  env: NodeJS.ProcessEnv,
+): Promise<AdmissionVerdict | undefined> {
+  const verdict = await fullScanAdmissionBase(command, env)
+  if (verdict !== undefined) return verdict
+  const nowMs = fullScanNowMs(env)
+  const key = isNonEssentialCommand(command)
+  if (key !== undefined) {
+    // 票口只开给既有四行（Q4 回执 2026-12-21 = 新行不给票逃，票面零扩权）。
+    if (N1_TICKET_ESCAPABLE.has(key) && (await fullcheckTicketStatus(env, nowMs / 1000)).ok) return undefined
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'N1',
+      detail: N1_TICKET_ESCAPABLE.has(key)
+        ? `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`
+        : `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
+    }
+  }
+  const nightRow = nightScopedFormRow(command, env)
+  if (nightRow !== undefined) {
+    if (inNightlyWindow(nowMs)) return undefined
+    return {
+      kind: 'nightly',
+      signal: 'N2',
+      detail: `duty-matrix §三 row ${nightRow} is 夜跑档 — daytime defer (N2 档位对齐 backstop; no ticket escape per runnable-floor-admit-1221)`,
+    }
+  }
+  return undefined
+}
+
+/* ── N2 档位对齐 backstop（runnable-floor-admit-1221 件② · B1 运行时读矩阵）──
+ * 单源 = m-note `content/tech/ai/dsh/io-duty-matrix.md` §三 档位列（Q2 回执 = B1
+ * 运行时读矩阵，不另造清单）：档位 = 夜跑过渡 / 夜跑常态 的行，白日一律 defer 夜窗
+ * （Q5 回执 = defer 落既有夜队列，夜槽 leg2 消费 —— 夜槽无这些活的独立排程，队列
+ * 是唯一夜送达通道）。本文件只嵌「行号 → 形态正则」结构映射（不是「哪些是夜跑」的
+ * 第二份判定 —— 后者每轮现读活矩阵，翻档即刻生效；新夜跑行未入表 = spec 单源机检红）。
+ * 识别失败（矩阵不可读 / 无 §三）= 响亮 stderr 行 + 不判（识别 fail-open —— 识别不了
+ * 无从 defer；保守面由既有 S1–S4/N1/band 兜，与可用性评估④ 的 metrics band 保守侧分工）。 */
+
+/** 行号 → 形态正则（结构映射；行号 = 矩阵 # 列原样字符串，含 14b 复合号）。 */
+export const NIGHT_FORM_ROWS: Readonly<Record<string, RegExp>> = {
+  '2': /typecheck:split|typecheck-split\.ts/,
+  '3': /--scope\s+check-split|build:check-split/,
+  '4': /--scope\s+artifacts|build:artifacts/,
+  '6': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:check(?![\w-])|scripts\/build\.ts(?!\s*--scope)/,
+  '8': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?test:coverage(?![\w:-])|run-slow-lane|test:slowlane|\bh06\b/,
+  '9': /^(?!.*(?:DSH_SNAPSHOT=(?:refresh|record|replay)|\be2e\b|\.(?:spec|test)\.)).*(?:vitest\.web|--project=web)/,
+  '10': /lint-chunks\.mjs/,
+  '12': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w-])/,
+  '13': /run-slow-lane|test:slowlane/,
+  '14b': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:lib(?::(?:host|client))?(?![\w-])/,
+}
+
+/**
+ * 矩阵路径：env `DSH_IO_DUTY_MATRIX` 覆盖 > 从本文件向上找 sibling m-note 布局
+ * （与 repos.yaml `../m-note` 同布局约定；主检出与 `.wt/<slug>` 深度不同，向上走
+ * 即两侧同解）。返回 undefined = 找不到（识别 fail-open 的第一种形态）。
+ * @param env - Environment supplying the matrix path override.
+ * @returns the io-duty-matrix.md path, or undefined when no sibling layout exists.
+ */
+export function dutyMatrixPath(env: NodeJS.ProcessEnv): string | undefined {
+  const override = env.DSH_IO_DUTY_MATRIX
+  if (override !== undefined && override !== '') return override
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 8; depth += 1) {
+    const candidate = join(directory, 'm-note', 'content', 'tech', 'ai', 'dsh', 'io-duty-matrix.md')
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return undefined
+}
+
+/**
+ * 解析矩阵 §三 表：档位列（第 6 格）主档位 = 夜跑* 的行号集。主档位 = 截断到首个
+ * 全/半角括号再剥 `*` —— 行 7（日常）的档位随注里含「前态夜跑过渡」历史词面，
+ * 整格 includes 会把它误判成夜跑档（spec 钉 `row 7 ∉ night`）。
+ * @param text - Full io-duty-matrix.md content.
+ * @returns the row ids whose 档位 starts with 夜跑.
+ */
+export function dutyMatrixNightRows(text: string): Set<string> {
+  const rows = new Set<string>()
+  const section = text.split(/^## §三.*$/m)[1]?.split(/^## §四.*$/m)[0] ?? ''
+  for (const line of section.split('\n')) {
+    if (!line.startsWith('|')) continue
+    const cells = line.split('|')
+    const id = cells[1]?.trim() ?? ''
+    if (id === '' || id === '#' || /^-+$/.test(id)) continue
+    const duty = (cells[6] ?? '').split(/[（(]/)[0]?.replace(/\*/g, '').trim() ?? ''
+    if (duty.startsWith('夜跑')) rows.add(id)
+  }
+  return rows
+}
+
+/** mtime 缓存：一次准入一次 stat，翻档/改矩阵即失效重读（零轮询零定时器）。 */
+let dutyMatrixCache: {
+  readonly path: string
+  readonly mtimeMs: number
+  readonly rows: ReadonlySet<string>
+} | undefined
+
+/**
+ * 现读活矩阵的夜跑档行集（识别层）。失败 = 响亮 stderr 行 + undefined（不判）——
+ * 判定层零写史（fullScanAdmission 是无副作用判定），留痕通道 = stderr。
+ * @param env - Environment supplying the matrix path override.
+ * @returns the live night-tier row ids, or undefined when identification failed.
+ */
+function nightScopedRows(env: NodeJS.ProcessEnv): ReadonlySet<string> | undefined {
+  const path = dutyMatrixPath(env)
+  if (path === undefined) {
+    console.warn('heavy-io-gate: N2 duty matrix not found (DSH_IO_DUTY_MATRIX / sibling m-note) — 档位面不判 (识别 fail-open)')
+    return undefined
+  }
+  try {
+    const mtimeMs = statSync(path).mtimeMs
+    if (dutyMatrixCache?.path === path && dutyMatrixCache.mtimeMs === mtimeMs) return dutyMatrixCache.rows
+    const rows = dutyMatrixNightRows(readFileSync(path, 'utf8'))
+    dutyMatrixCache = { path, mtimeMs, rows }
+    return rows
+  } catch (error) {
+    console.warn(`heavy-io-gate: N2 duty matrix unreadable (${String(error)}) — 档位面不判 (识别 fail-open)`)
+    return undefined
+  }
+}
+
+/**
+ * N2 命中判定 = 命令落在「现读夜跑档行」的结构映射正则上。
+ * @param command - The gated command string to judge.
+ * @param env - Environment supplying the matrix path override.
+ * @returns the matched row id (诊断用), or undefined when no night-tier row matches.
+ */
+function nightScopedFormRow(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  const rows = nightScopedRows(env)
+  if (rows === undefined) return undefined
+  for (const id of rows) {
+    const pattern = NIGHT_FORM_ROWS[id]
+    if (pattern !== undefined && pattern.test(command)) return id
+  }
+  return undefined
 }
 
 /**
@@ -574,14 +1308,17 @@ type AdmissionVerdict =
   | { readonly kind: 'off' }
   | { readonly kind: 'held' }
   | { readonly kind: 'refused'; readonly detail: string }
+  | { readonly kind: 'nightly'; readonly signal: string; readonly detail: string }
   | { readonly kind: 'queue' }
 
 /**
  * Judge admission for one command — the single source used both by
  * `enterHeavyIoGate` and by main's staged-chain decision, so the order
- * (CI → full-cold ticket → off/held passthrough) exists exactly once.
- * The freeze layer (`freezeAwareAdmission`) wraps this function and holds
- * non-exempt commands first — this order itself stays frozen (heavy-freeze-1130).
+ * (CI → full-cold ticket → full-scan admission → off/held passthrough)
+ * exists exactly once. The freeze layer (`freezeAwareAdmission`) wraps this
+ * function and holds non-exempt commands first — this order itself stays
+ * frozen (heavy-freeze-1130); the full-scan insert only sits between the
+ * full-cold ticket and the passthroughs, leaving their relative order intact.
  * No history writes and no throws: callers render the verdict.
  * @param command - The command string to judge.
  * @param env - Environment supplying CI / ticket / passthrough settings.
@@ -602,6 +1339,11 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
     const ticket = await fullcheckTicketStatus(env)
     if (!ticket.ok) return { kind: 'refused', detail: ticket.detail }
   }
+  // full-scan admission（heavyio-admit-gate-1214 · 母判据 §十一 S1–S4）：内容
+  // 准入同样置于 off/held 透传之前——与全-冷同款教训（leaked bypass env ≠
+  // 授权）。冻结三件的相对序不变，此处只在全-冷与透传之间插入一节。
+  const scan = await fullScanAdmission(command, env)
+  if (scan !== undefined) return scan
   const reason = passthroughReason(env)
   if (reason !== undefined) return { kind: reason }
   return { kind: 'queue' }
@@ -739,8 +1481,7 @@ export interface HeavyIoGateOptions extends HeavyIoAcquireOptions {
 /**
  * Queue for the machine-wide heavy lock and hold it until the lease is released.
  * Pure queue (2026-11-12 定稿): no wait bound, no fail-open — a waiter polls
- * until every live holder has released *and* the memory floor reads green
- * (heavy-admit-floor-1124 · 口子②, 处置 A 留队至绿); only a dead owner breaks early.
+ * until every live holder has released; only a dead owner breaks early.
  * Between the two, the fair queue (`heavy-io-queue.ts`) elects who may try the
  * lock: round-robin across task streams, FIFO inside one.
  * When the lease is taken on `process.env` (the in-process sink default), the
@@ -775,6 +1516,35 @@ export async function enterHeavyIoGate(
       + 'iterate with staged lint / targeted tests instead.',
     )
   }
+  if (verdict.kind === 'nightly') {
+    // q5 裁定 = 转 nightly 队列（append-only，排队无取消）：落账 + 响亮 defer，
+    // 绝不静默跳过——命令不跑是设计，账上留痕是义务。
+    const queue = nightlyQueuePath(env)
+    try {
+      appendFileSync(queue, `${JSON.stringify({
+        ts: new Date(fullScanNowMs(env)).toISOString(),
+        signal: verdict.signal,
+        detail: verdict.detail,
+        command,
+        cwd: process.cwd(),
+      })}\n`)
+    } catch {
+      // fail-open: the history line below already carries the defer.
+    }
+    recordHistory(historyFile(env), 'nightly-defer', command, {
+      signal: verdict.signal,
+      detail: verdict.detail,
+      queue,
+    })
+    throw new Error(
+      `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
+      + `  ${verdict.detail}\n`
+      + `  queued append-only (no cancel op): ${queue}\n`
+      + '  options: run inside 05:00-06:00 · issue a fullcheck ticket '
+      + '(python scripts/dsh/fullcheck-ticket-issue.py --reason "…", TTL 300s) · '
+      + 'split into a whitelisted form (typecheck:split / build:check-split / --shard / lint chunks).\n',
+    )
+  }
   if (verdict.kind === 'off' || verdict.kind === 'held') {
     recordHistory(historyFile(env), 'passthrough', command, {
       reason: verdict.kind,
@@ -784,6 +1554,8 @@ export async function enterHeavyIoGate(
   }
   const directory = env.DSH_HEAVY_IO_LOCK_DIR ?? defaultLockDirectory(env)
   const history = historyFile(env)
+  // P1/P2 计量与票粒度（heavy-io-timeslice-1220）：一任务一票，pid 仅兜底。
+  const streamId = resolveStreamId(env, options)
   const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
   await waitForHeavyIoLock(directory, command, env, options)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
@@ -805,6 +1577,8 @@ export async function enterHeavyIoGate(
     }
   }
   let acquiredAt = Date.now()
+  // 分片钟（P1/P2）：每次 yield 归零；连续持闸钟 = acquiredAt（预算 N 用）。
+  let quantumStartedAt = acquiredAt
   let currentCommand = command
   let held = true
   let finished = false
@@ -818,6 +1592,15 @@ export async function enterHeavyIoGate(
     await releaseHeavyIoLock(directory)
     const heldMs = Date.now() - acquiredAt
     recordHistory(history, 'release', currentCommand, { heldMs })
+    // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单片时长 =
+    // 本分片（上次 yield/拿到锁 → 现在），正常跑完 / 超时强杀两种结局都记；
+    // heldMs 是连续持闸（预算 N 的账），两者在 P2 预算内会不同。
+    recordShard(env, {
+      streamId,
+      command: currentCommand,
+      durMs: Date.now() - quantumStartedAt,
+      ending: shardEndingOf(reason),
+    })
     // Die-log release line: history.log's release format is pinned by three
     // consumers (harness spec regexes / m-note build-watchdog / gate-run-probe),
     // so the release *reason* lives here instead — every lock removal stays
@@ -834,26 +1617,43 @@ export async function enterHeavyIoGate(
     yieldStage: async (nextCommand: string): Promise<void> => {
       if (finished) throw new Error('heavy-io-gate: yieldStage after release — the lease is finished')
       if (!held) throw new Error('heavy-io-gate: yieldStage without a hold')
+      // P2 时间片预算（heavy-io-timeslice-1220 §3.1/§3.5）：本片跑完先记账；
+      // 连续持闸累计**未到 N** → 继续持闸（不放锁、不回队、不重新登记），
+      // **到 N 才让位**（release → 回队尾 → 轮转下一位）——按次轮转 → 按时段轮转。
+      const nowMs = Date.now()
+      if (nowMs - acquiredAt < timesliceBudgetMs(env)) {
+        recordShard(env, {
+          streamId,
+          command: currentCommand,
+          durMs: nowMs - quantumStartedAt,
+          ending: 'done',
+        })
+        currentCommand = nextCommand
+        quantumStartedAt = nowMs
+        return
+      }
+      // 预算尽：本片随 relinquish 记账（正常收口）→ 回队尾重新排队。
       await relinquish('正常收口')
       currentCommand = nextCommand
       await waitForHeavyIoLock(directory, nextCommand, env, options)
       if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
       acquiredAt = Date.now()
+      quantumStartedAt = acquiredAt
       held = true
     },
   }
 }
 
 /**
- * Wait until the lock directory is free (or its owner is dead), the memory
- * floor is green, then take it — via the fair queue: register one entry, and
- * only when elected head attempt the `mkdir` (heavy-io-stage-split-1129).
+ * Wait until the lock directory is free (or its owner is dead), then take it —
+ * via the fair queue: register one entry, and only when elected head attempt
+ * the `mkdir` (heavy-io-stage-split-1129).
  * A queue we cannot write or read degrades to the plain arrival race (the
  * pre-queue semantics), never to a blocked gate.
- * Records acquire / waiting / floor-red / stale-break / nudge transitions to the history log.
+ * Records acquire / waiting / tier1-hold / stale-break / nudge transitions to the history log.
  * @param directory - Lock directory path.
  * @param command - The gated command, reported to waiters and the log.
- * @param env - Environment supplying poll interval, floor, nudge and history overrides.
+ * @param env - Environment supplying poll interval, nudge and history overrides.
  * @param options - Stage-declaration fields forwarded to the owner record.
  * @returns the acquire timestamp (ms).
  */
@@ -867,30 +1667,25 @@ async function waitForHeavyIoLock(
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
   const nudgeRaw = Number(env.DSH_HEAVY_IO_NUDGE_MS ?? DEFAULT_NUDGE_HOLD_MS)
   const nudgeMs = Number.isFinite(nudgeRaw) && nudgeRaw >= 0 ? nudgeRaw : DEFAULT_NUDGE_HOLD_MS
-  const streamId = options.streamId ?? env.DSH_HEAVY_IO_STREAM ?? `pid-${String(process.pid)}`
+  const streamId = resolveStreamId(env, options)
   const queueDir = queueDirectory(env, directory)
   const entryId = await registerQueueEntry(queueDir, { streamId, command })
   const nudgedHolders = new Set<number>()
   const startedAt = Date.now()
   let waitingLoggedAt = 0
-  let floorLoggedAt = 0
+  let tier1LoggedAt = 0
   for (;;) {
-    // 地板红 → 不放行（处置 A 留队至绿，heavy-admit-floor-1124 ②）：复核放在
-    // acquire（放行点）之前，红窗内连无争用的首取也拦。独立事件名 + 独立 60s
-    // 限流，不与 waiting 行字段序耦合（既有 spec 正则零回归）。读 = os.freemem()
-    // 廉价读、零 spawn；读失败（抛不出的系统调用）不进此分支 = 天然 fail-open。
-    const floor = memoryFloorState(env)
-    if (!floor.green) {
-      process.stderr.write(
-        `heavy-io-gate: floor red (free ${floor.freeMb}MB < floor ${floor.floorMb}MB) — holding the queue\n`,
-      )
-      if (Date.now() - floorLoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
-        floorLoggedAt = Date.now()
-        recordHistory(history, 'floor-red', command, {
-          waitedMs: Date.now() - startedAt,
-          freeMb: floor.freeMb,
-          floorMb: floor.floorMb,
-        })
+    // 档1 黄（freeze-phase3-1202, §6.6.6 C 案回执 `yellow-landing-4`）：信号在场 =
+    // 下一段不放行（闸级段边界协作停——本函数是 admission 与 staged 每组重入的
+    // 唯一共同缝，一处挂点全覆盖）。信号 = watcher 的持续判据（<1600M 满 30s 写 /
+    // ≥1600M 满 30s 删），与闸自身的读数无关（heavyio-floor-retire-1207 起闸不读
+    // 内存，水位管理全归冻结）：读 = existsSync 廉价、零 spawn；无信号 = 常态直通
+    // （既有 spec 零回归）。
+    if (existsSync(tier1SignalFile(env))) {
+      process.stderr.write('heavy-io-gate: tier1-hold (soft-floor signal on) — holding the queue\n')
+      if (Date.now() - tier1LoggedAt >= HISTORY_WAITING_INTERVAL_MS) {
+        tier1LoggedAt = Date.now()
+        recordHistory(history, 'tier1-hold', command, { waitedMs: Date.now() - startedAt })
       }
       await sleep(pollMs + Math.floor(Math.random() * 500))
       continue
@@ -899,16 +1694,31 @@ async function waitForHeavyIoLock(
     // 不重入 — a holder removed its entry at acquire, so it can never be its
     // own re-entrant head; a chain re-registers after each release). Fail-open:
     // no entryId / unreadable queue = "always head" = the arrival race.
+    // P4（heavy-io-timeslice-1220，D1=A）：欠构建产物腿在队时优先得头名，
+    // 胜出方记 `jump` 留痕（判据 5：一条 grep 列出当日全部插队）。
     let isHead = true
+    let jump: { bypassed: number; fairEntryId: string } | undefined
     if (entryId !== undefined) {
-      const head = pickQueueHead(await listQueueEntries(queueDir), await readLastServed(queueDir))
-      isHead = head === undefined || head.entryId === entryId
+      const election = electHead(
+        await listQueueEntries(queueDir),
+        await readLastServed(queueDir),
+        entry => isPriorityArtifactsCommand(entry.command),
+      )
+      isHead = election.head === undefined || election.head.entryId === entryId
+      jump = election.jump
     }
     if (isHead && await acquireHeavyIoLock(directory, command, options) !== undefined) {
       if (entryId !== undefined) {
         await markServed(queueDir, streamId)
         await removeQueueEntry(queueDir, entryId)
       }
+      // 插队留痕（沿 #passthrough-audit-1124 口径：优先通道必须可审）。
+      if (jump !== undefined && jump.fairEntryId !== entryId) {
+        recordHistory(history, 'jump', command, { reason: '欠构建产物腿', bypassed: jump.bypassed })
+      }
+      // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单轮排队
+      // = 一次登记→拿锁（startedAt 落在 registerQueueEntry 之后）。
+      recordWait(env, { streamId, command, waitMs: Date.now() - startedAt })
       recordHistory(history, 'acquire', command)
       return startedAt
     }
@@ -958,6 +1768,15 @@ async function waitForHeavyIoLock(
           writerPid: process.pid,
           freeMb,
           floorMb,
+        })
+        // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：死者进程
+        // 已不在、没有自己的 release 路径，最后一片由发现者补记——stale-break
+        // 属被杀类结局（同时落 alert-inbox 骨架）；streamId 无主记录 → pid 兜底。
+        recordShard(env, {
+          streamId: `pid-${String(heldForLog.pid)}`,
+          command: heldForLog.command,
+          durMs: holderAgeMs,
+          ending: 'killed',
         })
       } else {
         // An ownerless orphan directory was broken (crash inside the
@@ -1037,19 +1856,25 @@ interface StagedRunState {
   lease: HeavyIoLease | undefined
   child: ChildProcess | undefined
   signalled: boolean
+  /** Set when the regime 单片上限 killed a stage: release carries `reason=超时`. */
+  capKilled: boolean
 }
 
 /**
  * Execute a declared stage chain (heavy-io-stage-split-1129): one lock hold per
  * atomic group, release + re-queue between groups, so other jobs insert at the
- * boundaries. Every stage appends a `stage` observation line (name / global idx
- * / group); a non-zero stage stops the chain with its own exit code because
- * stage order carries dependencies. The owner record keeps the ORIGINAL
+ * boundaries — **unless the regime budget N still covers the continuous hold**
+ * (heavy-io-timeslice-1220 P2 §3.5: 按 N 让位，不按片让位；`budget=0` = 每组
+ * 回队 = 旧按片语义). Every stage appends a `stage` observation line (name /
+ * global idx / group); a non-zero stage stops the chain with its own exit code
+ * because stage order carries dependencies, and the regime 单片上限 S may kill
+ * that stage first (P3: die line `path=timeout reason=shard-cap` + release
+ * `reason=超时`; S=0 本期默认不杀). The owner record keeps the ORIGINAL
  * aggregate command (family stability for the watchdog) while acquire/release
  * history lines carry each stage's command.
  * @param plan - The resolved declaration (≥1 stage).
  * @param originalCommand - The pre-expansion command recorded in owner.json.
- * @param env - Gate environment (lock / history / queue / floor settings).
+ * @param env - Gate environment (lock / history / queue / nudge settings).
  * @param state - Shared lease/child/signal state for the handler in `runStagedMain`.
  * @returns the exit code of the first failing stage, or 0.
  */
@@ -1061,17 +1886,30 @@ async function runStageChain(
 ): Promise<number> {
   const groups = groupStages(plan.stages)
   const total = plan.stages.length
+  const capMs = resolveRegimeThresholds(env).shardCapMs
   let position = 0
-  for (const group of groups) {
-    const leader = group[0]
-    if (leader === undefined) continue
-    const lease = await enterHeavyIoGate(leader.cmd, env, {
-      declared: true,
-      staged: true,
-      ownerCommand: originalCommand,
-    })
-    state.lease = lease
-    try {
+  let lease: HeavyIoLease | undefined
+  const releaseCurrent = async (): Promise<void> => {
+    const current = lease
+    lease = undefined
+    state.lease = undefined
+    await current?.release(state.capKilled ? '超时' : undefined)
+  }
+  try {
+    for (let index = 0; index < groups.length; index += 1) {
+      const group = groups[index]
+      if (group === undefined) continue
+      const leader = group[0]
+      if (leader === undefined) continue
+      // 首组 / 上一边界已放锁（yieldStage 的预算尽分支或 passthrough）→ 排队重拿。
+      if (lease === undefined) {
+        lease = await enterHeavyIoGate(leader.cmd, env, {
+          declared: true,
+          staged: true,
+          ownerCommand: originalCommand,
+        })
+        state.lease = lease
+      }
       for (const stage of group) {
         position += 1
         recordHistory(historyFile(env), 'stage', stage.cmd, {
@@ -1079,15 +1917,38 @@ async function runStageChain(
           idx: `${String(position)}/${String(total)}`,
           group: stage.group ?? 'single',
         })
-        const code = await runCommand(stage.cmd, env, (spawned) => { state.child = spawned })
-        if (code !== 0) return code
+        const shard = await runShard(stage.cmd, env, capMs, (spawned) => { state.child = spawned })
+        if (shard.capKilled) {
+          state.capKilled = true
+          const { freeMb, floorMb } = memorySnapshot(env)
+          recordDie(env, 'exit', stage.cmd, {
+            path: 'timeout',
+            reason: 'shard-cap',
+            capMs,
+            shardMs: shard.shardMs,
+            freeMb,
+            floorMb,
+          })
+        }
+        if (shard.code !== 0) return shard.code
       }
-    } finally {
-      state.lease = undefined
-      await lease?.release()
+      // 组边界 = 分片边界：**统一走 `yieldStage`**（P2 §3.5 预算判定的唯一落点）——
+      // 预算内：记本片账、继续持锁不回队；预算尽：release → 回队尾 → 按下一组
+      // leader 重拿（budget=0 恒走此支 = 按片轮转旧语义）。末组不 yield，直接放锁。
+      if (index === groups.length - 1) {
+        await releaseCurrent()
+        continue
+      }
+      const nextLeader = groups[index + 1]?.[0]
+      if (lease !== undefined && nextLeader !== undefined) {
+        await lease.yieldStage(nextLeader.cmd)
+      }
     }
+    return 0
+  } finally {
+    // 提前 return（失败片）/ 抛出都必须放锁；幂等，已放则为空操作。
+    await releaseCurrent()
   }
-  return 0
 }
 
 /**
@@ -1098,7 +1959,7 @@ async function runStageChain(
  * @param originalCommand - The pre-expansion command (audit + nudge wording).
  */
 async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<void> {
-  const state: StagedRunState = { lease: undefined, child: undefined, signalled: false }
+  const state: StagedRunState = { lease: undefined, child: undefined, signalled: false, capKilled: false }
   const onSignal = (signal: NodeJS.Signals): void => {
     state.signalled = true
     if (state.child?.pid !== undefined && state.child.exitCode === null && state.child.signalCode === null) {
@@ -1115,7 +1976,9 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
   try {
     const code = await runStageChain(plan, originalCommand, process.env, state)
     process.exitCode = code
-    if (!state.signalled) {
+    // cap-kill 的权威死因行已在杀时写（`exit path=timeout reason=shard-cap`），
+    // 与信号处理器同款：不追加一条 path=normal 双记。
+    if (!state.signalled && !state.capKilled) {
       const { freeMb, floorMb } = memorySnapshot(process.env)
       recordDie(process.env, 'exit', originalCommand, { path: 'normal', exitCode: code, freeMb, floorMb })
     }
@@ -1125,7 +1988,7 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
       process.stderr.write(`${message}\n`)
       process.exit(2)
     }
-    if (!state.signalled) {
+    if (!state.signalled && !state.capKilled) {
       const { freeMb, floorMb } = memorySnapshot(process.env)
       recordDie(process.env, 'exit', originalCommand, { path: 'spawn-error', error: message, freeMb, floorMb })
     }
@@ -1133,7 +1996,7 @@ async function runStagedMain(plan: StagePlan, originalCommand: string): Promise<
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
-    await state.lease?.release()
+    await state.lease?.release(state.capKilled ? '超时' : undefined)
   }
 }
 
@@ -1199,6 +2062,9 @@ async function main(): Promise<void> {
   // a closure, so a plain flag stays narrowed to its initializer in this flow
   // and `if (!signalled)` trips oxlint no-unnecessary-condition (probe A).
   const signalState = { signalled: false }
+  // P3 单片上限（heavy-io-timeslice-1220）：cap-kill 的权威死因行在杀时写，
+  // 正常 exit 行不双记（与 signalState 同款对象属性写法，避 oxlint 收窄误报）。
+  const killState = { capKilled: false }
   // Abnormal exit only: a signal means the gate is going down while the
   // command may still be attached — kill the tree before releasing so the
   // next queued job never overlaps surviving descendants (tsgolint respawn).
@@ -1220,11 +2086,24 @@ async function main(): Promise<void> {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
   try {
-    const code = await runCommand(command, process.env, (spawned) => { child = spawned })
-    process.exitCode = code
-    if (!signalState.signalled) {
+    const capMs = resolveRegimeThresholds(process.env).shardCapMs
+    const shard = await runShard(command, process.env, capMs, (spawned) => { child = spawned })
+    if (shard.capKilled) {
+      killState.capKilled = true
       const { freeMb, floorMb } = memorySnapshot(process.env)
-      recordDie(process.env, 'exit', command, { path: 'normal', exitCode: code, freeMb, floorMb })
+      recordDie(process.env, 'exit', command, {
+        path: 'timeout',
+        reason: 'shard-cap',
+        capMs,
+        shardMs: shard.shardMs,
+        freeMb,
+        floorMb,
+      })
+    }
+    process.exitCode = shard.code
+    if (!signalState.signalled && !killState.capKilled) {
+      const { freeMb, floorMb } = memorySnapshot(process.env)
+      recordDie(process.env, 'exit', command, { path: 'normal', exitCode: shard.code, freeMb, floorMb })
     }
   } catch (error) {
     if (!signalState.signalled) {
@@ -1235,7 +2114,7 @@ async function main(): Promise<void> {
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
-    await lease.release()
+    await lease.release(killState.capKilled ? '超时' : undefined)
   }
 }
 

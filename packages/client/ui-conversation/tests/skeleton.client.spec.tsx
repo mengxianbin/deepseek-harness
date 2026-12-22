@@ -6,7 +6,16 @@ import { createContext, useContext, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
+import { setSessionAttentionTier } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+
+// abcd-1206 分期5: the hero tier's write face is the Host's single writer —
+// mock it at the package boundary so the stamp call itself is observable and
+// no real fetch leaves the page.
+vi.mock('@deepseek-ai/dsh-api-session-controller/client', async importOriginal => ({
+  ...(await importOriginal<typeof import('@deepseek-ai/dsh-api-session-controller/client')>()),
+  setSessionAttentionTier: vi.fn(async () => true),
+}))
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   allowAllAccess, bindSnapshotSelector, makeTranslate, RemoteError, sessionSnapshot as sessionFixture,
@@ -923,99 +932,10 @@ describe('ConversationRoot resident composer', () => {
     act(() => { fireResize(content, 1199.75) })
     expect(content.style.getPropertyValue('--dsh-conversation-column-width')).toBe('1200px')
     expect(readWidth.mock.contexts).not.toContain(content)
-    // No dragged preference: the user-width override stays absent so the
-    // adaptive clamp term applies.
+    // Read-only axis: no user-width override is published and no preference
+    // is stored, so the column's fill rule is the only width in force.
     expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('')
-  })
-
-  it('drag → persist → window clamp round-trip on a width handle', () => {
-    const b = mount(sessionSnapshotOf())
-    const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    Object.defineProperty(content, 'offsetWidth', { value: 1600, configurable: true })
-    act(() => { fireResize(content, 1600) })
-    const handle = b.view.container.querySelector('[data-width-handle="right"]') as HTMLElement
-    expect(handle).not.toBeNull()
-    // jsdom lacks pointer capture: emulate per-element so hasPointerCapture
-    // gates pass; the finally block restores the original descriptors so the
-    // stubs cannot leak into later tests.
-    const names = ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture'] as const
-    const originals = names.map(name =>
-      [name, Object.getOwnPropertyDescriptor(Element.prototype, name)] as const)
-    const captured = new Set<Element>()
-    Element.prototype.setPointerCapture = function () { captured.add(this) }
-    Element.prototype.releasePointerCapture = function () { captured.delete(this) }
-    Element.prototype.hasPointerCapture = function () { return captured.has(this) }
-    try {
-      // Base resolves from the adaptive clamp: min(1600*0.64, 880) = 880.
-      // Dragging the right handle outward by 25px widens by 2×25 = 50 → 930,
-      // inside both bounds (max = 1600 − 176 = 1424 keeps the handles on-column).
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 800, clientY: 300 })
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 825, clientY: 300 })
-      expect(handle.style.getPropertyValue('--dsh-width-handle-pointer-y')).toBe('300px')
-      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 825, clientY: 300 })
-      expect(handle.hasAttribute('data-dragging')).toBe(false)
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('930px')
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-      // Window shrinks: the displayed width re-clamps (900 − 176 = 724) but the
-      // preference stays.
-      Object.defineProperty(content, 'offsetWidth', { value: 900, configurable: true })
-      act(() => { fireResize(content, 900) })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('724px')
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-      // A press without travel (a real double-click delivers two such
-      // press/release rounds) must not commit the clamped display value over
-      // the stored preference.
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 800, clientY: 300 })
-      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 800, clientY: 300 })
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('724px')
-      // No reset affordance on the handle: double-click leaves the preference alone.
-      fireEvent.doubleClick(handle)
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-    } finally {
-      for (const [name, descriptor] of originals) {
-        if (descriptor === undefined) Reflect.deleteProperty(Element.prototype, name)
-        else Object.defineProperty(Element.prototype, name, descriptor)
-      }
-    }
-  })
-
-  it('changes the width by the pointer travel, not twice it, while the scrollport pads its end for a reserve', () => {
-    const b = mount(sessionSnapshotOf())
-    const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    const scrollport = content.querySelector('[data-conversation-scroll]') as HTMLElement
-    Object.defineProperty(content, 'offsetWidth', { value: 1600, configurable: true })
-    act(() => { fireResize(content, 1600) })
-    const handle = b.view.container.querySelector('[data-width-handle="left"]') as HTMLElement
-    const names = ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture'] as const
-    const originals = names.map(name =>
-      [name, Object.getOwnPropertyDescriptor(Element.prototype, name)] as const)
-    const captured = new Set<Element>()
-    Element.prototype.setPointerCapture = function () { captured.add(this) }
-    Element.prototype.releasePointerCapture = function () { captured.delete(this) }
-    Element.prototype.hasPointerCapture = function () { return captured.has(this) }
-    // The end inset as the layout resolves it; jsdom computes none.
-    let inset = '176px'
-    const computed = globalThis.getComputedStyle
-    vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element, pseudo) => element === scrollport
-      ? { paddingInlineEnd: inset } as CSSStyleDeclaration
-      : computed(element, pseudo))
-    try {
-      // The reserve holds the column's end edge: 25px outward on the start handle moves the start edge 25px → 880 + 25.
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 400, clientY: 300 })
-      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 375, clientY: 300 })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('905px')
-      // Without the inset the column is centered and both edges move: 905 + 2 × 10.
-      inset = '0px'
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 400, clientY: 300 })
-      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 390, clientY: 300 })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('925px')
-    } finally {
-      for (const [name, descriptor] of originals) {
-        if (descriptor === undefined) Reflect.deleteProperty(Element.prototype, name)
-        else Object.defineProperty(Element.prototype, name, descriptor)
-      }
-    }
+    expect(localStorage.getItem('dsh.conversation.contentWidth')).toBeNull()
   })
 
   it('publishes the composer height and the scrollport height on the scrollport, and its width on the body', () => {
@@ -1040,74 +960,95 @@ describe('ConversationRoot resident composer', () => {
     expect(write.mock.calls).toEqual([['--dsh-conversation-viewport-width', '993px']])
   })
 
-  it('forwards wheel scrolling from a width handle to the transcript', () => {
-    const b = mount(sessionSnapshotOf())
-    const scrollport = b.view.container.querySelector('[data-conversation-scroll]') as HTMLElement
-    const handle = b.view.container.querySelector('[data-width-handle="right"]') as HTMLElement
-    const scrollBy = vi.fn()
-    Object.defineProperty(scrollport, 'clientHeight', { value: 480, configurable: true })
-    Object.defineProperty(scrollport, 'scrollBy', { value: scrollBy, configurable: true })
-    scrollport.style.lineHeight = '20px'
+  it('renders no width handles in any phase and keeps no stored width preference', () => {
+    // The width axis is read-only: the transcript fills the body on its own,
+    // so no strip is rendered to press and no dragged width is remembered.
+    const active = mount(sessionSnapshotOf())
+    expect(active.view.container.querySelector('[data-width-handle]')).toBeNull()
+    expect(localStorage.getItem('dsh.conversation.contentWidth')).toBeNull()
+    const hero = mount(sessionSnapshotOf({ blank: true }))
+    expect(hero.view.container.querySelector('[data-width-handle]')).toBeNull()
+  })
+})
 
-    fireEvent.wheel(handle, { deltaY: 120, deltaMode: 0 })
-    expect(scrollBy).toHaveBeenLastCalledWith({ top: 120 })
-
-    fireEvent.wheel(handle, { deltaY: 3, deltaMode: 1 })
-    expect(scrollBy).toHaveBeenLastCalledWith({ top: 60 })
-    scrollport.style.lineHeight = 'normal'
-    fireEvent.wheel(handle, { deltaY: 3, deltaMode: 1 })
-    expect(scrollBy).toHaveBeenLastCalledWith({ top: 48 })
-    fireEvent.wheel(handle, { deltaY: -1, deltaMode: 2 })
-    expect(scrollBy).toHaveBeenLastCalledWith({ top: -480 })
-    const calls = scrollBy.mock.calls.length
-    fireEvent.wheel(handle, { deltaY: 0, deltaMode: 0 })
-    fireEvent.wheel(handle, { ctrlKey: true, deltaY: 120, deltaMode: 0 })
-    expect(scrollBy).toHaveBeenCalledTimes(calls)
+// ── abcd-attention-landing-1206 分期5：新建面板【C ▾】默认档（箭头 = 工作区
+// chip 同款 chevron，abcd-tier-ui-1209 用户 2026-12-09 反馈弃 ⬇️ emoji）──
+describe('新建面板 C 档（abcd-1206 分期5）', () => {
+  beforeEach(() => {
+    vi.mocked(setSessionAttentionTier).mockClear()
+    vi.mocked(setSessionAttentionTier).mockResolvedValue(true)
   })
 
-  it('does not check capture, measure, style, or schedule width-handle moves before dragging', () => {
-    const b = mount(sessionSnapshotOf())
-    const handle = b.view.container.querySelector('[data-width-handle="right"]') as HTMLElement
-    const capture = vi.fn(() => false)
-    Object.defineProperty(handle, 'hasPointerCapture', { value: capture })
-    const measure = vi.spyOn(handle, 'getBoundingClientRect')
-    const style = vi.spyOn(handle.style, 'setProperty')
-    const schedule = vi.spyOn(globalThis, 'requestAnimationFrame')
-    try {
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 800, clientY: 300 })
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 802, clientY: 302 })
-      expect(capture).not.toHaveBeenCalled()
-      expect(measure).not.toHaveBeenCalled()
-      expect(style).not.toHaveBeenCalled()
-      expect(schedule).not.toHaveBeenCalled()
-    } finally {
-      schedule.mockRestore()
-      style.mockRestore()
-      measure.mockRestore()
-    }
-  })
+  const heroAnchor = (b: ReturnType<typeof mount>) =>
+    b.view.container.querySelector<HTMLButtonElement>('[data-tier]')
 
-  it('starts width dragging only from the primary pointer button', () => {
-    const b = mount(sessionSnapshotOf())
-    const handle = b.view.container.querySelector('[data-width-handle="right"]') as HTMLElement
-    const captured = new Set<number>()
-    Object.defineProperties(handle, {
-      setPointerCapture: { configurable: true, value: (pointerId: number) => { captured.add(pointerId) } },
-      releasePointerCapture: { configurable: true, value: (pointerId: number) => { captured.delete(pointerId) } },
-      hasPointerCapture: { configurable: true, value: (pointerId: number) => captured.has(pointerId) },
-    })
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 1, clientX: 800, clientY: 300 })
-    expect(handle.hasAttribute('data-dragging')).toBe(false)
-    fireEvent.pointerDown(handle, { pointerId: 2, button: 0, clientX: 800, clientY: 300 })
-    expect(handle.hasAttribute('data-dragging')).toBe(true)
-    fireEvent.pointerCancel(handle, { pointerId: 2 })
-    expect(handle.hasAttribute('data-dragging')).toBe(false)
-    fireEvent.pointerMove(handle, { pointerId: 2, clientX: 825, clientY: 300 })
-    expect(handle.style.getPropertyValue('--dsh-width-handle-pointer-y')).toBe('')
-  })
-
-  it('hero phase renders no width handles (no transcript to size)', () => {
+  it('默认态显 C（无记忆：每次打开恒 C，记住上次选择 = 打回）', () => {
     const b = mount(sessionSnapshotOf({ blank: true }))
-    expect(b.view.container.querySelector('[data-width-handle]')).toBeNull()
+    const anchor = heroAnchor(b)!
+    expect(anchor).toBeTruthy()
+    expect(anchor.getAttribute('data-tier')).toBe('C')
+    expect(anchor.getAttribute('aria-label')).toContain('C')
+    expect(anchor.textContent).toContain('C') // 面字 C ＋ chevron 箭头
+    expect(anchor.type).toBe('button')
+    expect(vi.mocked(setSessionAttentionTier)).not.toHaveBeenCalled()
+
+    // 选 A 后按钮面翻 A（只作用本次新建）……
+    fireEvent.click(anchor)
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
+
+    // ……但卸载重开的新面板仍是 C —— 无记忆（反例判据：记住上次选择 = 打回）。
+    b.view.unmount()
+    const fresh = mount(sessionSnapshotOf({ blank: true }))
+    expect(heroAnchor(fresh)?.getAttribute('data-tier')).toBe('C')
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
+  })
+
+  it('选 A 建出的会话标签 = A（写面只走会话日志单写者，视图层零写）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    fireEvent.click(heroAnchor(b)!)
+    // 四档菜单文案 = 拍板原话（A 注意力热 · 立刻要处理 …）。
+    expect(b.view.getByRole('menuitem', { name: /注意力热/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /稍后要看/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /正常（默认）/ })).toBeTruthy()
+    expect(b.view.getByRole('menuitem', { name: /先放放/ })).toBeTruthy()
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    // 单写者：唯一一次写 = setSessionAttentionTier(SID, 'A')（裁定① 单源）。
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(SID, 'A', { source: 'ui-conversation/hero-tier-pick' })
+    expect(b.view.queryByRole('menu')).toBeNull() // 选后即关
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('A')
+  })
+
+  it('直发（不碰按钮）标签 = C：发送不被打断、零写面（fail-open 按 C 归组）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('C')
+    const box = b.view.getByRole('textbox')
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    // 不阻断发送：sink 照常收到草稿。
+    expect(b.sink).toHaveBeenCalledWith('ordinary draft', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+    // 零写面：没碰按钮就没有 stamp —— 会话标签走缺省 C（fail-open 的 C 由
+    // tree.client.spec「全 C 输入」断言同链路证明：缺省投影读 C）。
+    expect(vi.mocked(setSessionAttentionTier)).not.toHaveBeenCalled()
+    expect(heroAnchor(b)?.getAttribute('data-tier')).toBe('C')
+  })
+
+  it('按钮不挡输入焦点（type=button、选档后输入仍可聚焦可发送）', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const box = b.view.getByRole('textbox')
+    act(() => { box.focus() })
+    expect(document.activeElement).toBe(box)
+
+    fireEvent.click(heroAnchor(b)!)
+    expect(b.view.getByRole('menu')).toBeTruthy()
+    fireEvent.click(b.view.getByRole('menuitem', { name: /注意力热/ }))
+    expect(b.view.queryByRole('menu')).toBeNull()
+
+    // 选档不把焦点困在按钮/菜单里：输入照常可聚焦。
+    act(() => { box.focus() })
+    expect(document.activeElement).toBe(box)
+    // 且发送通路完好（选档不阻断发送）。
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    expect(b.sink).toHaveBeenCalledWith('ordinary draft', [], 'queue', expect.any(AbortSignal), expect.any(Function))
   })
 })

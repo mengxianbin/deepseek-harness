@@ -36,6 +36,13 @@ export interface HeavyIoQueueEntry {
   readonly seq: number
   readonly registeredAt: string
   readonly command: string
+  /**
+   * Observation only (session-row-redesign-1202 §七): the DSH session that
+   * registered this waiter, copied from `DSH_SESSION_ID` at registration.
+   * Absent when the variable is unset (empty counts as unset) — fail-soft,
+   * and ⛔ never read by election, pruning or any queue decision.
+   */
+  readonly sessionId?: string
 }
 
 /**
@@ -104,6 +111,10 @@ export async function registerQueueEntry(
     await mkdir(directory, { recursive: true })
     const seq = Date.now()
     const entryId = `${String(process.pid)}-${seq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    // Pure observation (session-row-redesign-1202 §七): DSH_SESSION_ID read
+    // once here, written only — no queue decision ever reads it back, and an
+    // unset/empty variable just omits the field (只写不读).
+    const observedSessionId = process.env.DSH_SESSION_ID
     const entry: HeavyIoQueueEntry = {
       entryId,
       streamId: fields.streamId,
@@ -111,6 +122,7 @@ export async function registerQueueEntry(
       seq,
       registeredAt: new Date().toISOString(),
       command: fields.command,
+      ...(observedSessionId !== undefined && observedSessionId !== '' ? { sessionId: observedSessionId } : {}),
     }
     await writeFile(join(directory, `${entryId}.json`), JSON.stringify(entry))
     return entryId
@@ -200,6 +212,67 @@ export function pickQueueHead(
     }
   }
   return head
+}
+
+/**
+ * 欠构建产物腿的优先判定（heavy-io-timeslice-1220 §3.7，**D1=A 推翻「无优先级
+ * 插队」定稿**，T2 授权 = ask 回执 `d1-priority` note「Q12 A」，2026-12-20）。
+ *
+ * 口径 = 命令含 `build:artifacts`。executor 现行是**两腿合一过闸**
+ * （`DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts && pnpm run build:check-split'`），
+ * 所以整条欠构建构建一次性插队；分腿拆分不在本期范围（如实记，不装作只插前腿）。
+ * ⛔ 不存在无留痕的优先通道：胜出方在闸侧必记 `jump` 行（判据 5，一条 grep
+ * 可列出当日全部插队，沿 `#passthrough-audit-1124` 口径）。
+ * @param command - The gated command of a queue entry.
+ * @returns true when this entry is the欠构建产物腿优先类.
+ */
+export function isPriorityArtifactsCommand(command: string): boolean {
+  return command.includes('build:artifacts')
+}
+
+/** Fair-queue head plus the priority-insert account when one happened. */
+export interface HeadElection {
+  /** The entry that may attempt the lock (fair rotation, or the priority pick). */
+  readonly head: HeavyIoQueueEntry | undefined
+  /**
+   * Present only when the priority pick differs from what fair rotation would
+   * have elected — the winner records the `jump` line from this account.
+   */
+  readonly jump?: {
+    /** Live entries older than the priority pick (the ones it stepped past). */
+    readonly bypassed: number
+    /** Entry id the fair rotation would have served instead. */
+    readonly fairEntryId: string
+  }
+}
+
+/**
+ * Elect the head with an optional priority class layered over fair rotation
+ * (heavy-io-timeslice-1220 P4). With no predicate this is exactly
+ * `pickQueueHead` — the rotation semantics of heavy-io-stage-split-1129 are
+ * untouched; priority only *replaces* the answer while a priority entry is
+ * queued, and it always reports what it bypassed so the insert stays auditable.
+ * @param entries - Live queue entries, any order.
+ * @param lastServed - Rotation bookkeeping (streamId → last acquire ms).
+ * @param isPriority - Optional priority predicate (P4 = 欠构建产物腿).
+ * @returns the elected head plus the jump account when an insert happened.
+ */
+export function electHead(
+  entries: readonly HeavyIoQueueEntry[],
+  lastServed: Readonly<Record<string, number>>,
+  isPriority?: (entry: HeavyIoQueueEntry) => boolean,
+): HeadElection {
+  const fair = pickQueueHead(entries, lastServed)
+  if (isPriority === undefined || entries.length === 0) return { head: fair }
+  const byArrival = (a: HeavyIoQueueEntry, b: HeavyIoQueueEntry): number =>
+    (a.seq - b.seq) || (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0)
+  const priority = entries.filter(isPriority).sort(byArrival)
+  if (priority.length === 0) return { head: fair }
+  const chosen = priority[0]
+  if (chosen === undefined) return { head: fair }
+  if (fair === undefined || chosen.entryId === fair.entryId) return { head: fair ?? chosen }
+  const bypassed = entries.filter(entry => entry.entryId !== chosen.entryId && entry.seq < chosen.seq).length
+  return { head: chosen, jump: { bypassed, fairEntryId: fair.entryId } }
 }
 
 /**

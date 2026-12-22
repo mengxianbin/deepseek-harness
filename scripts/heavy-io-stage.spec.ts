@@ -70,6 +70,13 @@ function baseEnv(name: string, extra: Record<string, string> = {}): Record<strin
     DSH_HEAVY_IO_POLL_MS: '50',
     DSH_FULLCHECK_TICKET: scratchPath(`no-ticket-${name}.json`),
     DSH_HEAVY_IO_STAGES_FILE: scratchPath(`no-table-${name}.json`),
+    // 时间片预算隔离（heavy-io-timeslice-1220 P2）：本套夹具钉的是**按片轮转**
+    // 语义本体（段间插队 / 组边界回队 / acquire 序列），断言一字不改——预算=0
+    // 即退回该语义；预算>0 的按时段轮转由 heavy-io-timeslice-rotate.spec.ts 另钉。
+    DSH_HEAVY_IO_TIMESLICE_BUDGET_MS: '0',
+    // 票粒度隔离（heavy-io-timeslice-1220 P2 §3.2）：本套夹具按 pid 分流断言
+    // 跨流轮转——运行器自带的 DSH_SESSION_ID 会把所有闸挤进同一条流，空串按未设。
+    DSH_SESSION_ID: '',
     // Freeze pinned OFF (heavy-freeze-1130): a real ~/.dsh/heavy-io-hibernate
     // must never hold these cases (same isolation class as the ticket pin).
     DSH_HEAVY_IO_FREEZE_STATE: scratchPath(`no-hibernate-${name}`),

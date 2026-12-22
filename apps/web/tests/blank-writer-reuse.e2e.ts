@@ -61,35 +61,33 @@ describe.each([false, true])('web e2e: selected blank writer held: %s', (held) =
     })
   }
 
-  it('reuses the selected blank or creates on contention without trying another blank', async () => {
-    const first = await openSavedBlank()
-    await expect.poll(async () => {
-      const id = await selected(first)
-      return id !== undefined && (!held || id !== HELD)
-    }).toBe(true)
-    const selectedId = brandString<SessionId>((await selected(first))!)
-    expect(selectedId).not.toBe(FREE)
-    await expect.poll(() => scaffold.ctx.agents.get(selectedId)).toBeDefined()
-    if (!held) {
-      expect(selectedId).toBe(HELD)
-      const reclaimed = scaffold.ctx.agents.get(HELD)!
-      expect(scaffold.ctx.sessionProjections.checkpoint(reclaimed.session).plan?.val).toMatchObject({ active: true })
+  it('leaves the saved blanks and their writers untouched at startup', async () => {
+    const page = await openSavedBlank()
+    // create-origin-instr-1204 (Q3 ruling): a persisted selection naming a
+    // blank is no longer reclaimed at startup — the refusal settles the shell
+    // empty (clearing the persisted selection), no session/create goes out,
+    // and both listed blanks keep exactly the writer state the scaffold gave
+    // them: the held writer stays held, the free one stays free.
+    await expect.poll(() => selected(page)).toBeUndefined()
+    const members = scaffold.ctx.workspaceRegistry.list()[0]!.sessionIds
+    expect(members).toHaveLength(2)
+    expect(members).toEqual(expect.arrayContaining([HELD, FREE]))
+    // The sealed startup never opened either blank: both seed Agents stayed
+    // unmounted (the disposed seed never re-mounted), so no writer reclaim,
+    // preset fallback, or create had a live Session to act on.
+    expect(scaffold.ctx.agents.get(HELD)).toBeUndefined()
+    expect(scaffold.ctx.agents.get(FREE)).toBeUndefined()
+    if (held) {
+      // The writer this describe holds is still its only holder: no startup
+      // attempt took it.
       await expect(scaffold.ctx.sessionPersistence.open(HELD, 'write'))
         .rejects.toMatchObject({ name: 'SessionAlreadyOwnedError' })
+    } else {
+      // A free writer stayed free — the old startup reclaim would have
+      // acquired it before opening the blank.
+      const handle = await scaffold.ctx.sessionPersistence.open(HELD, 'write')
+      await handle.close()
     }
-    const count = held ? 3 : 2
-    expect(scaffold.ctx.workspaceRegistry.list()[0]!.sessionIds).toHaveLength(count)
-
-    const second = await openSavedBlank(selectedId)
-    await expect.poll(() => selected(second)).toBe(selectedId)
-    expect(scaffold.ctx.workspaceRegistry.list()[0]!.sessionIds).toHaveLength(count)
-
-    await writer?.close()
-    writer = undefined
-    const third = await openSavedBlank()
-    await expect.poll(() => scaffold.ctx.agents.get(HELD)).toBeDefined()
-    await expect.poll(() => selected(third)).toBe(HELD)
-    expect(scaffold.ctx.workspaceRegistry.list()[0]!.sessionIds).toHaveLength(count)
     for (const tripwire of tripwires) {
       expect(tripwire.pageErrors).toEqual([])
       expect(tripwire.warnings).toEqual([])

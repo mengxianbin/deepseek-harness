@@ -38,7 +38,12 @@ describe('WorkspaceBrowser.module.css list', () => {
     const touch = /@media \(hover: none\) \{([\s\S]*?)\n\}/.exec(rowsCss)?.[1]
     expect(touch).toContain('.sessionRow .timestamp')
     expect(touch).not.toMatch(/\.sessionRow(?:\.selected)? \.time[\s,{]/)
-    expect(rowDeclarations('.sessionRow .pinnedAction')?.get('order')).toBe('-1')
+    // 置顶退役 (1202 face②): the pin strip rules are gone with PinSession.
+    expect(rowDeclarations('.sessionRow .pinnedAction')).toBeUndefined()
+    expect(rowDeclarations('.pinIndicator')).toBeUndefined()
+    // The touch strip keeps hiding the quick-action block as a whole (its
+    // archive verb lives in the More menu on touch).
+    expect(touch).toContain('.sessionRow .rowQuickActions')
   })
 
   const root = declarations('.root')
@@ -78,7 +83,12 @@ describe('WorkspaceBrowser.module.css list', () => {
     const expanded = declarations('.root:not(.rail)')
     expect(root?.get('position')).toBe('relative')
     expect(expanded?.get('flex')).toBe('none')
-    expect(expanded?.get('max-height')).toBe('100cqh')
+    // One shell viewport minus the shell's own spacer rows: the section then
+    // fills the scrollport exactly, so the wheel has no shell slack to move the
+    // toolbar or the list top with (sticky-list-anchored-1206). Outside the
+    // sidebar the vars are unset and the cap falls back to a bare 100cqh.
+    expect(expanded?.get('max-height'))
+      .toBe('calc(100cqh - var(--dsh-sidebar-scroll-gap-top, 0px) - var(--dsh-sidebar-scroll-gap-bottom, 0px))')
     expect(expanded?.get('height')).toBeUndefined()
     expect(declarations('.root:not(.rail):has(.searchExpanded)')?.get('height')).toBe('100cqh')
     expect(declarations('.sectionHeader')?.get('background')).toBeUndefined()
@@ -88,6 +98,21 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(declarations('.sectionHeader')?.get('margin-bottom')).toBe('var(--workspace-toolbar-gap)')
     expect(declarations('.searchExpanded')?.get('width')).toBe('100%')
     expect(declarations('.searchExpanded')?.get('margin-inline')).toBe('0')
+  })
+
+  it('keeps a keyboard-scrolled row clear of the workspace header pinned over it', () => {
+    // Home/End/arrows focus a row, and the focus scroll subtracts the target's
+    // scroll-margin — without it the first session landed behind the group's
+    // pinned header and only a manual wheel pulled it back out.
+    expect(rowDeclarations('.sessionRow')?.get('scroll-margin-top')).toBe('var(--dsh-workspace-header-clear, 0px)')
+    expect(declarations('.groupSection > .sessionOverflowButton')?.get('scroll-margin-top')).toBe('var(--dsh-workspace-header-clear, 0px)')
+    // The clearance is the header box plus the gap the rows keep under it, so
+    // both stay in step with the layout the group section actually paints.
+    expect(declarations('.groupSection')?.get('--dsh-workspace-header-clear')).toBe('calc(32px + 2px)')
+    expect(rowDeclarations('.projectRow')?.get('height')).toBe('32px')
+    // Only a grouped body publishes the var: flat and search rows keep a zero
+    // margin and still scroll flush to the seat top.
+    expect(rowDeclarations('.flatList .sessionRow')).toBeUndefined()
   })
 
   it('keeps 2px between rows and 4px between workspace groups', () => {
@@ -132,8 +157,43 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(rowDeclarations('.sessionRow .title')?.get('margin')).toBe('0 12px 0 var(--dsh-sidebar-label-gap)')
     expect(rowDeclarations('.searchResultRow')?.get('min-height')).toBe('48px')
     expect(rowDeclarations('.searchResultTitle')?.get('margin')).toBe('0 var(--dsh-sidebar-label-gap)')
-    expect(rowDeclarations('.sessionRow.selected')?.get('background-color'))
-      .toBe('var(--dsw-alias-interactive-bg-hover)')
+  })
+
+  it('paints selected as a blue frame and hover as a brightness layer, never the same fill (session-row-redesign-1202 ②)', () => {
+    // §五: selected = the sky-blue frame on the row's EXISTING border-inline
+    // paint slot — a color, not a fill, so it never reads as hover.
+    const selected = rowDeclarations('.sessionRow.selected')
+    expect(selected?.get('border-inline-color')).toBe('#58a2f2')
+    expect(selected?.get('background-color')).toBeUndefined()
+    // §五: hover = the brightness layer (label-primary mixed down), a different
+    // channel AND a different value than the selected frame — the two states
+    // can never collapse into one color (the pre-1202 shared-var defect).
+    // 档位钮拦截 (2026-12-03): the hover layer is gated off while the pointer
+    // rests on [data-fsm-tri] — the control is its own hover domain.
+    const hover = rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover))')?.get('background-color')
+    expect(hover).toBe('color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent)')
+    expect(hover).not.toBe('#58a2f2')
+    // §五: archivable = the constant faint-green base layer under both.
+    expect(rowDeclarations('.sessionRow.archivable')?.get('background-color'))
+      .toBe('color-mix(in srgb, #34c759 14%, transparent)')
+  })
+
+  it('keeps the trailing tier seat resident while hover swaps time for actions (session-row-redesign-1202 ②)', () => {
+    // The resident fifth segment: fixed box pushed to the flex end.
+    const trailing = rowDeclarations('.rowTrailing')
+    expect(trailing?.get('flex')).toBe('none')
+    expect(trailing?.get('display')).toBe('inline-flex')
+    expect(trailing?.get('margin-inline-start')).toBe('auto')
+    // The swap itself: the resting strip hides, the action strip shows… (both
+    // gated off [data-fsm-tri]: the tier control never swaps the row under it)
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowResting')?.get('display')).toBe('none')
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .rowActions')?.get('display')).toBe('inline-flex')
+    // …but no rule ever hides the trailing seat with them (换内容不挪列: the
+    // title's flex:1 absorbs the swap while the seat's column stands still).
+    const hiding = [...rowsCss.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selectors, body]) => (selectors ?? '').includes('.rowTrailing') && /display:\s*none/.test(body ?? ''))
+    expect(hiding).toHaveLength(0)
+    expect(rowDeclarations('.sessionRow .title')?.get('flex')).toBe('1')
   })
 
   it('shares action spacing and inset backgrounds without moving the title column', () => {
@@ -208,7 +268,21 @@ describe('WorkspaceBrowser.module.css list', () => {
     // The shared MarqueeText animates the travel and fades the clipping
     // edges; the row's stylesheet sizes the cell and keeps it unclipped on hover.
     expect(rowDeclarations('.sessionRow .title')?.get('flex')).toBe('1')
-    expect(rowDeclarations('.sessionRow:hover .title')?.get('text-overflow')).toBe('clip')
+    expect(rowDeclarations('.sessionRow:hover:not(:has([data-fsm-tri]:hover)) .title')?.get('text-overflow')).toBe('clip')
+  })
+
+  it('the trailing tier control owns its hover: every .sessionRow:hover rule is gated off it (2026-12-03 拦截)', () => {
+    // 用户 2026-12-03:「挡位按钮的 hover 没有拦截会话行的 hover」— the button's
+    // hover domain is the button alone, so no row-hover rule may fire while the
+    // pointer rests on [data-fsm-tri] (bg / action strip / time swap / title).
+    const hoverSelectors = [...rowsCss.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .map(([, selectors]) => (selectors ?? '').split(',').map(value => value.trim()))
+      .flat()
+      .filter(selector => selector.includes('.sessionRow:hover'))
+    expect(hoverSelectors.length).toBeGreaterThanOrEqual(4)
+    for (const selector of hoverSelectors) {
+      expect(selector).toContain(':not(:has([data-fsm-tri]:hover))')
+    }
   })
 
   it('pins both rail controls to the shared left anchor during the column slide', () => {
@@ -230,35 +304,45 @@ describe('WorkspaceBrowser.module.css list', () => {
       expect(declarations(removed), removed).toBeUndefined()
     }
     expect(css).not.toContain('queue-health')
-    // The group header badge rides the title's line a notch under the title's
-    // size, spaced clear of the name, on a dot sized to the smaller type.
-    expect(rowDeclarations('.attentionBadges')?.get('font-size')).toBe('12px')
-    expect(rowDeclarations('.attentionBadges')?.get('line-height')).toBe('20px')
-    expect(rowDeclarations('.attentionBadges')?.get('margin-inline-start')).toBe('14px')
-    expect(rowDeclarations('.attentionDot')?.get('width')).toBe('7px')
-    expect(rowDeclarations('.attentionDot')?.get('background')).toBe('currentColor')
-    expect(rowDeclarations(".attentionCount[data-attention='failed']")?.get('color'))
-      .toBe('var(--dsw-alias-state-error-primary)')
-    expect(rowDeclarations(".attentionCount[data-attention='pending']")?.get('color'))
-      .toBe('var(--dsw-alias-state-warn-primary)')
+    // The group header's two counts ride the title's line as plain grey
+    // statistics (header-count-1213): same 12px/20px, spaced clear of the
+    // name; the retired red/yellow badge rules are gone entirely (全灰裁定 —
+    // statistics carry no colour, the row lights keep the anchors).
+    expect(rowDeclarations('.stoppedCount')?.get('font-size')).toBe('12px')
+    expect(rowDeclarations('.stoppedCount')?.get('line-height')).toBe('20px')
+    expect(rowDeclarations('.stoppedCount')?.get('margin-inline-start')).toBe('14px')
+    expect(rowDeclarations('.stoppedCount')?.get('color')).toBe('var(--dsw-alias-label-secondary)')
+    for (const removed of ['.attentionBadges', '.attentionCount', '.attentionDot', '.attentionSeparator']) {
+      expect(rowDeclarations(removed), removed).toBeUndefined()
+    }
+    expect(css).not.toContain("data-attention='failed'")
+    expect(css).not.toContain("data-attention='pending'")
   })
 
-  it('sizes the group session total with the attention pair, one weight notch lighter and grey (session-count-badge-1122)', () => {
-    // The total rides the same 12px/20px line as the pair it precedes, at
-    // weight 500 (reference information, not an attention target) in the
-    // secondary label grey, tabular so the number never jitters. Its dot is
-    // the pair's own geometry — no second circle rule may exist.
+  it('sizes both group header counts as matching plain grey statistics (header-count-1213)', () => {
+    // Both counts ride the same 12px/20px line at weight 500 (reference
+    // information, not an attention target) in the secondary label grey,
+    // tabular so the numbers never jitter — colour stays reserved for the row
+    // lights. The circled-pause glyph carries no box rule (the ring lives in
+    // the svg); only its geometry-pinning rule may exist.
     const total = rowDeclarations('.sessionCount')
-    expect(total?.get('font-size')).toBe(rowDeclarations('.attentionBadges')?.get('font-size'))
+    const stopped = rowDeclarations('.stoppedCount')
     expect(total?.get('font-size')).toBe('12px')
     expect(total?.get('line-height')).toBe('20px')
     expect(total?.get('font-weight')).toBe('500')
     expect(total?.get('font-variant-numeric')).toBe('tabular-nums')
     expect(total?.get('color')).toBe('var(--dsw-alias-label-secondary)')
     expect(total?.get('margin-inline-start')).toBe('14px')
-    // Dot geometry rides .attentionDot (7px, currentColor inherits the grey).
-    expect(total?.get('width')).toBeUndefined()
-    expect(total?.get('border-radius')).toBeUndefined()
-    expect(rowDeclarations('.attentionDot')?.get('width')).toBe('7px')
+    // Same geometry on both — one visual family, no second definition drifting.
+    expect(stopped?.get('font-size')).toBe(total?.get('font-size'))
+    expect(stopped?.get('font-weight')).toBe(total?.get('font-weight'))
+    expect(stopped?.get('color')).toBe(total?.get('color'))
+    expect(stopped?.get('margin-inline-start')).toBe(total?.get('margin-inline-start'))
+    // No box geometry leaks onto either count (the glyph draws its own ring).
+    for (const count of [total, stopped]) {
+      expect(count?.get('width')).toBeUndefined()
+      expect(count?.get('border-radius')).toBeUndefined()
+    }
+    expect(rowDeclarations('.stoppedGlyph')?.get('display')).toBe('block')
   })
 })

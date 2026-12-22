@@ -315,10 +315,10 @@ describe('background summaries through a real agent loop', () => {
     const adapter = new Adapter()
     adapter.calls = 0
     const f = await running({ language: 'chat' }, adapter)
-    f.ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: 'ja' } }] } as never)
+    f.ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: 'zh' } }] } as never)
     await vi.advanceTimersByTimeAsync(60000)
     await f.waitRecords('plugin:timeline/report')
-    expect(f.reports()[0]?.summary.progress).toEqual([languageText.ja.noActivity])
+    expect(f.reports()[0]?.summary.progress).toEqual([languageText['zh-CN'].noActivity])
     expect(adapter.checks).toHaveLength(0)
   })
   it.each([true, false])(

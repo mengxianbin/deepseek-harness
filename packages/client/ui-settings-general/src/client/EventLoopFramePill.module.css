@@ -1,6 +1,6 @@
 /* Frame-interval pill in the settings trigger row (event-loop-frame-pill-1123):
    a quiet chip beside the gear — the dot carries the monitor's lamp color and
-   the label the recent window's value (the p99 wording + 60s-lag honesty note
+   the label the recent window's value (the p99 wording + window-lag honesty note
    live in the tooltip). Fixed flex slot like ServerStartedAt: never shrinks the
    gear or the trailing controls; while the first pull is in flight it shows
    the neutral placeholder face (event-loop-pill-placeholder-1123), and drops
@@ -23,6 +23,20 @@
   user-select: none;
 }
 
+/* Collapsed-rail face (rail-frame-pill-1213): the rail column is 36px wide and
+   cannot carry `342ms`, so the compact face keeps the lamp and drops the
+   readout — the number rides the hover label exactly as the wide pill's extra
+   lines do. 20px matches the version control's rail face (VersionButton
+   .faceRail) so the stacked foot keeps one rhythm; the chip's own border,
+   fill and radius stay, so it still reads as a pill rather than a second
+   round button. */
+.pillRail {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+}
+
 .dot {
   width: 6px;
   height: 6px;
@@ -40,6 +54,13 @@
 
 .dot_red {
   background: var(--dsw-alias-state-error-primary);
+}
+
+/* No-data face (eventloop-nodata-lamp-1129): the server read nothing this
+   window — a quiet neutral-gray dot beside the `--` value. Deliberately NOT
+   a green/yellow/red claim: 读不到数 ≠ 慢/坏 (the server owns those). */
+.dot_gray {
+  background: var(--dsw-alias-label-tertiary);
 }
 
 /* In-flight placeholder lamp (event-loop-pill-placeholder-1123): a quiet

@@ -1,7 +1,4 @@
-/** Portuguese common-namespace dictionary. */
-import type { en } from './en.ts'
-
-/** Complete Portuguese copy for the common namespace. */
+/** Portuguese common vocabulary: retired language kept as inert data (no key constraint). */
 export const pt = {
   'ok': 'OK',
   'cancel': 'Cancelar',
@@ -44,4 +41,4 @@ export const pt = {
   'markdown.truncatedCharacters': '… truncado em {total} caracteres',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

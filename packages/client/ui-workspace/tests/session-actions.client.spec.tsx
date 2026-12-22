@@ -8,8 +8,8 @@ import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
  * subject. The browser and the slot machinery stay out; the assembled
  * chain lives in rename-assembly.client.spec.
  */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -28,11 +28,10 @@ import type {
   SessionRenameDialogInjected, SessionRenameTarget,
 } from '../src/client/contract/slots.ts'
 import {
-  ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
+  ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
-import { clearManagedCache } from '../src/client/session-actions/managed.ts'
-import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
+import type { SealCriterion } from '../src/client/session-actions/seal.ts'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -99,54 +98,6 @@ function callOrder(fn: { mock: { invocationCallOrder: readonly number[] } }, nth
   return fn.mock.invocationCallOrder[nth] ?? Number.POSITIVE_INFINITY
 }
 
-describe('pin action', () => {
-  /** The pin share over fixed membership: the bound Set hooks and the two callbacks the entries call. */
-  const pinShare = (pinned: readonly string[] = [], archived: readonly string[] = []) => ({
-    usePinned: hook(idSet(...pinned)),
-    useArchived: hook(idSet(...archived)),
-    pinSession: vi.fn(),
-    unpinSession: vi.fn(),
-  })
-
-  it('row button toggles the pin', () => {
-    const pin = pinShare()
-    const view = render(<PinSessionRowButton {...actionRow} {...pin} />)
-    fireEvent.click(screen.getByRole('button', { name: '置顶会话' }))
-    expect(pin.pinSession).toHaveBeenCalledWith(sid('one'))
-    expect(pin.unpinSession).not.toHaveBeenCalled()
-
-    view.rerender(<PinSessionRowButton {...actionRow} {...pin} usePinned={hook(idSet('one'))} />)
-    fireEvent.click(screen.getByRole('button', { name: '取消置顶' }))
-    expect(pin.unpinSession).toHaveBeenCalledWith(sid('one'))
-    expect(pin.pinSession).toHaveBeenCalledOnce()
-  })
-
-  it('offers neither toggle while the access snapshot excludes it for this Session', () => {
-    const useSessionAccess = vi.fn((_id: SessionId, endpoint: string) => endpoint !== 'workspace/pinSession')
-    const button = render(<PinSessionRowButton {...actionRow} {...pinShare()} useSessionAccess={useSessionAccess} />)
-    expect(button.container.innerHTML).toBe('')
-    button.unmount()
-    // A pinned row asks for its unpin endpoint instead.
-    const pinned = render(<PinSessionRowButton {...actionRow} {...pinShare(['one'])} useSessionAccess={useSessionAccess} />)
-    expect(useSessionAccess).toHaveBeenLastCalledWith(sid('one'), 'workspace/unpinSession')
-    expect(pinned.getByRole('button', { name: '取消置顶' })).toBeTruthy()
-  })
-
-  it('offers nothing on an archived Session', () => {
-    const pin = pinShare(['one'], ['one'])
-    const button = render(<PinSessionRowButton {...actionRow} {...pin} />)
-    expect(button.container.innerHTML).toBe('')
-  })
-
-  it('row button offers nothing on a blank placeholder row (FORK blank-row-archive-1026)', () => {
-    const pin = pinShare()
-    const view = render(<PinSessionRowButton {...actionRow} {...pin} blank />)
-    expect(view.container.childElementCount).toBe(0)
-    expect(screen.queryByRole('button')).toBeNull()
-    expect(pin.pinSession).not.toHaveBeenCalled()
-  })
-})
-
 describe('archive action', () => {
   const archiveShare = (archived: readonly string[] = []) => ({
     useArchived: hook(idSet(...archived)), archiveSession: vi.fn(), unarchiveSession: vi.fn(),
@@ -178,255 +129,6 @@ describe('archive action', () => {
     render(<ArchiveSessionRowButton {...actionRow} {...archive} blank />)
     fireEvent.click(screen.getByRole('button', { name: '归档会话' }))
     expect(archive.archiveSession).toHaveBeenCalledWith(sid('one'))
-  })
-})
-
-// archive-managed-rowbtn-1129 (Plan B, icon + dropdown): the managed档 control
-// seated order 90 (left of the archive button's 100) is a 24px icon — no text
-// on the resting row — whose click opens the 归档托管 menu. The functional
-// prefix (complaint #2) lives in the menu title and the hover tooltip; the
-// write legs are both overrides and `mode:'default'` back to the session-type
-// default; the fail-closed faces open no menu at all.
-describe('archive managed档 menu', () => {
-  /** The control's only injected share: the archived membership that hides it. */
-  const managedShare = (archived: readonly string[] = []) => ({ useArchived: hook(idSet(...archived)) })
-
-  /**
-   * One row's answer, echoing the addressed id the way the route does. The
-   * default sessionType keeps the pair contract-coherent the way the host's
-   * `defaultManagedMode` would: a `default` source only ever reports the mode
-   * that type defaults to, so no fixture invents an impossible row.
-   */
-  const answer = (
-    mode: 'managed' | 'non-managed',
-    source: 'default' | 'override',
-    sessionType: 'human' | 'bot-boss' | 'bot-worker' = source === 'default'
-      ? (mode === 'managed' ? 'bot-worker' : 'human')
-      : 'bot-worker',
-  ): Response => ({
-    ok: true,
-    json: async () => ({ ok: true, results: [{ id: ROW.sessionId, mode, source, sessionType }] }),
-  } as unknown as Response)
-
-  const fetchMock = vi.fn<typeof fetch>()
-  // The per-Session memory (l1) persists across renders inside a case — and
-  // across cases without this: every fixture answers the same Session 'one',
-  // so a remembered answer would seed the next case's face and hide the
-  // pending/unreadable paths it exists to prove.
-  beforeEach(() => { fetchMock.mockReset(); clearManagedCache(); vi.stubGlobal('fetch', fetchMock) })
-  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
-
-  /** The body one POST carried, parsed. */
-  const postedBody = (call: number): unknown => {
-    const raw = fetchMock.mock.calls[call]?.[1]?.body
-    if (typeof raw !== 'string') throw new Error(`POST #${String(call)} carried no JSON body`)
-    return JSON.parse(raw) as unknown
-  }
-
-  it('shows the loading face until the answer lands and opens no menu from it', () => {
-    fetchMock.mockReturnValue(new Promise(() => {}) as unknown as ReturnType<typeof fetch>)
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = screen.getByRole('button', { name: '归档托管读取中…' })
-    expect(button.getAttribute('data-unavailable')).toBe('true')
-    fireEvent.click(button)
-    // Fail-closed: a pending face writes nothing and offers no menu — the
-    // read, and only the read, has been sent.
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('menu')).toBeNull()
-  })
-
-  it('opens the 归档托管 menu with the current档 first, its checkmark, and the type-default footer', async () => {
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    expect(fetchMock).toHaveBeenCalledWith('/api/dsh-session-archive/managed', expect.objectContaining({ method: 'POST' }))
-    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
-    expect(button.getAttribute('data-unavailable')).toBeNull()
-    expect(button.getAttribute('aria-haspopup')).toBe('menu')
-    expect(button.getAttribute('aria-expanded')).toBe('false')
-    // Acceptance: the resting row carries no text — the glyph is all there is.
-    expect(button.textContent).toBe('')
-
-    fireEvent.click(button)
-    const menu = await screen.findByRole('menu')
-    expect(button.getAttribute('aria-expanded')).toBe('true')
-    // The functional prefix (complaint #2) sits in the menu title…
-    expect(within(menu).getByText('归档托管')).toBeTruthy()
-    // …and the current档 leads the list, the reset leg last.
-    expect(
-      Array.from(menu.querySelectorAll('[role="menuitem"]')).map(row => row.textContent),
-    ).toEqual(['非托管（默认）', '托管', '恢复会话类型默认'])
-    // The checkmark is the trailing glyph beside the effective档's icon:
-    // the selected row carries mode icon + check (2 svgs), the other its
-    // icon alone (1).
-    expect(within(menu).getByRole('menuitem', { name: '非托管（默认）' }).querySelectorAll('svg').length).toBe(2)
-    expect(within(menu).getByRole('menuitem', { name: '托管' }).querySelectorAll('svg').length).toBe(1)
-    // The footer names what a reset returns to and what each档 means.
-    expect(within(menu).getByText('会话类型默认：非托管（human）')).toBeTruthy()
-    expect(within(menu).getByText('托管 = 终态自动归档；非托管 = 等人工归档')).toBeTruthy()
-    // Opening a freshly answered menu reads nothing (an aging face would
-    // revalidate — the l1 freshness window is far outside a test's runtime).
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('carries the 归档托管 prefix on the hover tooltip', async () => {
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
-    vi.useFakeTimers()
-    fireEvent.pointerEnter(button)
-    await act(async () => { vi.advanceTimersByTime(500) })
-    expect(screen.getByRole('tooltip').textContent).toBe('归档托管：非托管（默认） · 点击开菜单')
-  })
-
-  it('writes the picked override, and the reset leg writes mode:default', async () => {
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
-    fireEvent.click(button)
-    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: '托管' }))
-    await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
-    expect(postedBody(1)).toEqual({ ids: ['one'], mode: 'managed' })
-    expect(screen.queryByRole('menu')).toBeNull()
-
-    // The reset leg: the only sender of mode:'default' in the app.
-    fireEvent.click(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }))
-    fetchMock.mockResolvedValueOnce(answer('managed', 'default'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: '恢复会话类型默认' }))
-    await screen.findByRole('button', { name: '归档托管：托管（默认） · 点击开菜单' })
-    expect(postedBody(2)).toEqual({ ids: ['one'], mode: 'default' })
-    expect(fetchMock).toHaveBeenCalledTimes(3) // the read, then the two writes
-  })
-
-  it('fails closed on an unreadable档: grey 归档托管不可读, no menu, never a guessed default', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '归档托管不可读' })
-    expect(button.getAttribute('data-unavailable')).toBe('true')
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(button)
-    // An unreadable face writes nothing and opens nothing: one read, no menu.
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('menu')).toBeNull()
-  })
-
-  // archive-managed-rowbtn-iconmenu-1130 (the l1-read-resilience ruling): the
-  // face remembers, retries, and only ever spends the unreadable face on a
-  // service failure with nothing ever remembered.
-  it('self-heals: a never-read failure retries on the backoff and flips to the answer', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('service down'))
-    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    // First attempt fails and nothing is remembered: the unreadable face —
-    // for exactly as long as the service stays down.
-    expect(await screen.findByRole('button', { name: '归档托管不可读' })).toBeTruthy()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    // The 2 s backoff asks again on its own: the answer heals the face with
-    // no F5, and the loop stops with the service back (two reads total).
-    const healed = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' }, { timeout: 4_000 })
-    expect(healed.getAttribute('data-unavailable')).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps the known档 when an aging face revalidates into a refusal', async () => {
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-
-    // The face is now older than the freshness window — Date is its age
-    // clock, so a spy ages it without touching the timers at all.
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
-    try {
-      // …so opening asks the service again — and the service refuses.
-      fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-      fireEvent.click(button)
-      await act(async () => { await Promise.resolve() })
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      // The menu still opens — on the known face the refusal left untouched:
-      // no flip to unreadable, no lost value, no guessed default.
-      expect(screen.getByRole('menu')).toBeTruthy()
-      expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' }))
-      expect(screen.queryByRole('menu')).toBeNull()
-    } finally {
-      clock.mockRestore()
-    }
-  })
-
-  it('seeds a fresh mount from the last known answer instead of a loading or unreadable face', async () => {
-    fetchMock.mockResolvedValueOnce(answer('non-managed', 'default'))
-    const first = render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    await screen.findByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })
-    first.unmount()
-
-    // The service is down on the way back: the row paints what it knows —
-    // synchronously, no loading arc — and still asks behind it.
-    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
-    // The revalidation attempt did fly — memory is a fallback, not a lock…
-    await waitFor(() => { expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2) })
-    // …and the failure never erased the known face.
-    expect(screen.getByRole('button', { name: '归档托管：非托管（默认） · 点击开菜单' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '归档托管不可读' })).toBeNull()
-  })
-
-  it('keeps the last true name when a write is refused and raises the failure on the tooltip', async () => {
-    fetchMock.mockResolvedValueOnce(answer('managed', 'override'))
-    render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} />)
-    const button = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
-    fireEvent.click(button)
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) } as unknown as Response)
-    fireEvent.click(await screen.findByRole('menuitem', { name: '非托管' }))
-    await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(2) })
-    // The name keeps the truth (the override did not move) and the button
-    // stays available, so the operator can retry.
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }).getAttribute('data-unavailable')).toBeNull()
-    })
-    expect(screen.queryByRole('menu')).toBeNull()
-    // The refusal itself rides the hover tooltip — never the name.
-    vi.useFakeTimers()
-    fireEvent.pointerEnter(screen.getByRole('button', { name: '归档托管：托管 · 点击开菜单' }))
-    await act(async () => { vi.advanceTimersByTime(500) })
-    expect(screen.getByRole('tooltip').textContent).toBe('归档托管切换失败，请重试')
-  })
-
-  it('offers nothing on an archived row, and reads nothing without archive access', () => {
-    fetchMock.mockResolvedValue(answer('managed', 'default'))
-    const archived = render(<ArchiveManagedRowButton {...actionRow} {...managedShare(['one'])} />)
-    expect(archived.container.innerHTML).toBe('')
-    archived.unmount()
-    const useSessionAccess = vi.fn(() => false)
-    const refused = render(<ArchiveManagedRowButton {...actionRow} {...managedShare()} useSessionAccess={useSessionAccess} />)
-    expect(refused.container.innerHTML).toBe('')
-    expect(useSessionAccess).toHaveBeenCalledWith(sid('one'), 'workspace/archiveSession')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  // The placement pair: apply.client.spec pins the registration order
-  // (archive-managed 90 before archive 100), and the strip renders its list
-  // in that order — so the control is the archive button's left neighbour.
-  it('seats the control left of the archive button', async () => {
-    fetchMock.mockResolvedValue(answer('managed', 'override'))
-    const view = render(
-      <>
-        <ArchiveManagedRowButton {...actionRow} {...managedShare()} />
-        <ArchiveSessionRowButton
-          {...actionRow}
-          useArchived={hook(idSet())}
-          archiveSession={vi.fn()}
-          unarchiveSession={vi.fn()}
-        />
-      </>,
-    )
-    const control = await screen.findByRole('button', { name: '归档托管：托管 · 点击开菜单' })
-    const archive = screen.getByRole('button', { name: '归档会话' })
-    expect(Boolean(control.compareDocumentPosition(archive) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-    view.unmount()
   })
 })
 
@@ -774,6 +476,200 @@ describe('SessionArchiveConfirmDialog', () => {
     const { ask } = archiveDialog(stopAndArchiveSession)
     ask([], detail === 'missing' ? { verdict: 'UNSEALED' } : { verdict: 'UNSEALED', detail })
     expect(screen.getByText(line)).toBeTruthy()
+  })
+
+  // archive-seal-criteria-1205: the rule tool's table — a machine verdict line
+  // over one row per dimension, failing dimensions open and the rest folded.
+  // Ids are opaque server tokens (new dimension ids arrive with the gate contract).
+  const criteria: readonly SealCriterion[] = [
+    { id: 'dim-1', name: '① 转录可解', expected: '会话转录可 zstd 解码且事件数 > 0', actual: '解码成功 · 1 284 事件', state: 'pass' },
+    { id: 'dim-2', name: '③ 背书行形态与复算（一票否决）', expected: '背书行七格齐全且每个 hash 可达', actual: 'hash 5e9ab13 不在任一关联仓', state: 'fail' },
+    { id: 'dim-3', name: '⑤ 纪元档', expected: '末次写入 ≥ 哨兵纪元', actual: '豁免不适用', state: 'na' },
+  ]
+
+  it('criteria: the machine token chip, the tally, and the failing dimension open by default', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const dialog = screen.getByRole('dialog', { name: '归档未收口的会话？' })
+    expect(screen.getByText('UNSEALED · no-endorsement')).toBeTruthy()
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeTruthy()
+    expect(screen.getByRole('group', { name: '非法归档判据' })).toBeTruthy()
+    // The failing dimension carries its expected and actual lines and is not a toggle.
+    expect(dialog.textContent).toContain('背书行七格齐全且每个 hash 可达')
+    expect(dialog.textContent).toContain('hash 5e9ab13 不在任一关联仓')
+    expect(screen.queryByRole('button', { name: /背书行形态/ })).toBeNull()
+    // Only the failing dimension is open: one pair of 预期/现状 on screen.
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+    expect(screen.getAllByText('现状')).toHaveLength(1)
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.queryByText('豁免不适用')).toBeNull()
+    expect(screen.getByText('通过')).toBeTruthy()
+    expect(screen.getByText('不通过')).toBeTruthy()
+    expect(screen.getByText('不适用')).toBeTruthy()
+  })
+
+  it('criteria: a folded dimension opens on a row click and folds again', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria })
+    const row = screen.getByRole<HTMLButtonElement>('button', { name: /① 转录可解/ })
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('解码成功 · 1 284 事件')).toBeTruthy()
+    expect(screen.getAllByText('预期')).toHaveLength(2)
+    expect(screen.getByText('收起 ▴').textContent).toBe('收起 ▴')
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('解码成功 · 1 284 事件')).toBeNull()
+    expect(screen.getAllByText('预期')).toHaveLength(1)
+  })
+
+  it('criteria absent: the single seal status line stays (backward compatible)', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement' })
+    expect(screen.getByText('save 背书复算未通过：背书行缺失或声明 hash 核验失败')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: '非法归档判据' })).toBeNull()
+    expect(screen.queryByText('UNSEALED · no-endorsement')).toBeNull()
+    expect(screen.queryByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 1 不通过 / 0 读不出（不通过或读不出即拦截） · 不适用 1')).toBeNull()
+  })
+
+  // archive-seal-criteria-1205 × handoff-standard-twolevel-1205: the reader's
+  // fail-closed `unreadable` is a fourth state — its own tag, open by default,
+  // and counted in the tally instead of hiding behind pass/fail.
+  it('criteria: an unreadable dimension opens by default and the tally counts it', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    // Flat (no `layer`) shape: the seal tool's own table. A layered table is
+    // the grouped test below's subject.
+    const table: readonly SealCriterion[] = [
+      { id: 's4', name: 'S4 转录可读', expected: '转录存在且多帧可解码', actual: '读不出：decode --check 退出码 65', state: 'unreadable' },
+      { id: 'q1', name: 'Q1 落点在场', expected: '行随注最新 hash 在场', actual: '读不出：板行 ENOENT', state: 'unreadable' },
+      { id: 's2', name: 'S2 ctx 未提交清零', expected: 'git status --porcelain 为空', actual: '0 脏行', state: 'pass' },
+    ]
+    ask([], { verdict: 'UNKNOWN', criteria: table })
+    expect(screen.getByText('判定来自规则判定工具 seal-check：3 维判据 · 1 通过 / 0 不通过 / 2 读不出（不通过或读不出即拦截）')).toBeTruthy()
+    // Both blocking readings carry their expected/actual lines without a click…
+    expect(screen.queryByRole('button', { name: /S4 转录可读/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Q1 落点在场/ })).toBeNull()
+    expect(screen.getByText('读不出：decode --check 退出码 65')).toBeTruthy()
+    expect(screen.getByText('读不出：板行 ENOENT')).toBeTruthy()
+    expect(screen.getAllByText('读不出')).toHaveLength(2)
+    // …while the passing dimension stays folded behind its one line.
+    const passRow = screen.getByRole<HTMLButtonElement>('button', { name: /S2 ctx 未提交清零/ })
+    expect(passRow.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('0 脏行')).toBeNull()
+    fireEvent.click(passRow)
+    expect(passRow.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('0 脏行')).toBeTruthy()
+  })
+
+  // archive-handoff-gate-brief-1205 §⑦: a layered table renders the two-level
+  // program — session constants, then one block per anchored line with its six
+  // questions in fixed order (an unreported question stays visible), sources
+  // chips under each question, and line → question two-level folding.
+  it('criteria: a layered table groups by the two-level program and counts every question', () => {
+    const refA = 'content/tech/ai/dsh/tasks.md#alpha-1206'
+    const refB = 'content/tech/ai/dsh/tasks.md#beta-1206'
+    const refC = 'content/tech/ai/dsh/tasks.md#gamma-1206'
+    const row = (
+      question: string, layer: NonNullable<SealCriterion['layer']>, name: string, state: SealCriterion['state'],
+      sources: string[], expected: string, actual: string, lineRef?: string,
+    ): SealCriterion => ({
+      id: question, layer, question, name, state, sources, expected, actual,
+      ...(lineRef === undefined ? {} : { lineRef }),
+    })
+    const session = [
+      row('s1', 'session', 'S1 五清', 'fail', ['handoff-check'], '离场五清', '账清=fail', undefined),
+      row('s2', 'session', 'S2 ctx 清零', 'pass', ['handoff-check'], '未提交 = 0', 'porcelain 空', undefined),
+      row('s3', 'session', 'S3 交接块在场', 'pass', ['grep-presence'], '交接块在场', 'A 段在场', undefined),
+      row('s4', 'session', 'S4 转录可读', 'unreadable', ['handoff-check'], '可解码', '读不出：decode 65', undefined),
+    ]
+    // Line A arrives out of question order (q4 first) and carries a failure
+    // plus an empty source list — the two cases a flat list would hide.
+    const lineA = [
+      row('q4', 'line', 'Q4 还欠什么', 'fail', ['debt', 'handoff-check'], '欠账 = 0', 'count = 3', refA),
+      row('q1', 'line', 'Q1 在哪', 'pass', ['bindings', 'fsm'], '落点在场', 'hash 7fc754ce', refA),
+      row('q2', 'line', 'Q2 做到哪', 'pass', ['e8', 'pushed'], 'done ∧ 入仓', 'state=done · repos=1/1', refA),
+      row('q3', 'line', 'Q3 为什么', 'pass', ['grep-presence'], '判据源在场', '行随注命中', refA),
+      row('q5', 'line', 'Q5 下一步', 'pass', ['handoff-check'], '当前段可定位', '分期 2/4', refA),
+      row('q6', 'line', 'Q6 能不能信', 'unreadable', [], '门禁读数在场', '读不出：debt-scan 挂', refA),
+    ]
+    // Line B stops at q5: q6 never arrived, and the row must still show it.
+    const lineB = ['q1', 'q2', 'q3', 'q4', 'q5'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 在位`, 'pass', ['handoff-check'], '预期', '实际', refB))
+    const lineC = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'].map(question =>
+      row(question, 'line', `Q${question.slice(1)} 绿`, 'pass', ['bindings'], '预期', '实际', refC))
+    const table = [...session, ...lineA, ...lineB, ...lineC]
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'no-endorsement', criteria: table })
+
+    // Layer one: the session block and one header per anchored line, each with
+    // its own tally, so the operator can count the dimensions per block.
+    const sessionGroup = screen.getByRole('group', { name: '会话级（常数项）' })
+    expect(screen.getByText('4 项 · 2 通过 / 1 不通过 / 1 读不出')).toBeTruthy()
+    expect(sessionGroup.textContent).toContain('账清=fail')
+    expect(screen.queryByText('porcelain 空')).toBeNull()   // pass row folded
+    expect(screen.getByRole('button', { name: /alpha-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: /beta-1206/ }).getAttribute('aria-expanded')).toBe('true')
+    // A line with every question present and nothing blocking folds to one line.
+    expect(screen.getByRole('button', { name: /gamma-1206/ }).getAttribute('aria-expanded')).toBe('false')
+
+    // Layer two: fixed question order, payload order notwithstanding.
+    const groupA = screen.getByRole('group', { name: refA })
+    const order = ['Q1 在哪', 'Q2 做到哪', 'Q3 为什么', 'Q4 还欠什么', 'Q5 下一步', 'Q6 能不能信']
+    const text = groupA.textContent ?? ''
+    const marks = order.map(name => text.indexOf(name))
+    expect(marks.every(index => index >= 0)).toBe(true)
+    expect(marks).toEqual([...marks].sort((left, right) => left - right))
+    expect(screen.getAllByText('6 项 · 4 通过 / 1 不通过 / 1 读不出')).toHaveLength(1)
+
+    // Layer three: the sources a failing question read — the demoted four-member
+    // tuple rides here, expanded by default because the row blocks.
+    expect(screen.getByText('debt')).toBeTruthy()
+    expect(screen.getAllByText('handoff-check').length).toBeGreaterThan(0)
+
+    // An unreported question renders as its own unreadable row, not a gap, and
+    // the line's tally counts that empty slot (6 items, 1 unreadable).
+    expect(screen.getAllByText('该问未报出')).toHaveLength(1)
+    expect(screen.getByText('q6')).toBeTruthy()
+    expect(screen.getByText('6 项 · 5 通过 / 0 不通过 / 1 读不出')).toBeTruthy()
+
+    // Opening a passing question reveals its sources — the empty list that makes
+    // an under-counted question visible instead of silent.
+    const lineBq4 = screen.getByRole<HTMLButtonElement>('button', { name: /Q4 在位/ })
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineBq4)
+    expect(lineBq4.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('未列数据源')).toBeTruthy()
+
+    // Line → question: folding a passing question opens its readings.
+    const folded = screen.getByRole<HTMLButtonElement>('button', { name: /beta-1206/ })
+      .parentElement!.querySelectorAll('button')[1]!
+    expect(folded.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(folded)
+    expect(folded.getAttribute('aria-expanded')).toBe('true')
+    // And the whole green line opens on its header click.
+    const lineCHeader = screen.getByRole('button', { name: /gamma-1206/ })
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(lineCHeader)
+    expect(lineCHeader.getAttribute('aria-expanded')).toBe('true')
+    const groupC = screen.getByRole('group', { name: refC })
+    expect(groupC.textContent).toContain('Q6 绿')
+  })
+
+  it('criteria: the reason field is an auto-growing textarea that keeps every typed line', () => {
+    const { ask } = archiveDialog(vi.fn(async () => {}))
+    ask([], { verdict: 'UNSEALED', detail: 'sentinel-pending', criteria })
+    const field = screen.getByLabelText<HTMLTextAreaElement>('强制归档原因（可选）')
+    expect(field.tagName).toBe('TEXTAREA')
+    const typed = '背书复算失败的 5e9ab13 是 git 探针超时误判\n30 天内补跑 python scripts/git/save-status.py 回填后撤销归档。'
+    fireEvent.change(field, { target: { value: typed } })
+    expect(field.value).toBe(typed)
+    // The field sizes itself from its scroll height; jsdom reports 0 for an
+    // un-laid-out element, so the grow leaves the inline height untouched.
+    expect(field.style.height).toBe('')
   })
 })
 

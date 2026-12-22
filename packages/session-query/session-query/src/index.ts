@@ -56,6 +56,7 @@ import {
   type SessionObservationOptions,
 } from './observation.ts'
 import { buildSessionEventSearchDocuments } from './documents.ts'
+import { registerSessionQueryRoute } from './routes.ts'
 import {
   filterSessionEventDocuments,
   filterSessionResults,
@@ -74,6 +75,7 @@ export {
   SessionQueryError,
 } from './config.ts'
 export { readColdSessionLog } from './cold-read.ts'
+export { SESSION_QUERY_PATH } from './routes.ts'
 export type { ColdSessionLog } from './cold-read.ts'
 export { extractSessionEventText } from './extraction.ts'
 export { buildSessionEventRecords, buildSessionEventSearchDocuments } from './documents.ts'
@@ -135,6 +137,13 @@ export abstract class SessionQueryEngine extends Service {
     }
     this._corpus = new SessionCorpus(ctx, persistedReadConcurrency)
     this._observations = new SessionObservationReader(ctx, preparedSessionCacheSize)
+    // native-session-http-1216 P1: the narrow loopback HTTP face registers as
+    // soon as the webserver service appears; the inject child owns the route
+    // and disposes it with its own scope (a listenerless deployment never
+    // fires it, leaving the engine untouched).
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.effect(() => registerSessionQueryRoute(webCtx), 'sessionQuery: narrow route')
+    })
   }
 
   /** Register the Session-list metadata projection for this service's lifetime. */

@@ -1,6 +1,7 @@
 /** Browser caller for generic Connection unary RPC channels. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { beginCreateSend, type CreateIntentSend } from '@deepseek-ai/dsh-client-store'
 import type { ClientRequest, RpcId as RpcIdType } from '../rpc.ts'
 import type { ClientConnectionRpc, ConnectionRpcResult } from '../rpc.ts'
 import { randomUuid } from './random-uuid.ts'
@@ -43,27 +44,43 @@ export function createWebConnectionRpc(doFetch?: RpcFetch, openStream?: RpcStrea
       // The channel key is absolute; a page posts the document-relative form, and
       // a carrier that resolves against the Host root accepts the same form.
       const route = `${channel}/${endpoint}`.slice(1)
-      const response = await send(
-        route,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(message),
-          ...signal === undefined ? {} : { signal },
-        },
-      )
-      if (!response.ok) {
-        throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
+      const origin = originSendOf(endpoint)
+      try {
+        const response = await send(
+          route,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              // `session/create` always carries both origin headers — `unknown`
+              // when the initiating layer declared no source — so every create
+              // reaches the Host access line attributable; other endpoints send none.
+              ...origin === undefined ? {} : {
+                'trigger-source': origin.source,
+                'intent-timestamp': origin.intentTimestamp,
+              },
+            },
+            body: JSON.stringify(message),
+            ...signal === undefined ? {} : { signal },
+          },
+        )
+        if (!response.ok) {
+          throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
+        }
+        const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+        const full = mediaType === 'multipart/form-data'
+          ? await parseBinaryResponse(response)
+          : parseConnectionResponse(await response.json())
+        signal?.throwIfAborted()
+        if (full.rpcId !== rpcId) {
+          throw new Error(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
+        }
+        origin?.settle('ok')
+        return full.result
+      } catch (error) {
+        origin?.settle('error')
+        throw error
       }
-      const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-      const full = mediaType === 'multipart/form-data'
-        ? await parseBinaryResponse(response)
-        : parseConnectionResponse(await response.json())
-      signal?.throwIfAborted()
-      if (full.rpcId !== rpcId) {
-        throw new Error(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
-      }
-      return full.result
     },
     ...openStream === undefined ? {} : {
       open(channel, endpoint, payload, signal, uplink) {
@@ -176,5 +193,24 @@ function assertTarget(channel: string, endpoint: string): void {
     || segments.some(segment =>
       segment === '' || segment === '.' || segment === '..' || !ENDPOINT_SEGMENT_PATTERN.test(segment))) {
     throw new Error(`connection: invalid RPC target ${JSON.stringify(`${channel}/${endpoint}`)}`)
+  }
+}
+
+/**
+ * The origin handle for a `session/create` call, or undefined for any other
+ * endpoint; the endpoint match is channel-independent because every channel
+ * carrying `session/create` is the same create intent. Fail-open: a ledger
+ * fault warns and yields an `unknown` origin whose settle is a no-op, so both
+ * origin headers still travel and instrumentation never fails the call.
+ * @param endpoint - RPC endpoint being called.
+ * @returns the send handle, or undefined when the endpoint carries no origin.
+ */
+function originSendOf(endpoint: string): CreateIntentSend | undefined {
+  if (endpoint !== 'session/create') return undefined
+  try {
+    return beginCreateSend()
+  } catch (error) {
+    console.warn('[connection] create intent ledger unavailable; sending an unknown origin:', error)
+    return { source: 'unknown', intentTimestamp: new Date().toISOString(), settle: () => undefined }
   }
 }

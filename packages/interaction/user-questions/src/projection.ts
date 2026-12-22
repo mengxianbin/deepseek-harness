@@ -9,6 +9,9 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { AskUserQuestionAnswerAttachment, AskUserQuestionAnswerItem, AskUserQuestionItem, AskUserQuestionOption, PendingUserQuestion, SettledUserQuestion, UserQuestionProjectionView } from './types.ts'
+// Split out so a browser bundle can read a recorded call's questions without
+// this fold's host-only imports; re-exported below to keep one public path.
+import { questionsOf } from './questions-parse.ts'
 
 /**
  * The pure fold state: whether the request header in effect declares the
@@ -35,23 +38,6 @@ export const ASK_USER_QUESTION_TOOL = 'ask_user_question'
  * blocking legacy schema never declares it.
  */
 export const TIMED_WAIT_PARAMETER = 'timeout'
-
-const toolOptionSchema = z.object({
-  label: z.string(),
-  description: z.string().optional(),
-}).loose()
-
-const toolQuestionSchema = z.object({
-  id: z.string(),
-  question: z.string(),
-  header: z.string().optional(),
-  options: z.array(toolOptionSchema).optional(),
-  multi_select: z.boolean().optional(),
-}).loose()
-
-const toolArgumentsSchema = z.object({
-  questions: z.array(toolQuestionSchema).min(1),
-}).loose()
 
 const optionSchema = z.object({
   label: z.string(),
@@ -156,37 +142,10 @@ export function isTimedAskUserQuestionSchema(tool: Pick<ToolSchema, 'name' | 'pa
   return isRecord(properties) && TIMED_WAIT_PARAMETER in properties
 }
 
-/**
- * Read the question batch out of logged `ask_user_question` arguments.
- * @param argumentsText - Raw JSON arguments recorded on the `tool/call` event.
- * @returns The questions in service vocabulary, or null when the arguments are unreadable.
- */
-export function questionsOf(argumentsText: string): readonly AskUserQuestionItem[] | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(argumentsText)
-  } catch (error) {
-    // Malformed model arguments never reached the tool; there is no card to show.
-    void error
-    return null
-  }
-  const result = toolArgumentsSchema.safeParse(parsed)
-  if (!result.success) return null
-  return result.data.questions.map(question => ({
-    id: question.id,
-    question: question.question,
-    ...(question.header === undefined ? {} : { header: question.header }),
-    ...(question.options === undefined
-      ? {}
-      : {
-        options: question.options.map(option => ({
-          label: option.label,
-          ...(option.description === undefined ? {} : { description: option.description }),
-        })),
-      }),
-    ...(question.multi_select === undefined ? {} : { multiSelect: question.multi_select }),
-  }))
-}
+// Re-exported so this module keeps one public path for the reader; the
+// function itself lives in questions-parse.ts, where a browser bundle can
+// reach it without inheriting the fold's host-only imports.
+export { questionsOf }
 
 function isPendingResult(content: readonly ContentBlock[]): boolean {
   const text = content.find(block => block.type === 'text')

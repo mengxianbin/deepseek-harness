@@ -20,6 +20,10 @@ import { resolveCookieRefresh, startCookieRefresh, type CookieRefreshConfig } fr
 
 export type { CookieRefreshConfig } from './cookie-refresh.ts'
 
+// The `session/create` origin ledger moved to `@deepseek-ai/dsh-client-store`
+// (create-origin-instr-1204): feature plugins import that shared platform row
+// directly — a value re-export here would hand them this plugin's runtime
+// values, which the bundle purity gate rejects.
 export type { ConnectionInteractions } from '../connect-protocol.ts'
 export type { ConnectionWebSocket, ConnectionWebSocketFactory } from './socket.ts'
 

@@ -115,10 +115,70 @@ interface AskUserQuestionAnswerItem {
 ```
 
 ```ts type-equiv
-/** The human's answer. */
+/**
+ * Wire-only attachment content one answer carries on its message face
+ * (ask-answer-attachments-1216): text plus encoded images and the opaque
+ * receipt of an already uploaded file — exactly the parts an ordinary prompt
+ * message carries, admitted Host-side into the message that carries the
+ * answer text so a plain send with attachments stays ONE message.
+ *
+ * Structurally {@link PromptContentPart} (text and encoded images) plus the
+ * file member, because that union stops at encoded images while the composer
+ * serializes a file as the receipt its completed upload already holds. The
+ * file half is a RECEIPT, never a durable reference: the attachment service
+ * documents that a wire caller must never cite an attachment it did not
+ * upload, and a receipt is the only file vocabulary the wire carries —
+ * `UserQuestionService.answer` resolves it against this Agent's own staged
+ * uploads before admission, exactly as the ordinary prompt path does.
+ */
+type AskUserQuestionAnswerContentPart = PromptContentPart | {
+  /** Opaque receipt of a file this Session already uploaded. */
+  readonly type: 'file'
+  /** Typed `string` so the composer's `SubmitAttachment` fits structurally; resolved as a branded receipt Host-side. */
+  readonly receiptId: string
+}
+```
+
+`content` 只活在导线上：Host 先把它解析并准入到承载回答正文的同一条消息里，于是带附件的普通发送仍是一条消息，呈现与普通带附件消息一致。它从不进入面向模型的信封，也从不写入存储批次。
+
+```ts type-equiv
+/**
+ * The human's answer.
+ *
+ * **Contract — `BAD_ANSWER` assembly for a plain-text answer
+ * (ask-panel-retire-1127 刀②):** `answer()` rejects any batch that does not
+ * name each question of the call exactly once (equal length, no duplicate
+ * ids, full coverage — `UserQuestionService.answer`). A free-text answer
+ * surface therefore assembles one of exactly two shapes:
+ *
+ * - **single question** — the typed text fills that question's `custom`
+ *   (`answers[0] = { id, selected: [], custom }`);
+ * - **multiple questions** — the typed text lifts to the batch-level `note`,
+ *   and every question gets one empty entry (`{ id, selected: [] }`), so the
+ *   batch still names each question exactly once.
+ *
+ * A skipped batch is the empty-entry shape with no `note`.
+ */
 interface AskUserQuestionAnswer {
   /** Structured answers keyed by question id. */
   answers: AskUserQuestionAnswerItem[]
+  /**
+   * Optional card-level remark (ask-focus-restore-1125, 2026-11-25 裁定 D):
+   * free text that belongs to no single question — the "off-topic" opinion a
+   * multi-page card had nowhere to put. Typed once, kept across pages,
+   * returned alongside `answers`. Absent on older records. Also the carrier
+   * of a plain-text answer to a multi-question batch (contract above).
+   */
+  note?: string
+  /**
+   * Wire-only attachment content that rides this answer's message face
+   * (ask-answer-attachments-1216): text plus encoded images and file
+   * receipts, resolved and admitted Host-side into the same message that
+   * carries the answer text, so the answer and its attachments present as one
+   * ordinary attachment message. Never part of the model-facing JSON envelope
+   * and never written into a stored batch; absent on every older record.
+   */
+  content?: readonly AskUserQuestionAnswerContentPart[]
 }
 ```
 
@@ -260,16 +320,57 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
  * form makes an approval answerable by a share viewer.
  * @param agent - Live root agent for the owning Session.
  * @param callId - Continued question identity.
- * @param answer - Complete structured answer batch, one item per question of the call.
- * @returns Whether the question is still continued (`false` when this Session
- *   lists no such continued call, or its composition carries no Session
- *   projections); an accepted reply stays queued until the agent admits its
- *   user message.
+ * @param answer - Complete structured answer batch, one item per question of
+ *   the call; its wire-only `content` (when present) is resolved and
+ *   admitted into the reply message this call builds
+ *   (ask-answer-attachments-1216), so the answer text and its attachments
+ *   leave as ONE message.
+ * @param sources - Wire-only attachment sources to materialize into stored
+ *   paths (ask-attach-producer-1212): a single-question batch only, recorded
+ *   on `answers[0]`. Stored attachments come only from these sources —
+ *   client-supplied `attachments` on the batch are replaced when sources
+ *   arrive and dropped when they do not.
+ * @returns Resolves to whether the question is still continued (`false` when
+ *   this Session lists no such continued call, or its composition carries no
+ *   Session projections); an accepted reply stays queued until the agent
+ *   admits its user message.
  * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
- *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
- *   already waiting for admission.
+ *   question of the call exactly once, when `sources` meet a batch that is
+ *   not exactly one question, or when `content` cites a file receipt this
+ *   Session did not upload; `REPLY_QUEUED` when a reply is already waiting
+ *   for admission. Rejects with the attachment service's `AttachmentError`
+ *   when `answer.content` is refused, before any reply is queued.
  */
-@Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean
+@Remote async answer( agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer, sources?: readonly AskUserQuestionAnswerAttachmentSource[], ): Promise<boolean>
+
+/**
+ * Resolve the wire-only content one answer carries on its message face
+ * (ask-answer-attachments-1216) into parts `ctx.attachments` can admit, so
+ * the reply this call builds carries the attachments beside the answer text
+ * and the send stays ONE message.
+ *
+ * File parts arrive as the opaque receipts the composer's upload already
+ * staged — the only file vocabulary the wire carries — and are resolved
+ * against THIS Agent's own staged uploads first, exactly as `session/prompt`
+ * resolves them, so the attachment service's rule that "a wire caller can
+ * never cite an attachment it did not upload" holds on this face too. An
+ * image part is then checked against the current model's input modalities
+ * the same way `session/prompt` checks an ordinary message, so a model that
+ * cannot read images refuses the answer before anything is settled instead
+ * of failing the turn that follows it.
+ *
+ * A resolved receipt is left staged rather than bound and retired: this path
+ * has no prompt request id and no retry window (`REPLY_QUEUED` already
+ * guards a second reply), the staged entry is session-scoped and tiny, and
+ * leaving it staged lets a re-send of the same draft resolve again instead
+ * of failing as unstaged.
+ * @param agent - Live root agent whose staged uploads and model answer for this content.
+ * @param content - Wire-only content the answer carries, if any.
+ * @returns The resolved admission parts in message order; empty when the answer carries none.
+ * @throws {UserQuestionError} `BAD_ANSWER` when a file receipt is unknown to
+ *   this Session, or the current model refuses image input.
+ */
+async resolveAnswerContent( agent: Agent, content: readonly AskUserQuestionAnswerContentPart[] | undefined, ): Promise<readonly AttachmentAdmissionPart[]>
 
 /**
  * Let one answer UI hold a live timed wait. Closing the stream releases its claim.
@@ -320,7 +421,7 @@ async askTimed( request: AskUserQuestionRequest & { agent: Agent }, callId: Tool
 async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer>
 ```
 
-Types: [Agent](core.zh.md) · [ToolCallId](core.zh.md)
+Types: [Agent](core.zh.md) · [AttachmentAdmissionPart](attachment.zh.md) · [ToolCallId](core.zh.md)
 
 Source: [`packages/interaction/user-questions/src/index.ts`](../../packages/interaction/user-questions/src/index.ts)
 

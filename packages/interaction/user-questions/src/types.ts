@@ -2,6 +2,7 @@
 
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent/types'
+import type { PromptContentPart } from '@deepseek-ai/dsh-attachment/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type {} from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-session-projection/types'
@@ -97,6 +98,26 @@ export interface AskUserQuestionAnswerAttachment {
   mimeType?: string
 }
 
+/**
+ * Wire-only attachment source a plain-send answer carries
+ * (ask-attach-producer-1212): the Client holds bytes it cannot path-address, so
+ * it hands them over on the `answer()` call and the Host materializes them into
+ * {@link AskUserQuestionAnswerAttachment} records before the batch is recorded.
+ * The source is its own method parameter — it never enters the stored batch, so
+ * the record schema and its strict validation stay untouched. v1 answers attach
+ * inline image bytes only; file receipts keep riding the ordinary message face.
+ */
+export type AskUserQuestionAnswerAttachmentSource = {
+  /** Source kind; v1 answers attach images only. */
+  type: 'image'
+  /** Declared media type of `data` (the four prompt-image types). */
+  mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  /** Canonical base64 encoding of the exact image bytes. */
+  data: string
+  /** Optional display name kept for display. */
+  name?: string
+}
+
 /** Answer to one question. */
 export interface AskUserQuestionAnswerItem {
   /** The answered question id. */
@@ -110,6 +131,29 @@ export interface AskUserQuestionAnswerItem {
    * records — every reader must keep parsing batches written without it.
    */
   attachments?: AskUserQuestionAnswerAttachment[]
+}
+
+/**
+ * Wire-only attachment content one answer carries on its message face
+ * (ask-answer-attachments-1216): text plus encoded images and the opaque
+ * receipt of an already uploaded file — exactly the parts an ordinary prompt
+ * message carries, admitted Host-side into the message that carries the
+ * answer text so a plain send with attachments stays ONE message.
+ *
+ * Structurally {@link PromptContentPart} (text and encoded images) plus the
+ * file member, because that union stops at encoded images while the composer
+ * serializes a file as the receipt its completed upload already holds. The
+ * file half is a RECEIPT, never a durable reference: the attachment service
+ * documents that a wire caller must never cite an attachment it did not
+ * upload, and a receipt is the only file vocabulary the wire carries —
+ * `UserQuestionService.answer` resolves it against this Agent's own staged
+ * uploads before admission, exactly as the ordinary prompt path does.
+ */
+export type AskUserQuestionAnswerContentPart = PromptContentPart | {
+  /** Opaque receipt of a file this Session already uploaded. */
+  readonly type: 'file'
+  /** Typed `string` so the composer's `SubmitAttachment` fits structurally; resolved as a branded receipt Host-side. */
+  readonly receiptId: string
 }
 
 /**
@@ -140,6 +184,15 @@ export interface AskUserQuestionAnswer {
    * of a plain-text answer to a multi-question batch (contract above).
    */
   note?: string
+  /**
+   * Wire-only attachment content that rides this answer's message face
+   * (ask-answer-attachments-1216): text plus encoded images and file
+   * receipts, resolved and admitted Host-side into the same message that
+   * carries the answer text, so the answer and its attachments present as one
+   * ordinary attachment message. Never part of the model-facing JSON envelope
+   * and never written into a stored batch; absent on every older record.
+   */
+  content?: readonly AskUserQuestionAnswerContentPart[]
 }
 
 /** `open` while the tool call may still return the answer; `continued` once the answer can only arrive as a new turn. */

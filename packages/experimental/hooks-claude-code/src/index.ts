@@ -1,8 +1,8 @@
 /**
  * Bridge for unmodified Claude Code command hooks on harness interception
- * extension points. It supports SessionStart, prompt/tool pre/post, Stop, and subagent
- * start/stop. It owns Claude payloads, environment, substitution, and decision
- * mapping; shared execution and parsing live in `dsh-hook-protocol`.
+ * extension points. It supports SessionStart, prompt/tool pre/post, Stop, subagent
+ * start/stop, and the PreCompact/PostCompact compaction seam. It owns Claude payloads,
+ * environment, substitution, and decision mapping; shared execution and parsing live in `dsh-hook-protocol`.
  * `updatedInput` is logged and warned but not honored. Bespoke behavior should
  * use typed native plugins on the same extension points.
  * @module @deepseek-ai/dsh-hooks-claude-code
@@ -25,6 +25,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type { CompactionAfterSummaryPayload, CompactionBeforeSummaryPayload } from '@deepseek-ai/dsh-compaction'
 import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import {
   appendHookInvoked,
@@ -111,6 +112,8 @@ const HOOK_SEAMS = [
   'agent/turn-stopping',
   'subagent/start',
   'subagent/end',
+  'compaction/before-summary',
+  'compaction/after-summary',
 ] as const
 
 /** Per-seam listener counts on `ctx.events` right now — probe ③'s baseline. */
@@ -224,6 +227,19 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => detached.drain(), 'hooks-claude-code: drain detached hook runs')
 
   /**
+   * SessionStart context held for the first real turn instead of queued
+   * (`empty-session-wake-1213`): `agent/created` fires on creation AND on every
+   * restart resume, so an `agent.inject` here parked a hook message in the
+   * durable inbox — an empty session then opened a turn on restart purely to
+   * consume it (stale-date noise; c91b3732). The hold is process-local: no
+   * disk, keyed by agent so a vanished agent drops it with the WeakMap entry;
+   * a restart regenerates fresh content rather than replaying an old date.
+   * Consumed (and cleared) by the first `agent/pre-step` that enters a turn —
+   * a hold that loses that race simply carries to the next real turn.
+   */
+  const heldSessionStart = new WeakMap<Agent, UserMessage[]>()
+
+  /**
    * Run every command hook configured for `point` whose matcher selects
    * `matchQuery`, with the per-event `payload` on stdin, and fold the results.
    * Writes a `hook/invoked`/`hook/result` pair per hook when `opts.turn` names
@@ -328,7 +344,9 @@ export function apply(ctx: Context, config: Config): void {
     const run = runPoint('SessionStart', source, sessionStartPayload(agent, source), { agent, signal: ownerSignal })
       .then((merged) => {
         const context = contextFrom(merged)
-        if (context) agent.inject(context)
+        if (!context) return
+        const held = heldSessionStart.get(agent)
+        heldSessionStart.set(agent, held === undefined ? [context] : [...held, context])
       })
       .catch((error: unknown) => {
         ctx.logger.warn(`hooks-claude-code: SessionStart hook failed: ${String(error)}`)
@@ -346,14 +364,20 @@ export function apply(ctx: Context, config: Config): void {
     if (merged.decision === 'deny') {
       return { kind: 'reject' }
     }
-    // Delegate so later listeners may still rewrite or reject, then prepend our
-    // context only to a downstream enter decision.
+    // Delegate so later listeners may still rewrite or reject, then fold our
+    // context into the downstream enter decision — held SessionStart context
+    // first (it was produced at agent/created), then this prompt's own
+    // context. The hold clears only when it actually ships: a non-enter
+    // downstream leaves it for the next real turn (never blocks this one).
     const downstream = await next()
+    if (downstream.kind !== 'enter') return downstream
+    const held = heldSessionStart.get(agent)
     const ours = contextFrom(merged)
-    if (!ours || downstream.kind !== 'enter') return downstream
+    if (held !== undefined && held.length > 0) heldSessionStart.delete(agent)
+    if ((held === undefined || held.length === 0) && !ours) return downstream
     return {
       ...downstream,
-      messages: [...downstream.messages, ours],
+      messages: [...downstream.messages, ...(held ?? []), ...ours ? [ours] : []],
     }
   })
 
@@ -424,6 +448,38 @@ export function apply(ctx: Context, config: Config): void {
       .catch((error: unknown) => { ctx.logger.warn(`hooks-claude-code: SubagentStop hook failed: ${String(error)}`) }))
   })
 
+  // --- PreCompact / PostCompact → the compaction seam (`dsh-compaction`
+  // events). The transaction awaits before-summary before the summary call —
+  // the window where a hook records the state compaction is about to replace —
+  // and after-summary after the committed replacement, so PostCompact context
+  // is in place for the request that follows compaction. The seam's own
+  // cancellation signal and the bridge's disposal signal both reach the hook.
+  /* jscpd:ignore-start */
+  ctx.on('compaction/before-summary', async (payload) => {
+    const agent = ctx.agents.get(payload.session.header.id)
+    await runPoint('PreCompact', payload.trigger, preCompactPayload(payload), {
+      ...agent === undefined ? {} : { agent },
+      ...payload.turn === null ? {} : { turn: payload.turn },
+      signal: compactionSignal(payload.signal, detached.signal),
+    })
+  })
+  ctx.on('compaction/after-summary', async (payload) => {
+    const agent = ctx.agents.get(payload.session.header.id)
+    const merged = await runPoint('PostCompact', payload.trigger, postCompactPayload(payload), {
+      ...agent === undefined ? {} : { agent },
+      ...payload.turn === null ? {} : { turn: payload.turn },
+      signal: compactionSignal(payload.signal, detached.signal),
+    })
+    const context = contextFrom(merged)
+    if (context === undefined) return
+    if (agent === undefined) {
+      ctx.logger.warn('hooks-claude-code: PostCompact context dropped: no live agent owns the compacted session')
+      return
+    }
+    agent.inject(context)
+  })
+  /* jscpd:ignore-end */
+
   // Startup probe ③: the config loaded, so every seam above must now carry the
   // listener this apply() just added — otherwise the hooks never registered.
   assertSeamsRegistered(ctx, seamBaseline)
@@ -484,4 +540,32 @@ function subagentPayload(event: 'SubagentStart' | 'SubagentStop', info: { id: st
     agent_type: SUBAGENT_TYPE,
     ...event === 'SubagentStop' ? { stop_hook_active: false } : {},
   }
+}
+
+// --- Compaction-seam payloads: the CC base plus the seam's `trigger`. The seam
+// carries the session directly, so the payload builds without an agent.
+
+function compactionBase(payload: CompactionBeforeSummaryPayload, event: string): Record<string, unknown> {
+  return {
+    session_id: payload.session.header.id,
+    // Same durable gap as `base()`: no artifact path exists for hook scripts.
+    transcript_path: '',
+    hook_event_name: event,
+    trigger: payload.trigger,
+  }
+}
+
+function preCompactPayload(payload: CompactionBeforeSummaryPayload): Record<string, unknown> {
+  // The harness compaction entry paths carry no user-supplied compact
+  // instructions, so `custom_instructions` keeps the reference "none" value.
+  return { ...compactionBase(payload, 'PreCompact'), custom_instructions: null }
+}
+
+function postCompactPayload(payload: CompactionAfterSummaryPayload): Record<string, unknown> {
+  return { ...compactionBase(payload, 'PostCompact'), compact_summary: extractTextContent(payload.summary) }
+}
+
+/** The seam's cancellation signal: the compaction's own when it has one, otherwise the bridge's disposal signal. */
+function compactionSignal(signal: AbortSignal | undefined, disposal: AbortSignal): AbortSignal {
+  return signal === undefined ? disposal : AbortSignal.any([disposal, signal])
 }

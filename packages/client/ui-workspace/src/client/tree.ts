@@ -4,8 +4,10 @@
  * Sessions stay visible alongside ordinary ones.
  */
 import {
+  type AttentionTier,
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+export type { AttentionTier }
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
   SessionCompletionOutcome,
@@ -105,9 +107,6 @@ export interface SessionNode {
   homeLabel?: string
 }
 
-/** Session order selected by the Workspace browser. */
-export type SessionOrderBy = 'manual' | 'updated'
-
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
   /** Group key: the workspace id or {@link UNGROUPED_KEY}. */
@@ -124,6 +123,17 @@ export interface GroupNode {
   queuedRed: number
   /** Visible members queued yellow: tier p0, rows awaiting the user's reply (queue-zone-1113). */
   queuedYellow: number
+  /**
+   * Visible members at rest — completed / failed / idle / awaiting reply alike
+   * (header-count-1213): the group header's second grey statistic, 已停轮. A
+   * member whose own turn is stopped but that still carries a live subagent or
+   * background job draws the spinner and sorts under 运行中, so it is running
+   * here too (busy 修正 2026-12-16) — the number never exceeds the rows that
+   * read as stopped. Tallied from the UNFILTERED members like `sessionCount`,
+   * so the folded header carries it too; running = sessionCount − stoppedCount
+   * and never renders its own number.
+   */
+  stoppedCount: number
   expanded: boolean
   /** The group contains the selected session (active folder tint; supplied here so the renderer never scans). */
   containsCurrent: boolean
@@ -329,7 +339,12 @@ function sessionVisible(
 
 /** Registry-global row state consumed by every tree derivation. */
 export interface SessionRowState {
-  /** Registry-global pin ids; pinned rows lead their section in the local order. */
+  /**
+   * Registry-global pin ids. Pin no longer bands the display order — the
+   * four-key formula is the sole order (置顶分区退役, sort-tier-diverge-1204);
+   * the set still feeds each row's pin flag and the pin write's own
+   * reconciliation (stores `pinSessionOrder`).
+   */
   pinnedSessionIds: readonly SessionId[]
   /** Archive set; members keep their slots and show grayed while visible. */
   archivedSessionIds: readonly SessionId[]
@@ -338,59 +353,28 @@ export interface SessionRowState {
 }
 
 /**
- * Keep the visible New Session placeholder first, then partition pinned and
- * ordinary rows without changing either partition's caller order.
+ * Keep the visible New Session placeholder first; every other row keeps the
+ * caller's order untouched.
+ *
+ * 置顶分区退役 (sort-tier-diverge-1204): the pinned band that used to front
+ * pinned rows here cut **across 档位** — an unpinned 人解 row sank below a
+ * pinned 托管 row, so 「人解置顶」 (session-row-redesign-1202 §一 键表 逐字)
+ * failed on the production UI whenever a pin existed. The four-key order the
+ * caller hands in (§九① 四键唯一公式) is the only order; pin is absorbed into
+ * 人解 (§设想10) and keeps no display segment of its own.
+ * @param members - section rows already in the caller's four-key order.
+ * @returns blank placeholder first, then every row in that same order.
  */
-function sectionMembers(
-  members: readonly SessionSummary[],
-  pinned: ReadonlySet<SessionId>,
-  archived: ReadonlySet<SessionId>,
-): SessionSummary[] {
+function sectionMembers(members: readonly SessionSummary[]): SessionSummary[] {
   const placeholders: SessionSummary[] = []
-  const leading: SessionSummary[] = []
   const rest: SessionSummary[] = []
   for (const member of members) {
     if (member.blank) placeholders.push(member)
-    else if (!archived.has(member.id) && pinned.has(member.id)) leading.push(member)
     else rest.push(member)
   }
-  return [...placeholders, ...leading, ...rest]
+  return [...placeholders, ...rest]
 }
 
-/**
- * Group member order after the 2026-11-13 ruling (queue-zone-1113): no global
- * segment exists, so queued rows stay inside their group and lead it — red
- * (tier p1) band first, yellow (tier p0) band after, each band newest first —
- * then the ordinary {@link sectionMembers} order (blank placeholder, pinned,
- * state rank, recency). A pinned+queued row appears once, in its queued band
- * (queued beats pinned, mirroring the old 队列段恒在置顶之前 placement).
- * @param members - the group's visible members in caller order.
- * @param queued - queued Session id → tier from {@link deriveQueue}.
- * @param pinned - registry-global pin set.
- * @param archived - registry-global archive set.
- * @returns members in render order.
- */
-function queueBandedMembers(
-  members: readonly SessionSummary[],
-  queued: ReadonlyMap<SessionId, QueueTierId>,
-  pinned: ReadonlySet<SessionId>,
-  archived: ReadonlySet<SessionId>,
-): SessionSummary[] {
-  if (queued.size === 0) return sectionMembers(members, pinned, archived)
-  const red: SessionSummary[] = []
-  const yellow: SessionSummary[] = []
-  const rest: SessionSummary[] = []
-  for (const member of members) {
-    const tier = queued.get(member.id)
-    if (tier === 'p1') red.push(member)
-    else if (tier === 'p0') yellow.push(member)
-    else rest.push(member)
-  }
-  const byRecency = (left: SessionSummary, right: SessionSummary): number => right.updatedAt - left.updatedAt
-  red.sort(byRecency)
-  yellow.sort(byRecency)
-  return [...red, ...yellow, ...sectionMembers(rest, pinned, archived)]
-}
 
 /**
  * A blank session is the selected Workspace's provisional New Session row;
@@ -574,18 +558,26 @@ function sessionNode(
  * Derive the workspace browser groups with every session as a top-level row.
  *
  * Every group shows, except that the archived-only filter drops groups
- * without visible members; sessions populate under expanded groups with
- * pinned rows leading in the selected local order. Blank sessions stay
+ * without visible members; sessions populate under expanded groups in the
+ * caller's four-key order (置顶分区退役, sort-tier-diverge-1204). Blank
+ * sessions stay
  * visible (the selected provisional New Session row leads its section);
  * archived sessions keep their slots and appear per the archived filter.
  * Content search lives outside this derivation (see {@link deriveSearchResults}).
  *
- * Queue bands (queue-zone-1113, 2026-11-13 ruling): there is no global
- * 「要我拿主意」 segment anymore — queued rows never leave their group. Inside an
- * expanded group they lead it, red (p1) first and yellow (p0) after, each band
- * newest first, ahead of the ordinary section (blank placeholder, pinned, state
- * rank, recency); a pinned+queued row shows once, in its queued band. Folded
- * groups keep their `queuedRed`/`queuedYellow` counts for the header badge.
+ * Queue classification (queue-zone-1113 归类义, 2026-12-03 对齐四键): there is no
+ * global 「要我拿主意」 segment, and no queued band lifts above the sort either —
+ * `queued` is a pure classifier whose only product here is the header badge.
+ * Every row (queued or not) keeps its caller-supplied four-key order
+ * (设计 session-row-redesign-1202 §一 + ask `four-key-adoption`「改为四维模型后，
+ * 没有【红黄压过档位】的案例了吧？」): the queue zone's cross-tier lift retired with
+ * 四键唯一公式 (§九①). Folded groups keep their `queuedRed`/`queuedYellow`
+ * counts. **header-count-1213 (2026-12-13)**: the queued pair's header BADGE
+ * rendering retired (统计位全灰) — the classifier and its counts stay as the
+ * data channel (只报不删, per the row's boundary), while the header now also
+ * tallies `stoppedCount` (resting tier ≠ running — a stopped turn with a live
+ * subagent or job still counts as running, busy 修正 2026-12-16) as its second
+ * grey statistic.
  * @param list - sessions list snapshot (`mainView` retention feeds containsCurrent).
  * @param workspaces - real Workspaces in Host group order with caller-projected Session order.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
@@ -593,6 +585,11 @@ function sessionNode(
  * @param view - local expansion arrays.
  * @param queued - every queued Session id → its tier (`'p1'` red / `'p0'` yellow),
  *   from {@link deriveQueue}; empty in compositions that queue nothing.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选, 视图选项小面板): rows
+ *   outside the set stay out of the rendered member list. `undefined`/empty =
+ *   全不选 = 不过滤. Counts (`sessionCount`/`queuedRed`/`queuedYellow`) are
+ *   tallied from the UNFILTERED members — 工作区总数与红黄数不随筛选变 (A 全量
+ *   恒显口径, 1202 §十一#5), so a filtered-empty group keeps its header numbers.
  * @returns group sections in render order.
  */
 export function deriveGroups(
@@ -602,6 +599,7 @@ export function deriveGroups(
   statuses: SessionStatuses,
   view: TreeView,
   queued: ReadonlyMap<SessionId, QueueTierId> = new Map(),
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -616,10 +614,19 @@ export function deriveGroups(
     const members = g.sessions
     let queuedRed = 0
     let queuedYellow = 0
+    let stoppedCount = 0
     for (const member of members) {
       const tier = queued.get(member.id)
       if (tier === 'p1') queuedRed += 1
       else if (tier === 'p0') queuedYellow += 1
+      // 已停轮口径 (header-count-1213, busy 修正 2026-12-16): the row's own
+      // resting tier (statuses last, summary fallback), so a stopped main turn
+      // that still carries a live subagent or background job — which draws the
+      // spinner and sorts under 运行中 — counts as running here too. Reading
+      // only `!running` made the header outnumber the rows that look stopped
+      // (m-note folder: 4 shown, 3 readable as stopped).
+      const status = statuses.get(member.id)
+      if (restingStateOf(member, status, runningChildCount(list, member.id, statuses)) !== 'running') stoppedCount += 1
     }
     groups.push({
       key: g.key,
@@ -630,10 +637,12 @@ export function deriveGroups(
       sessionCount: members.length,
       queuedRed,
       queuedYellow,
+      stoppedCount,
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? queueBandedMembers(members, queued, pinned, archived)
+        ? sectionMembers(members)
+          .filter(session => attentionTierPasses(session, tierFilter))
           .map(session => sessionNode(session, list, statuses, pinned, archived, g.label))
         : [],
     })
@@ -670,15 +679,18 @@ export function visibleSessionIds(
 }
 
 /**
- * Derive flat rows from the browser's complete ordered Session ids, with
- * pinned rows fronted ahead of the supplied order.
+ * Derive flat rows from the browser's complete ordered Session ids: the blank
+ * placeholder leads and every other row keeps the supplied order (置顶分区
+ * 退役, sort-tier-diverge-1204).
  * @param list - sessions list snapshot used to select the ids.
  * @param sessionIds - complete account members in the selected order, including hidden archives.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
  * @param workspaces - Workspace membership for each row's home label (collab step3
  *   §6.1 归宿短标); empty in compositions without the Workspace baseline.
- * @returns flat rows in sectioned order with current status indicators.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选); `undefined`/empty =
+ *   全不选 = 不过滤. Hides rows only — the supplied order is untouched (正交).
+ * @returns flat rows in the supplied order with current status indicators.
  */
 export function deriveFlat(
   list: SessionListState,
@@ -686,6 +698,7 @@ export function deriveFlat(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   workspaces: readonly WorkspaceView[] = [],
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -696,40 +709,11 @@ export function deriveFlat(
       ? [session]
       : []
   })
-  return sectionMembers(members, pinned, archived)
+  return sectionMembers(members)
+    .filter(session => attentionTierPasses(session, tierFilter))
     .map(session => sessionNode(session, list, statuses, pinned, archived, homeLabels.get(session.id) ?? ''))
 }
 
-/**
- * Flat-list queue lift (queue-zone-1113, 2026-11-13 ruling): queued rows leave
- * their supplied position and lead the list — the red band (tier p1) first,
- * the yellow band (tier p0) after, each band newest first — while every other
- * row keeps its supplied order untouched. Returns `rows` itself when nothing
- * queued is present, so memo identities stay stable.
- * @param rows - flat rows in the browser's selected order.
- * @param queued - queued Session id → tier from {@link deriveQueue}.
- * @returns rows with the queued bands lifted to the top.
- */
-export function liftQueuedRows(
-  rows: readonly SessionNode[],
-  queued: ReadonlyMap<SessionId, QueueTierId>,
-): readonly SessionNode[] {
-  if (queued.size === 0) return rows
-  const red: SessionNode[] = []
-  const yellow: SessionNode[] = []
-  const rest: SessionNode[] = []
-  for (const row of rows) {
-    const tier = queued.get(row.id)
-    if (tier === 'p1') red.push(row)
-    else if (tier === 'p0') yellow.push(row)
-    else rest.push(row)
-  }
-  if (red.length === 0 && yellow.length === 0) return rows
-  const byRecency = (left: SessionNode, right: SessionNode): number => right.updatedAt - left.updatedAt
-  red.sort(byRecency)
-  yellow.sort(byRecency)
-  return [...red, ...yellow, ...rest]
-}
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */
 function workspaceLabels(workspaces: readonly WorkspaceView[]): (summary: SessionSummary) => string {
@@ -785,6 +769,9 @@ export function sessionSearchIndex(
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
  * @param index - {@link sessionSearchIndex} of the same list, Workspaces, and archive choice.
+ * @param tierFilter - attention-tier whitelist (ABCD 筛选); `undefined`/empty =
+ *   全不选 = 不过滤. Applied before the `limit` cut so a filtered search still
+ *   fills its page from the rows the human chose to see.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
 export function deriveSearchResults(
@@ -797,6 +784,7 @@ export function deriveSearchResults(
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
   index: TextSearchIndex<SessionSummary>,
+  tierFilter?: ReadonlySet<AttentionTier>,
 ): SearchResultSet {
   if (query.trim() === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
@@ -825,7 +813,7 @@ export function deriveSearchResults(
   }
 
   return {
-    items: ordered.slice(0, limit).map((summary) => {
+    items: ordered.filter(summary => attentionTierPasses(summary, tierFilter)).slice(0, limit).map((summary) => {
       const match = contentBySession.get(summary.id)
       const status = statuses.get(summary.id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
@@ -910,15 +898,15 @@ export type QueueTierId = 'p0' | 'p1'
 /** The queue classification: populated tiers plus every queued id with its tier. */
 export interface QueueSegment {
   /**
-   * Populated tiers in internal tier order (P0 before P1). Since
-   * queue-zone-1113 no surface renders them directly — the group bands and
-   * the flat lift read `queued` and always paint red before yellow.
+   * Populated tiers in internal tier order (P0 before P1). No surface renders
+   * them directly — the group header badge reads `queued` (red before yellow);
+   * placement belongs to the four-key order (queue lift retired 2026-12-03).
    */
   tiers: readonly QueueTier[]
   /**
    * Every queued Session id → its tier. Queued rows never leave their
-   * Workspace group (queue-zone-1113); this map is what orders them to the
-   * group's top and what the group header badge counts.
+   * Workspace group and keep their four-key position (queue-zone-1113 归类义,
+   * 2026-12-03 对齐四键); this map is what the group header badge counts.
    */
   queued: ReadonlyMap<SessionId, QueueTierId>
 }
@@ -937,11 +925,11 @@ export interface QueueSegment {
  * Subagent rows never queue either — same rule as `sessionVisible`: they
  * surface through their parent's catalog, never as standalone rows.
  *
- * queue-zone-1113 (2026-11-13 ruling): this is a pure classifier, not a
- * placement. There is no global segment, count bar, or fold — every queued
- * row renders inside its Workspace group, red band first, yellow band after
- * ({@link deriveGroups}), or lifted to the top of the flat list
- * ({@link liftQueuedRows}).
+ * queue-zone-1113 (2026-11-13 ruling) · 2026-12-03 对齐四键: this is a pure
+ * classifier, not a placement. There is no global segment, count bar, or fold —
+ * every queued row renders at its four-key position inside its group (or in the
+ * flat list's four-key order); the queue's cross-tier lift retired with 四键
+ * 唯一公式 (设计 session-row-redesign-1202 §九①, ask `four-key-adoption`).
  * @param list - sessions list snapshot.
  * @param statuses - unified UI status by Session.
  * @param archivedIds - registry-global archive set.
@@ -1047,11 +1035,12 @@ export function restingStateOf(
 }
 
 /**
- * Ordering of the rows a group band does not lift (collab step3 §6.2 q6-attr,
- * revised by 拍板账⑧): `f(置顶过渡优先, 状态序[已完成 > 静默 > 运行中], 最后活跃时间)`.
- * Since queue-zone-1113 the queued red/yellow bands sit above whatever this
- * comparator orders (see {@link queueBandedMembers}); the comparator still
- * fixes the order of everything else, queued rows included upstream.
+ * Ordering of the rows the caller hands over (collab step3 §6.2 q6-attr,
+ * revised by 拍板账⑧): `f(置顶过渡优先, 状态序[已完成 > 静默 > 运行中], 最近活跃时间)`.
+ * Nothing sits above this comparator anymore — the queued red/yellow bands that
+ * used to lift over it (queue-zone-1113) retired on 2026-12-03 with 四键唯一公式
+ * (设计 session-row-redesign-1202 §九①), so queued rows rank here like every
+ * other row. The comparator still fixes the order of everything else.
  * Pure: the caller feeds the row facts and holds no second state. The
  * attribute plane is out of the sort key as of 拍板账⑧ — 优先级 no longer
  * ranks anything here; the 属性缺省 hover hint in `rows/Rows.tsx` keeps naming
@@ -1094,39 +1083,261 @@ export function compareRestingRows(
 }
 
 /**
- * Project known account members by 回合归属状态序 then last activity — the
- * real-chain counterpart of {@link orderByRecency} for the default
- * (最近更新) view. Rows without a summary are omitted until it arrives; the
- * id tie-break keeps equal facts deterministic.
+ * 档位 (disposition tier) — key ② of the four-key ordering (设计
+ * session-row-redesign-1202 §一 排序键表). 人解 never freezes, 人冻 never runs,
+ * so tier plus key ① collapses into the four zones
+ * 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ */
+export type SortTier = 'human-thaw' | 'auto' | 'human-freeze'
+
+/**
+ * 状态色 (status color) — key ③ of the four-key ordering (设计
+ * session-row-redesign-1202 §一 排序键表): 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰, one
+ * whole segment read at once; 红黄 never lifts across tiers.
+ */
+export type SortColor = 'red' | 'yellow' | 'green' | 'spinning' | 'gray'
+
+/**
+ * Read a row's 注意力温度 (attention tier) off its projection wire value — the
+ * client-side canonical default for the five-layer ordering (设计
+ * session-row-redesign-1202 §十一 拍板①). The wire value is the session-side
+ * single source (`attentionTier` projection, `?? 'C'` fail-open at the host);
+ * this reader is the client mirror of that same rule: anything missing or
+ * malformed is `C`, so an un-upgraded row keeps today's four-key order (零回归
+ * anchor — every row C ⇒ key ① is constant).
+ * @param value - raw wire value from `projectionValues.attentionTier`.
+ * @returns the tier, failing open to `C`.
+ */
+export function attentionTierFromValue(value: unknown): AttentionTier {
+  return value === 'A' || value === 'B' || value === 'C' || value === 'D' ? value : 'C'
+}
+
+/**
+ * Read a row's attention tier off its list projection — the `FourKeyFacts`
+ * input for key ①. Structural read only: the fold owns the live snapshot, the
+ * sort never holds a second copy (裁定① 单源: 视图层只读).
+ * @param summary - the session list row carrying the projection values.
+ * @returns the tier, failing open to `C`.
+ */
+export function attentionTierOf(summary: Pick<SessionSummary, 'projectionValues'>): AttentionTier {
+  return attentionTierFromValue(
+    (summary.projectionValues as Readonly<Record<string, unknown>> | undefined)?.['attentionTier'],
+  )
+}
+
+/**
+ * The attention-tier row filter predicate (ABCD 筛选, 视图选项小面板): a
+ * whitelist where 全不选 = 不过滤. Applied at row-render level only, AFTER the
+ * group's counts are tallied, so filtering never rewrites a header's numbers
+ * and never reorders members (正交于排序 — 过滤不改组内序).
+ * @param summary - the row's list projection.
+ * @param tierFilter - the active whitelist; `undefined`/empty shows everything.
+ * @returns `true` when the row may render.
+ */
+export function attentionTierPasses(
+  summary: Pick<SessionSummary, 'projectionValues'>,
+  tierFilter: ReadonlySet<AttentionTier> | undefined,
+): boolean {
+  return tierFilter === undefined || tierFilter.size === 0 || tierFilter.has(attentionTierOf(summary))
+}
+
+/**
+ * Rank of each {@link AttentionTier}; lower sorts earlier (A 0 … D 3) — key ①
+ * of the five-layer chain (A ＞ B ＞ C ＞ D, 设计 §十一 拍板②). Default all-C
+ * makes this key constant ⇒ zero regression against today's four-key order.
+ */
+const SORT_ATTENTION_RANK: Readonly<Record<AttentionTier, number>> = {
+  A: 0, B: 1, C: 2, D: 3,
+}
+
+/** The four attention tiers a row can carry, in descending sort order. */
+export const ATTENTION_TIERS: readonly AttentionTier[] = ['A', 'B', 'C', 'D']
+
+/** The row facts the five-layer formula ranks; pure input, no second state. */
+export interface FourKeyFacts {
+  /**
+   * 键① 注意力温度: A ＞ B ＞ C ＞ D. Absent ⇒ `C` (fail-open, so every legacy
+   * caller's facts are all-C and key ① never fires — 零回归).
+   */
+  attention?: AttentionTier
+  /** 键② 冻结态: `false` (未冻) sorts before `true` (已冻). */
+  frozen: boolean
+  /** 键③ 档位: 人解 0 ＞ 托管 1 ＞ 人冻 2. */
+  tier: SortTier
+  /** 键④ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
+  color: SortColor
+  /** 键⑤ 最近更新: newer sorts first. */
+  updatedAt: number
+}
+
+/** Rank of each {@link SortTier}; lower sorts earlier (人解 0, 托管 1, 人冻 2). */
+const SORT_TIER_RANK: Readonly<Record<SortTier, number>> = {
+  'human-thaw': 0,
+  auto: 1,
+  'human-freeze': 2,
+}
+
+/** Rank of each {@link SortColor}; lower sorts earlier (红 0 … 灰 4). */
+const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
+  red: 0,
+  yellow: 1,
+  green: 2,
+  spinning: 3,
+  gray: 4,
+}
+
+/**
+ * Five-layer lexicographic ordering of session rows — the single sorting
+ * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
+ * §九① 拍板「四键唯一公式」; §十一 拍板② 扩为五层). Keys are compared in
+ * order and the first difference decides:
+ *
+ * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D — key ① of the 五层排序链
+ *    (ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间). Fail-open `C` when absent, so an
+ *    all-C field (今天 every row) is constant ⇒ identical output to today's
+ *    four-key order (零回归). The workspace grouping stays the outer loop;
+ *    this key only reorders *inside* one group.
+ * 2. 冻结态 (处置): 未冻 ＞ 已冻 — freezing is the explicit "leave it for
+ *    now", so a frozen row sinks below everything (键② 判据源 = 「有的红灯黄灯，
+ *    我也想先冻结」); a frozen row's red/yellow dot still shows, it just does
+ *    not rise.
+ * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze. With 人解
+ *    永不入已冻 / 人冻 永不入未冻, keys ②+③ collapse into the four zones
+ *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻.
+ * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
+ *    one whole segment; 红黄 never lifts across tiers.
+ * 5. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
+ *
+ * Keys ②+③ (处置) therefore always outrank key ④ (状态色) — 处置 ＞ 紧急, the
+ * ruling carried by ask `four-key-adoption`: 「处置 > 紧急 … 处置才是最大的
+ * 【紧急】」(2026-12-02). Pure: the caller feeds the row facts and holds no
+ * second state; fully equal facts return 0 (callers tie-break separately).
+ * @param left - left row facts.
+ * @param right - right row facts.
+ * @returns the sort rank: negative when left leads.
+ */
+export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): number {
+  // 键① 注意力温度: A ＞ B ＞ C ＞ D (缺省一律 C, 恒等键 — 零回归).
+  const attention = SORT_ATTENTION_RANK[left.attention ?? 'C'] - SORT_ATTENTION_RANK[right.attention ?? 'C']
+  if (attention !== 0) return attention
+  // 键② 冻结态: 未冻 ＞ 已冻.
+  if (left.frozen !== right.frozen) return left.frozen ? 1 : -1
+  // 键③ 档位: 人解 ＞ 托管 ＞ 人冻 (处置层, 压过状态色).
+  const tier = SORT_TIER_RANK[left.tier] - SORT_TIER_RANK[right.tier]
+  if (tier !== 0) return tier
+  // 键④ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
+  const color = SORT_COLOR_RANK[left.color] - SORT_COLOR_RANK[right.color]
+  if (color !== 0) return color
+  // 键⑤ 最近更新: 新 ＞ 旧, 尾键.
+  return right.updatedAt - left.updatedAt
+}
+
+/**
+ * Map one row onto the status color the four-key formula ranks (键③, 设计
+ * session-row-redesign-1202 §一 排序键表: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰).
+ *
+ * This is the primary-seat chain `sessionBaseStatuses` in `rows/Rows.tsx`
+ * paints, transposed onto the sort's pure inputs: 等人 warning (黄) → stopped
+ * unread failure (红) → the running turn (转圈) → the 💤 wake-up mark (the
+ * idle dot's glyph, so 灰) → live subagents/jobs (转圈) → unread completion
+ * (绿) → idle (灰). The stale ring rides the last-known state's dot and never
+ * changes its color, so `statusStale`/`heartbeatStale` deliberately do not
+ * appear. The two chains must stay in step: the sort ranks the color the row
+ * actually draws (a busy row sinking under the完成 block is exactly the
+ * statusdot-chain-order-1123 mirror the old 状态序 tier carried).
+ * @param list - session list carrying the question-card projection B″ reads.
+ * @param summary - list row carrying the Host running baseline.
+ * @param status - live UI status for that row, when one has been published.
+ * @param runningSubagents - direct running-subagent count (default 0 when the
+ *   caller has no catalog yet), the same number `sessionNode` renders.
+ * @returns the row's status color.
+ */
+export function sortColorOf(
+  list: SessionListState,
+  summary: Pick<SessionSummary, 'id' | 'running'>,
+  status: SessionStatus | undefined,
+  runningSubagents = 0,
+): SortColor {
+  const running = status?.running ?? summary.running
+  const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+  const pendingQuestionContinued = leftoverQuestionCards(list, summary.id, pendingInteraction)
+  // B″ 灯改真 (ask-nopass-lamp-1126): a RUNNING row whose question cards are
+  // all `continued` works rather than waits — spinner, never 黄灯.
+  if (pendingInteraction !== undefined && !(running && pendingQuestionContinued === true)) return 'yellow'
+  // 失败例外 + 改序 (statusdot-chain-order-1123): a stopped unread failure
+  // keeps the red face even while subagents or jobs are alive.
+  if (!running && status?.completionUnread === true && status.completionOutcome === 'failed') return 'red'
+  if (running) return 'spinning'
+  // 💤 待唤醒 above the busy arrangements (2026-11-23 chain): the mark rides
+  // the idle dot, so the row reads 灰 while its live counts stay hover lines.
+  if (status?.pendingWakeup === true) return 'gray'
+  if (runningSubagents > 0 || (status?.activeJobCount ?? 0) > 0) return 'spinning'
+  // 待收讫·通过 embeds ✓ in the enlarged green dot (五态定稿 §二).
+  if (status?.completionUnread === true) return 'green'
+  return 'gray'
+}
+
+/**
+ * Project known account members by the five-layer formula — the single
+ * sorting formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次
+ * 修订; §九① 拍板「A 废弃：拖拽与 order-by 一并下岗，四键唯一公式」; §十一 拍板
+ * ② 扩为五层「ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间」):
+ *
+ * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D.
+ * 2. 冻结态 (处置): 未冻 ＞ 已冻.
+ * 3. 档位 (处置): 人解 human-thaw ＞ 托管 auto ＞ 人冻 human-freeze.
+ * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
+ * 5. 最近更新: newest first; the Session id tie-break keeps equal facts
+ *    deterministic.
+ *
+ * Rows without a summary are omitted until it arrives.
+ *
+ * 数据源 (freeze-exit-fsm-1203 分期3, §6.7.1 B2 + ABCD 落地施工分期1):
+ * 键① 注意力温度 reads the summary's own `projectionValues ['attentionTier']`
+ * — the session-side single source written by
+ * `api-session-controller/attention-tier` (裁定①, no second copy), fail-open
+ * C when absent (零回归: every row C ⇒ key ① constant). 键③ 档位 reads the
+ * caller's tier map — the fold of `SessionSummary.projectionValues
+ * ['freezeControl']` in `session-actions/fsm-freeze.ts` (an absent control
+ * falls back by session class, §6.2 缺省单源一条规则), so every known row
+ * carries a tier. 键② reads the caller's frozen-id set (the same summary
+ * fold the ❄/🔒 row badge paints).
  * @param sessionIds - authoritative account membership.
- * @param list - current Session list state; `byId` feeds the summary facts and
- * `projectionsBySession` feeds the running-subagent count the tier reads.
- * @param statuses - unified UI status by Session, for the 状态序 tier.
- * @param rowState - global pin and archive membership (置顶过渡优先).
- * @returns known members ordered by pin, tier, then newest first.
+ * @param list - current Session list state; `byId` feeds the summary facts,
+ *   `projectionsBySession` feeds the running-subagent count the color reads.
+ * @param statuses - unified UI status by Session, for the 状态色.
+ * @param frozenIds - Sessions currently frozen (键② 已冻); absent = none.
+ *   Keyed by plain string because that is how the fsm-freeze store
+ *   (`FrozenMap`) keys its snapshot — SessionId widens to string freely.
+ * @returns known members ranked by the five keys, newest first within equal facts.
  */
 export function orderByResting(
   sessionIds: readonly SessionId[],
   list: SessionListState,
   statuses: SessionStatusSnapshot,
-  rowState?: Pick<SessionRowState, 'pinnedSessionIds' | 'archivedSessionIds'>,
+  frozenIds?: ReadonlySet<string>,
+  tiers?: ReadonlyMap<string, SortTier>,
 ): SessionId[] {
-  const pinned = new Set(rowState?.pinnedSessionIds)
-  const archived = new Set(rowState?.archivedSessionIds)
   return sessionIds.flatMap((id) => {
     const summary = list.byId[id]
     if (summary === undefined) return []
     return [{
       id,
       facts: {
-        pinned: pinned.has(id) && !archived.has(id),
-        state: restingStateOf(summary, statuses.get(id), runningChildCount(list, id, statuses)),
+        // 键① attention: read straight off the session projection — the
+        // session-side single source (裁定①); no second copy, fail-open C.
+        attention: attentionTierOf(summary),
+        frozen: frozenIds?.has(id) ?? false,
+        // 键③ tier: the summary freezeControl fold (fsm-freeze tier map);
+        // absent = schema default 'auto'.
+        tier: tiers?.get(id) ?? 'auto',
+        color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),
         updatedAt: summary.updatedAt,
       },
     }]
   })
     .sort((a, b) => {
-      const rank = compareRestingRows(a.facts, b.facts)
+      const rank = compareFourKeyRows(a.facts, b.facts)
       if (rank !== 0) return rank
       return a.id < b.id ? -1 : 1
     })

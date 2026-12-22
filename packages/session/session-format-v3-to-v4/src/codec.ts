@@ -9,11 +9,22 @@ import { assertV4SystemMessageFields } from './system-message.ts'
 import { assertV4DeveloperData } from './developer.ts'
 import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
-import { assertReleasedV4Header } from './validation.ts'
+import { assertReleasedV4Header, assertV4ExtensionsRecord } from './validation.ts'
 
 function physicalV2(value: unknown): SessionFormatHeader {
   if (!isSessionFormatJsonObject(value) || value['version'] !== 4) throw new SessionFormatError('expected format v4 physical header')
-  return { ...value, version: 2 } as SessionFormatHeader
+  const physical: Record<string, unknown> = { ...value }
+  delete physical['extensions']
+  return { ...physical, version: 2 } as SessionFormatHeader
+}
+
+/** Reattach the V4-only extension carrier after released V2 framing validated the rest. */
+function extensionsOf(value: unknown): { extensions?: Readonly<Record<string, string>> } {
+  if (!isSessionFormatJsonObject(value)) return {}
+  const extensions = value['extensions']
+  if (extensions === undefined) return {}
+  assertV4ExtensionsRecord(extensions)
+  return { extensions }
 }
 
 /**
@@ -23,13 +34,14 @@ function physicalV2(value: unknown): SessionFormatHeader {
 export const releasedV4SessionFormatCodec = Object.freeze({
   version: 4,
   decodeHeader(value: unknown) {
-    return { ...releasedV2SessionFormatCodec.decodeHeader(physicalV2(value)), version: 4 }
+    const decoded = releasedV2SessionFormatCodec.decodeHeader(physicalV2(value))
+    return { ...decoded, version: 4, ...extensionsOf(value) }
   },
   createDecoder(value, recovery) {
     const decoder = releasedV2SessionFormatCodec.createDecoder(physicalV2(value), recovery)
     return {
       ...decoder,
-      header: { ...decoder.header, version: 4 },
+      header: { ...decoder.header, version: 4, ...extensionsOf(value) },
       decodeRow(row, context) {
         assertV4RowAdmission(row)
         decoder.decodeRow(row, {
@@ -41,7 +53,9 @@ export const releasedV4SessionFormatCodec = Object.freeze({
   },
   encodeHeader(header, inheritedEventCount) {
     assertReleasedV4Header(header)
-    return { ...releasedV2SessionFormatCodec.encodeHeader({ ...header, version: 2 }, inheritedEventCount), version: 4 }
+    const { extensions, ...physical } = header
+    const row = releasedV2SessionFormatCodec.encodeHeader({ ...physical, version: 2 }, inheritedEventCount)
+    return { ...row, version: 4, ...extensions !== undefined ? { extensions } : {} }
   },
   encodeEvent(event: SessionFormatEvent) {
     if (event.type === 'developer/message' && event['ignorable'] === true) {

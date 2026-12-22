@@ -21,8 +21,21 @@
   }
 }
 
+/* Selected paints an inline blue frame on the row's EXISTING border-inline
+   paint slot (§五: 现成画笔位, 非底色), NOT a background fill: sharing the
+   hover fill var made selected and hover read as the same state
+   (session-row-redesign-1202 face①). Recoloring the transparent inset border
+   keeps the layout box untouched, so the five resting segments never shift. */
 .sessionRow.selected {
-  background-color: var(--dsw-alias-interactive-bg-hover);
+  border-inline-color: #58a2f2;
+}
+
+/* 底色·常态 = 可归档淡绿 (§五): the row's ONE interface signal — the C1
+   snapshot already threaded down as the `seals` prop — read as DONE. Sits
+   under the hover brightness layer and beside the selected frame (both
+   composite over it), and clears the padding box via background-clip. */
+.sessionRow.archivable {
+  background-color: color-mix(in srgb, #34c759 14%, transparent);
 }
 
 .dragPreview {
@@ -147,6 +160,14 @@
 .sessionRow {
   height: 32px;
   gap: 0;
+  /* Keyboard focus (Home / End / the arrow walk) scrolls the row into view
+     flush with the seat top, which the group's pinned header already covers —
+     Home therefore landed the first session behind the workspace row and a
+     manual wheel was needed to pull it back out (sticky-list-anchored-1206).
+     The group section publishes its header's 32px + 2px clearance; only rows
+     inside a group inherit it, so the flat and search bodies scroll to the top
+     edge as before. */
+  scroll-margin-top: var(--dsh-workspace-header-clear, 0px);
 }
 
 .sessionRow .title {
@@ -279,17 +300,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.pinIndicator {
-  display: inline-flex;
-  flex: none;
-  width: 16px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  margin-left: 6px;
-  color: var(--dsw-alias-label-caption);
-}
-
 /* Archived rows stay in place but read as inactive: titles drop to
    the caption label step (one step above dimmed, which reads as too faint
    over the sidebar fill). Archived search rows drop their meta line to the
@@ -331,6 +341,19 @@
   display: inline-flex;
 }
 
+/* 区级 VO 锚钮（view-options-split-1210）：锚钮住在 .rowActions 之外（⛔ 不进
+   ⋯ 菜单）——静息态 strip display:none 时它 DOM 末位即行最右端；hover/touch/
+   menuOpen 让 strip 显形后，作用域 order 把 strip 钉右（2）、锚钮坐到 ⋯ 左边
+   （1）= 换位不藏（用户 2026-12-10 ①「未 hover 显示到最右端；hover 显示到 [...]
+   按钮左边」）。只作用 .projectRow：session/search 行的 strip 布局零碰。 */
+.projectRow .rowViewOptions {
+  order: 1;
+}
+
+.projectRow .rowActions {
+  order: 2;
+}
+
 .rowQuickActions {
   display: contents;
 }
@@ -349,8 +372,22 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.rowResting .pinIndicator {
-  margin-left: 0;
+/* The resident trailing tier control (session-row-redesign-1202 face①): a
+   fifth flex segment pinned at the row's end, OUTSIDE the hover-swapped
+   `.rowResting`/`.rowActions` pair so a hover never hides it. flex:none keeps
+   its box fixed; title flex:1 absorbs the time↔actions width swap, so the
+   control's column never moves (换内容不挪列).
+   The 6px start padding is the seat's breathing room against the resting time
+   cell: `.time` keeps its legacy `margin-inline-end: -1px` optical pair (it
+   used to butt against the retired row-end control's own 6px lead), so
+   without this padding the net gap is -1px and the button's border eats the
+   time's last glyph (实测 2026-12-03 用户截图: "1d"/"17h"/"now" 尾字被盖). */
+.rowTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+  padding-inline-start: 6px;
 }
 
 /* The unclipped hover state drops the ellipsis, which would otherwise cover
@@ -358,8 +395,19 @@
    latches `:hover` on the row after the title has already returned: an
    unguarded rule would strand that row without its ellipsis. */
 @media (hover: hover) {
-  .sessionRow:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
+  /* Hover is a brightness layer over whatever state the row already carries
+     (archivable / gate / selected frame), never a flat fill that would mask
+     the selected blue frame (session-row-redesign-1202 face①, §五).
+     档位按钮拦截 (用户 2026-12-03「挡位按钮的 hover 没有拦截会话行的 hover」):
+     pointer on [data-fsm-tri] = the row wears NO hover layer — the control is
+     its own hover domain (its own .triBtn:hover + native title), so被盖的字、
+     action strip and background all stay at rest under it.
+     分组章拦截 (abcd-tier-ui-1209, 用户 2026-12-09 同口径反馈): the bright
+     分组章 [data-attention-chip] joins the same exclusion — hovering the章
+     must not respond to the row's own hover either (JS triHover carries the
+     hover card / marquee, these rules carry the visual layer). */
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) {
+    background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   }
 
   /* The managed档 menu (archive-managed-rowbtn-1129 Plan B) portals its list
@@ -367,24 +415,29 @@
      leave the row, so the strip pins on the button's
      [data-managed-menu-open] instead of on :hover — otherwise .rowActions
      would drop out from under the menu's anchor (CSS anchor positioning)
-     the moment the caret enters the list. */
-  .sessionRow:hover .rowActions,
+     the moment the caret enters the list. The 分组章's four-tier menu
+     (abcd-tier-ui-1209) portals the same way: its anchor carries
+     aria-expanded, and the strip pins on it for the same reason. */
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .rowActions,
   .sessionRow.menuOpen .rowActions,
   .sessionRow:has([data-managed-menu-open]) .rowActions,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .rowActions,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowActions {
     display: inline-flex;
   }
 
-  .sessionRow:hover .rowResting,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .rowResting,
   .sessionRow.menuOpen .rowResting,
   .sessionRow:has([data-managed-menu-open]) .rowResting,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .rowResting,
   :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
     display: none;
   }
 
-  .sessionRow:hover .title,
+  .sessionRow:hover:not(:has([data-fsm-tri]:hover, [data-attention-chip]:hover)) .title,
   .sessionRow.menuOpen .title,
-  .sessionRow:has([data-managed-menu-open]) .title {
+  .sessionRow:has([data-managed-menu-open]) .title,
+  .sessionRow:has([data-attention-chip][aria-expanded='true']) .title {
     text-overflow: clip;
   }
 }
@@ -396,17 +449,14 @@
     display: inline-flex;
   }
 
-  /* Only update timestamps disappear; pending-interaction labels remain visible. */
+  /* Only update timestamps disappear; pending-interaction labels remain visible.
+     The quick-action strip hides as a whole on touch: its unpin entry retired
+     with session-row-redesign-1202 face②, and the archive verb stays reachable
+     through the More menu (context-menus 'archive'). */
   .sessionRow .timestamp,
-  .sessionRow:has(.pinnedAction) .pinIndicator,
-  .sessionRow .rowQuickActions > :global([data-slot]) > :not(.pinnedAction),
+  .sessionRow .rowQuickActions,
   .projectRow[aria-expanded='false'] .rowActions {
     display: none;
-  }
-
-  .sessionRow .pinnedAction {
-    /* Keep More aligned across rows. Tab order remains More, then Unpin. */
-    order: -1;
   }
 }
 
@@ -591,17 +641,6 @@
   }
 }
 
-/* 已阅 check (collab step3 §四, q4-readmark): a secondary row-end receipt of
-   opening a row that showed signals. The signals stay lit (点名不改态); any new
-   event drops this mark, which stays muted so it never outshouts the dot. */
-.readMark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-label-caption);
-}
-
 /* 五态定稿 §二: the solid states render as a filled circle at the gray
    ring's outer diameter with their glyph embedded — ✓ 成了 / ✕ 败了 /
    ! 等你 — so the red/green pair reads by shape, never by colour alone,
@@ -706,68 +745,51 @@
   filter: brightness(1.15);
 }
 
-/* Group-header attention counts (queue-zone-1113): the removed global queue
-   segment's cross-workspace counts, now a badge beside the group title. Red
-   (failed stops awaiting a ruling) leads, yellow (rows awaiting the user's
-   reply) follows; both counts ride the solid state dot in their tier colour,
-   a notch under the title's own size but on the title's line — a full-size
-   pair outgrew a lowercase name — and the wider inset keeps the pair reading
-   as status instead of as part of the name; a plain space separates the two
-   counts. */
-.attentionBadges {
+/* Group-header stopped count (header-count-1213, 2026-12-13 全灰裁定): the
+   second plain-grey statistic beside the total — 已停轮 = every visible member
+   at rest (completed / failed / idle / awaiting reply alike), i.e. one whose
+   main turn is stopped and that no live subagent or background job keeps busy
+   (busy 修正 2026-12-16: such a row draws the spinner); running = total −
+   stopped and never renders its own number.
+   Statistics carry no colour (统计本身吸引注意力没用，问题本身的注意力锚点留在
+   行灯), so the count takes the same secondary label grey / weight-500 / 12px
+   as the total it follows; the circled-pause glyph rides its own inline svg
+   (14px, currentColor — the ring IS the svg circle, no box rule). Tabular
+   figures keep the number from jittering; zero stays on show like the total. */
+.stoppedCount {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-inline-start: 14px;
+  color: var(--dsw-alias-label-secondary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 20px;
   vertical-align: middle;
+  font-variant-numeric: tabular-nums;
 }
 
-.attentionCount {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+/* The glyph pins its own 14px geometry on the 20px line; no border/radius
+   rules exist for it — the circle is drawn in the svg (消歧判据 2: 形状主通道). */
+.stoppedGlyph {
+  display: block;
+  flex: none;
 }
 
-.attentionCount[data-attention='failed'] {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.attentionCount[data-attention='pending'] {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.attentionDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  /* Full-round corners state their arc back to the universal superellipse
-     (ui-theme corner-shape contract), like every other dot in these rows. */
-  corner-shape: round;
-  background: currentColor;
-}
-
-.attentionSeparator {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* Group-header session total (session-count-badge-1122): the count of this
-   group's visible sessions, riding the title's line left of the attention
-   pair. A plain fact rather than an attention signal — red/yellow stay
-   reserved for 待裁决/待回话 — so it takes the secondary label grey at a
-   notch under the pair's weight (500 vs 600) while sharing the 12px size.
-   The dot reuses .attentionDot's geometry (currentColor inherits the grey);
-   tabular figures keep the number from jittering as sessions come and go.
-   Zero stays on show: an empty group's zero is information, the opposite of
-   the attention pair's hide-at-zero. */
+/* Group-header session total (session-count-badge-1122; dot → flat-list glyph
+   by header-count-1213): the count of this group's visible sessions, riding
+   the title's line left of the stopped count. A plain fact rather than an
+   attention signal, so it takes the secondary label grey at weight 500 and the
+   shared 12px size; the flat-list glyph leads the number (the 7px dot retired
+   with the attention pair). Tabular figures keep the number from jittering as
+   sessions come and go. Zero stays on show: an empty group's zero is
+   information. */
 .sessionCount {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-inline-start: 14px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -798,97 +820,48 @@
   pointer-events: none;
 }
 
-/* The archive-seal row light (FORK archive-seal-light-1101, design §四 灯绿):
-   a lamp hung at the row's trailing edge, deliberately outside .rowResting —
-   that strip (and the trailing seat inside it) display:none while the row is
-   hovered, and this lamp's detail tooltip has to survive a hover to be read.
-   Deliberately not the leading cell either: StateDot owns that seat and the
-   lamp must read as its own channel — a bare 6px core at the row's head vs a
-   core inside a ring at the row's end. Lit green = save 收口完成 (DONE/N_A),
-   red = unsealed or unreadable (UNSEALED/UNKNOWN); NEUTRAL/LEGACY and a row
-   with no verdict render no lamp at all (fail-dark with the C1 channel). */
-.sealLight {
-  position: relative;
+/* abcd-attention-landing-1206 分期3: 行尾分组章 — the bright ABCD tier chip,
+   the harness-owned half of the row's resident 恒双 (亮分组章 + 暗档位钮, no
+   empty slot, no conditional third control). 色值 = 预览定稿 (1202 §十一): A 红
+   / B 黄 / C 蓝 ride the attention-tier aliases (ui-theme color-tokens gate:
+   feature styles stay on alias tokens), D 紫 references its new static step
+   directly (判据 5「分组章经 var() 引用」— token added by 分期6 裁定②).
+   绿禁 — no green face here (状态绿只在行首点, §十一 色值). 只出深色版 (§十一#6).
+   margin-inline-end pairs it with the trailing slot's 档位钮 without touching
+   .rowTrailing's own box (he方 sticky-list-1206 owns a hunk at .sessionRow:160 —
+   this block appends at file end, zero adjacency). */
+.tierChip {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 20px;
-}
-
-/* The lamp's halo: present enough to read as lit, quiet enough to stay a
-   row-end badge rather than a second status dot. */
-.sealLight::before {
-  content: '';
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  corner-shape: round;
-  opacity: 0.45;
-}
-
-.sealLight::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: currentColor;
-}
-
-.sealLight[data-seal-tone='ready'] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.sealLight[data-seal-tone='blocked'] {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-/* 查失败可见 (seal-light-host-state-1109 ④): the amber dashed halo + hollow
-   core reads "this verdict could not be produced" — the staleRing vocabulary
-   (未知不吞已知) applied to the lamp, distinct from both the lit green and the
-   dark row that means 未收口. */
-.sealLight[data-seal-tone='unreadable'] {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.sealLight[data-seal-tone='unreadable']::before {
-  border-style: dashed;
-}
-
-.sealLight[data-seal-tone='unreadable']::after {
-  background: transparent;
-  border: 1.5px solid currentColor;
-}
-
-/* §5.1 预告横幅（freeze-reclaim 分期5）: a preview-announced row unfolds to
-   a two-line strip — line one stays the normal compact row, line two carries
-   the announcement. Only the previewing row pays the wrap; every other row
-   keeps the one-line 32px contract. */
-.sessionRow.previewing {
-  height: auto;
-  min-height: 32px;
-  flex-wrap: wrap;
-  align-content: center;
-  padding-block: 4px;
-}
-
-.freezePreviewBanner {
-  order: 9;
-  flex-basis: 100%;
-  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 4px;
+  margin-inline-end: 4px;
+  border: none;
+  border-radius: 5px;
+  appearance: none;
   font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border-radius: var(--dsw-radius-sm);
-  padding: 1px 6px;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--dsw-alias-label-on-color);
+  cursor: pointer;
+}
+
+.tierA {
+  background: var(--dsw-alias-attention-tier-a);
+}
+
+.tierB {
+  background: var(--dsw-alias-attention-tier-b);
+  color: var(--dsw-alias-attention-tier-b-ink);
+}
+
+.tierC {
+  background: var(--dsw-alias-attention-tier-c);
+}
+
+.tierD {
+  background: var(--dsw-static-violet-500);
 }

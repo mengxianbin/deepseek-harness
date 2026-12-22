@@ -41,6 +41,7 @@ import { readReviveHealth } from './revive-health.ts'
 import { syncAlertInbox } from './alert-inbox.ts'
 import { readRepairSignals } from './repair-signals.ts'
 import { alertInboxRequest } from './alert-inbox-route.ts'
+import { attentionTierRequest, createAttentionTier } from './attention-tier.ts'
 import type {
   ModelCatalog,
   SessionWorkspacePathApplication,
@@ -223,6 +224,11 @@ export class SessionController extends TypertRemoteService {
     ctx.fiber.assertActive()
     await this.listState.initialize()
     ctx.fiber.assertActive()
+    // Attention tier (ABCD) 数据面 (abcd-attention-landing-1206 分期1): the
+    // session-side single source — register the `attentionTier` projection
+    // BEFORE any read or route mounts (the handle is the live state read).
+    const attentionTier = await createAttentionTier(ctx)
+    ctx.fiber.assertActive()
     ctx.plugin(SessionFileReferences)
     ctx.plugin(SessionMediaReferences)
     ctx.plugin(SessionSkillCatalog)
@@ -236,6 +242,13 @@ export class SessionController extends TypertRemoteService {
         const remove = webCtx.on('connection/request', alertInboxRequest)
         return () => { remove() }
       }, 'session-controller: alert-inbox route')
+      // Attention-tier stamp face (abcd-attention-landing-1206 分期1): same
+      // waterfall, same admission inheritance — the ONLY writer of the
+      // session-side single source (裁定① 视图层只读).
+      webCtx.effect(() => {
+        const remove = webCtx.on('connection/request', attentionTierRequest(attentionTier))
+        return () => { remove() }
+      }, 'session-controller: attention-tier route')
     })
     // An archived Session, or a subagent descendant of one, runs no model step
     // until it is restored; what it still runs is stopped by the owners that

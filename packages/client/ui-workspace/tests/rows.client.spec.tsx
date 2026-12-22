@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
@@ -14,10 +15,19 @@ import type { RowDragProps } from '../src/client/rows/Rows.tsx'
 import {
   ProjectRowItem as ProjectRowItemComponent, SearchResultItem, SessionNodeItem as SessionNodeItemComponent,
 } from '../src/client/rows/Rows.tsx'
-import type { GroupNode, SearchResultNode, SessionNode } from '../src/client/tree.ts'
+import type { AttentionTier, GroupNode, SearchResultNode, SessionNode } from '../src/client/tree.ts'
 import { en, zh } from '../src/client/locales.ts'
 import rowCss from '../src/client/rows/Rows.module.css'
 import { renderMenuButton } from './menu-button.tsx'
+
+// abcd-tier-ui-1209: the 分组章's write face is the Host's single writer —
+// mock it at the package boundary so the stamp call itself is observable and
+// no real fetch leaves the page (skeleton.client.spec 分期5 同款先例).
+vi.mock('@deepseek-ai/dsh-api-session-controller/client', async importOriginal => ({
+  ...(await importOriginal<typeof import('@deepseek-ai/dsh-api-session-controller/client')>()),
+  setSessionAttentionTier: vi.fn(async () => true),
+}))
+import { setSessionAttentionTier } from '@deepseek-ai/dsh-api-session-controller/client'
 
 afterEach(cleanup)
 beforeEach(() => { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(any-hover: hover)' })) })
@@ -108,7 +118,7 @@ describe('Workspace and Session hover handoff', () => {
     try {
       const workspace = (key: string): GroupNode => ({
         key, workspaceId: wid(key), cwd: `/projects/${key}`, createdAt: 0, label: key,
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
       })
       const session: SessionNode = {
         id: sid('session'), title: 'Session', blank: false, running: false,
@@ -176,7 +186,7 @@ describe('native row drag previews', () => {
     const view = render(kind === 'workspace'
       ? <ProjectRowItem group={{
         key: 'workspace', workspaceId: wid('workspace'), cwd: '/workspace', createdAt: 0,
-        label: 'Draggable row', sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: false, sessions: [],
+        label: 'Draggable row', sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
       }} onToggle={vi.fn()} onCreate={vi.fn()} drag={{ start: drag.start, end: () => { drag.end(false) } }} t={t} />
       : <SessionNodeItem node={{
         id: sid('session'), title: 'Draggable row', blank: false, running: false,
@@ -395,7 +405,7 @@ describe('workspace browser rows', () => {
     const onCreate = vi.fn()
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 1, queuedRed: 0, queuedYellow: 0, expanded: true, containsCurrent: true, sessions: [],
+      sessionCount: 1, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: true, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={onCreate} t={t}
       newShortcut={{ id: 'session.new' as never, label: 'New', aliases: [], binding: null,
@@ -411,51 +421,94 @@ describe('workspace browser rows', () => {
     expect(onToggle).toHaveBeenCalledOnce()
   })
 
-  it('shows the group attention badge red-first with dot-marked counts, hidden at zero (queue-zone-1113)', () => {
-    const group = (queuedRed: number, queuedYellow: number): GroupNode => ({
+  it('view-options-split-1210：工作区行尾 VO 锚钮 + 区级面板仅 A/B/C/D；未分组桶不渲染', () => {
+    const onTierToggle = vi.fn()
+    // 显式元素类型：裸 new Set() 推成 Set<unknown> 撞 ProjectRowViewOptions（tsc TS2322，typecheck 腿实测）。
+    const viewOptions = { tierFilter: new Set<AttentionTier>(), onTierToggle }
+    const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 5, queuedRed, queuedYellow, expanded: true, containsCurrent: false, sessions: [],
-    })
-    const view = render(<ProjectRowItem group={group(2, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    const badge = screen.getByRole('img', { name: '待裁决 2 · 待回话 3' })
-    // Red leads; both counts ride the solid dot in their tier colour, sized
-    // with the title, and a space separates the pair — the accessible name
-    // spells out the tiers, so colour is not the only channel.
-    expect([...badge.querySelectorAll('[data-attention]')].map(part => part.getAttribute('data-attention')))
-      .toEqual(['failed', 'pending'])
-    expect(badge.querySelector('[data-attention="failed"]')?.textContent).toBe('2')
-    expect(badge.querySelector('[data-attention="pending"]')?.textContent).toBe('3')
-    expect(badge.querySelector('[data-attention="failed"] [class*="attentionDot"]')).toBeTruthy()
-    expect(badge.querySelector('[data-attention="pending"] [class*="attentionDot"]')).toBeTruthy()
-    // A zero colour inside a live pair renders no part of its own…
-    view.rerender(<ProjectRowItem group={group(0, 1)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.getByRole('img', { name: '待裁决 0 · 待回话 1' })).toBeTruthy()
-    expect(view.container.querySelector('[data-attention="failed"]')).toBeNull()
-    // …and zero overall removes the badge entirely.
-    view.rerender(<ProjectRowItem group={group(0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.queryByRole('img', { name: /待裁决/ })).toBeNull()
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: true, containsCurrent: false, sessions: [],
+    }
+    const view = render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} viewOptions={viewOptions} />)
+    const row = screen.getByRole('treeitem')
+    const vo = screen.getByRole('button', { name: '视图选项' })
+    // 静息 DOM 末位 = 行最右元素（flex 行内末位）；⛔ 不进 ⋯ 菜单（与 .rowActions 平级）。
+    expect(row.lastElementChild?.contains(vo)).toBe(true)
+    expect(vo.closest('[class*="rowActions"]')).toBeNull()
+    expect(row.querySelector('[class*="rowActions"]')).toBeTruthy()
+    // 区级面板 = 仅 A/B/C/D 过滤（Group by / Filter sessions 计数 = 0），toggle 接线到座位。
+    fireEvent.click(vo)
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['A', 'B', 'C', 'D'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'B' }))
+    expect(onTierToggle).toHaveBeenCalledWith('B')
+    // 未分组桶（无 workspaceId）不渲染 VO——座位在场也不出。
+    view.rerender(<ProjectRowItem group={{ ...group, workspaceId: undefined, cwd: undefined, createdAt: undefined, label: 'ungrouped' }}
+      onToggle={vi.fn()} onCreate={vi.fn()} t={t} viewOptions={viewOptions} />)
+    expect(screen.queryByRole('button', { name: '视图选项' })).toBeNull()
   })
 
-  it('shows the session total left of the attention counts, dot-marked, zero kept visible (session-count-badge-1122)', () => {
-    const group = (sessionCount: number, queuedRed: number, queuedYellow: number): GroupNode => ({
+  it('shows the stopped count beside the total as plain grey statistics, definition spelled (header-count-1213)', () => {
+    const group = (sessionCount: number, stoppedCount: number): GroupNode => ({
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount, queuedRed, queuedYellow, expanded: true, containsCurrent: false, sessions: [],
+      sessionCount, queuedRed: 0, queuedYellow: 0, stoppedCount, expanded: true, containsCurrent: false, sessions: [],
     })
-    const view = render(<ProjectRowItem group={group(28, 2, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const view = render(<ProjectRowItem group={group(5, 3)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const stopped = screen.getByRole('img', { name: /已停轮 3/ })
+    // 消歧判据 1: accessible name and hover title come from ONE key and spell
+    // the full-set definition — including the "not the yellow lamps" denial —
+    // so the number has exactly one reading.
+    expect(stopped.getAttribute('title')).toBe(stopped.getAttribute('aria-label'))
+    expect(stopped.getAttribute('aria-label')).toContain('含完成、失败、空闲、等人')
+    expect(stopped.getAttribute('aria-label')).toContain('运行中 = 全部 − 已停轮')
+    // 全灰 + 退役自证: the red/yellow channel is gone from the header entirely
+    // (统计位零颜色), and the glyph is the circled pause — circle + double bar,
+    // never the bare bars that read as "11".
+    expect(view.container.querySelector('[data-attention]')).toBeNull()
+    expect(stopped.className).toContain('stoppedCount')
+    expect(stopped.querySelector('svg circle')).toBeTruthy()
+    expect(stopped.querySelectorAll('svg line')).toHaveLength(2)
+    // Zero stays on show — a group with nothing waiting says so, like the total.
+    view.rerender(<ProjectRowItem group={group(5, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    expect(screen.getByRole('img', { name: /已停轮 0/ })).toBeTruthy()
+    // The total keeps its own reading, led by the flat-list glyph.
+    const total = screen.getByRole('img', { name: '5 个会话' })
+    expect(total.querySelector('svg')).toBeTruthy()
+  })
+
+  it('A 组头已停轮计数全量数字（fmtN 不截断，header-count-1213 取代红黄徽标）', () => {
+    // 全量恒显口径由总数继承到已停轮：大数逐位落地，无 99+ / 1.2k 式截断；
+    // 红黄徽标随 header-count-1213 退役（统计位零颜色）。
+    const group: GroupNode = {
+      key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
+      sessionCount: 12345, queuedRed: 1234, queuedYellow: 5678, stoppedCount: 1234, expanded: true, containsCurrent: false, sessions: [],
+    }
+    render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const stopped = screen.getByRole('img', { name: /已停轮 1234/ })
+    expect(stopped.textContent).toContain('1234')
+    // 会话总数同口径全量（同一 fmtN 无截断约定）。
+    expect(screen.getByRole('img', { name: '12345 个会话' })).toBeTruthy()
+  })
+
+  it('shows the session total left of the stopped count, glyph-led, zeros kept visible (header-count-1213)', () => {
+    const group = (sessionCount: number, stoppedCount: number): GroupNode => ({
+      key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
+      sessionCount, queuedRed: 0, queuedYellow: 0, stoppedCount, expanded: true, containsCurrent: false, sessions: [],
+    })
+    const view = render(<ProjectRowItem group={group(28, 17)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     const total = screen.getByRole('img', { name: '28 个会话' })
-    const attention = screen.getByRole('img', { name: '待裁决 2 · 待回话 3' })
-    // DOM order is visual order: the total rides left of the red/yellow pair,
+    const stopped = screen.getByRole('img', { name: /已停轮 17/ })
+    // DOM order is visual order: the total rides left of the stopped count,
     // its accessible name spelled from the existing sessions.count keys.
     const siblings = [...(total.parentElement?.children ?? [])]
     expect(siblings.indexOf(total)).toBeGreaterThan(-1)
-    expect(siblings.indexOf(total)).toBeLessThan(siblings.indexOf(attention))
-    // The dot reuses the attention pair's geometry rather than a second circle.
-    expect(total.querySelector('[class*="attentionDot"]')).toBeTruthy()
-    // Zero total stays on show — an empty group's zero is information — while
-    // the attention pair still hides at zero overall.
-    view.rerender(<ProjectRowItem group={group(0, 0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    expect(siblings.indexOf(total)).toBeLessThan(siblings.indexOf(stopped))
+    // Both counts are glyph-led (flat list / circled pause) — the 7px dot is gone.
+    expect(total.querySelector('svg')).toBeTruthy()
+    expect(stopped.querySelector('svg')).toBeTruthy()
+    // Both zeros stay on show — an empty group's zeros are information.
+    view.rerender(<ProjectRowItem group={group(0, 0)} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     expect(screen.getByRole('img', { name: '0 个会话' })).toBeTruthy()
-    expect(screen.queryByRole('img', { name: /待裁决/ })).toBeNull()
+    expect(screen.getByRole('img', { name: /已停轮 0/ })).toBeTruthy()
   })
 
   it('renders and opens a selected running Session row', () => {
@@ -714,16 +767,20 @@ describe('workspace browser rows', () => {
     failed.unmount()
   })
 
-  it('shows the row-end 已阅 check while the mark stands (点名不改态, q4-readmark)', () => {
+  it('keeps the done dot lit whatever the read mark, with no row-end check (点名不改态, q4-readmark + 已阅视觉退役 1202)', () => {
     const marked = renderStatusRow({ completed: true, readMarked: true })
     let row = screen.getByRole('treeitem')
-    // The signal dot keeps its cell; the check rides the row end.
+    // The signal dot keeps its cell; opening the row never clears it.
     expect(row.querySelector('[data-state="done"]')).not.toBeNull()
-    expect(screen.getByLabelText('已读')).toBeTruthy()
+    // session-row-redesign-1202 ②#1: the row-end ✓ visual retired — the
+    // readMark data field still flows (completionUnread / acknowledge
+    // untouched), it just paints nothing on the row anymore.
+    expect(screen.queryByLabelText('已读')).toBeNull()
     marked.unmount()
 
     const fresh = renderStatusRow({ completed: true })
     row = screen.getByRole('treeitem')
+    expect(row.querySelector('[data-state="done"]')).not.toBeNull()
     expect(screen.queryByLabelText('已读')).toBeNull()
     fresh.unmount()
   })
@@ -832,6 +889,22 @@ describe('workspace browser rows', () => {
     pendingFailed.unmount()
   })
 
+  it('shows a clean completed row carrying a live background job as work, never as error (假红·行面腿 statusdot-falsered-1214)', () => {
+    // The 2026-12-14 incident shape at the row face: durable clean + job
+    // alive must read as the ongoing gear with its count, and the ✕ stays
+    // out. The falseness itself is refuted upstream in ui-session (its
+    // fixtures live in ui-session.client.spec.ts); this pins the half the
+    // user actually saw — 红灯 must not appear over running background work
+    // when no failure fact exists.
+    const clean = renderStatusRow({ completed: true, activeJobCount: 1 })
+    const cell = screen.getByRole('treeitem').firstElementChild
+    expect(cell?.querySelector('[data-state="error"]')).toBeNull()
+    expect(cell?.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    expect(cell?.querySelector('[data-busy-count="1"]')).not.toBeNull()
+    expect(screen.getByText('1 个后台任务运行中')).toBeTruthy()
+    clean.unmount()
+  })
+
   it('labels the completed reminder New completion in English', () => {
     const view = renderStatusRow({ completed: true }, tEn)
     expect(screen.getByText('New completion')).toBeTruthy()
@@ -931,7 +1004,7 @@ describe('workspace browser rows', () => {
     const onToggle = vi.fn()
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const target = { kind: 'workspace', value: { workspaceId: wid('project'), path: '/projects/project', displayTitle: 'Project' } } as const
     const view = render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()}
@@ -950,7 +1023,7 @@ describe('workspace browser rows', () => {
   it('workspace row offers only the actions its Workspace access snapshot allows', () => {
     const group: GroupNode = {
       key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const allowed = new Set<string>(['workspace/rename'])
     const useWorkspaceAccess = vi.fn((_workspaceId: WorkspaceId, endpoint: string) => allowed.has(endpoint))
@@ -981,7 +1054,7 @@ describe('workspace browser rows', () => {
   it('ungrouped bucket offers no New Session and asks no access', () => {
     const group: GroupNode = {
       key: 'ungrouped', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: '',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const useWorkspaceAccess = vi.fn(() => true)
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t}
@@ -1031,7 +1104,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1054,7 +1127,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       const row = screen.getByRole('treeitem')
@@ -1087,7 +1160,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       const row = screen.getByRole('treeitem')
@@ -1113,7 +1186,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/home/u/Documents/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1133,7 +1206,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: undefined, createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1151,7 +1224,7 @@ describe('workspace browser rows', () => {
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: 'C:\\Users\\u\\project', createdAt: 0, label: 'Project',
-        sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+        sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
       render(<ProjectRowItem group={group} home="C:\\Users\\u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
@@ -1165,7 +1238,7 @@ describe('workspace browser rows', () => {
   it('ungrouped bucket renders no workspace menu', () => {
     const group: GroupNode = {
       key: '', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: 'Ungrouped',
-      sessionCount: 0, queuedRed: 0, queuedYellow: 0, expanded: false, containsCurrent: false, sessions: [],
+      sessionCount: 0, queuedRed: 0, queuedYellow: 0, stoppedCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
     expect(screen.queryByRole('button', { name: /工作区/ })).toBeNull()
@@ -1626,7 +1699,7 @@ describe('workspace browser rows', () => {
     expect(screen.getByRole('treeitem').className).toMatch(/dropAfter/)
   })
 
-  it('marks a pinned row and keeps it draggable', () => {
+  it('keeps a pinned row draggable with no row-end pin marker (置顶标记随 1202 面①退役)', () => {
     const node: SessionNode = {
       id: sid('s1'), title: 'Pinned', blank: false, running: false,
       runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: true, archived: false,
@@ -1636,7 +1709,9 @@ describe('workspace browser rows', () => {
     const row = screen.getByRole('treeitem')
     // Reorderable within the pinned block; the browser gates the targets.
     expect(row.getAttribute('draggable')).toBe('true')
-    expect(screen.getByRole('img', { name: '已置顶' })).toBeTruthy()
+    // The row-end 📌 marker retired with session-row-redesign-1202 face①:
+    // the pin verb keeps only its context-menu seat, the row paints no marker.
+    expect(screen.queryByRole('img', { name: '已置顶' })).toBeNull()
 
     view.rerender(<SessionNodeItem node={{ ...node, pinned: false }} currentId={undefined} now={0} onOpen={vi.fn()}
       drag={dragProps()} t={t} />)
@@ -1762,17 +1837,187 @@ describe('session row decoration seats', () => {
       renderSlot={renderSlot} t={t} />)
   }
 
-  it.each([false, true])('offers trailing icons after the time label on archived=%s rows', (archived) => {
+  it.each([false, true])('offers a resident trailing seat after the action strip on archived=%s rows', (archived) => {
     const renderSlot = seatSpy()
     const view = renderRow({ ...idle, archived, pinned: !archived }, renderSlot)
     const icon = view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')!
     expect(renderSlot).toHaveBeenCalledWith('sidebar.session.row.trailing', { sessionId: idle.id })
-    expect(icon.previousElementSibling?.textContent).toBe('刚刚')
-    expect(icon.parentElement?.className).toContain('rowResting')
-    expect(icon.nextElementSibling?.getAttribute('aria-label') ?? null).toBe(archived ? null : '已置顶')
+    // The seat rides its own fifth segment: a sibling AFTER the action strip
+    // and outside the hover-swapped `.rowResting`, so a hover that hides the
+    // time strip never hides it (换内容不挪列).
+    expect(icon.parentElement?.className).toContain('rowTrailing')
+    expect(icon.parentElement?.previousElementSibling?.className).toContain('rowActions')
+    // The time stays in the resting strip ahead of the swap pair…
+    expect(view.container.querySelector('[class*="rowResting"] [class*="time"]')?.textContent).toBe('刚刚')
+    // …and no row-end pin marker follows the seat anymore (retired, face①).
+    expect(screen.queryByRole('img', { name: '已置顶' })).toBeNull()
     view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
     expect(view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')).toBeNull()
+  })
+
+  it('holds the resting row to a constant segment list with one resident trailing seat (五段恒定, session-row-redesign-1202 ②)', () => {
+    const renderSlot = seatSpy()
+    const SEGMENTS = ['slot', 'title', 'homeLabel', 'rowResting', 'rowActions', 'rowTrailing']
+    const segmentsOf = (container: HTMLElement): string[] => {
+      const row = container.querySelector('[role="treeitem"]')!
+      return [...row.children].map((child) => {
+        const cls = child.className
+        return SEGMENTS.find(name => cls.includes(name)) ?? cls
+      })
+    }
+    // The resting row is always: leading cell · title · home · time strip ·
+    // action strip · resident trailing seat. The retired riders (✓ read mark,
+    // 📌 pin marker, archive lamp, preview banner) used to graft conditional
+    // children onto the strip — flipping every one of those flags must leave
+    // the segment list byte-identical.
+    const view = renderRow(idle, renderSlot)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    view.rerender(<SessionNodeItem node={{ ...idle, readMarked: true, pinned: true }}
+      currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    view.rerender(<SessionNodeItem node={{ ...idle, readMarked: true, pinned: true, archived: true }}
+      currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(SEGMENTS)
+    // The resting strip's only child is the time cell — no empty or half-empty
+    // conditional slot survives inside the swap pair.
+    const resting = view.container.querySelector('[class*="rowResting"]')!
+    expect(resting.children).toHaveLength(1)
+    expect(String(resting.firstElementChild?.className)).toContain('time')
+    // The seat lives in the trailing segment, never inside the swapped pair…
+    const seat = view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')!
+    expect(seat.parentElement?.className).toContain('rowTrailing')
+    expect(seat.closest('[class*="rowResting"]')).toBeNull()
+    expect(seat.closest('[class*="rowActions"]')).toBeNull()
+    // …and a blank placeholder drops the content segments outright rather
+    // than rendering any of them empty (无空槽: absent, not blank-boxed).
+    view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
+      onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(segmentsOf(view.container)).toEqual(['slot', 'title', 'rowActions'])
+    expect(view.container.querySelector('[class*="rowResting"]')).toBeNull()
+    expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
+  })
+
+  it('静息行尾 = 分组章 + 档位钮两常驻（无空槽无条件位，abcd-1206 分期3）', () => {
+    const renderSlot = seatSpy()
+    const view = renderRow(idle, renderSlot)
+    const pair = () => [...(view.container.querySelector('[class*="rowTrailing"]')?.children ?? [])]
+    // 恒双 = 亮分组章（ABCD 色章, data-tier）+ 暗档位钮（trailing seat 槽位）：
+    // 静息行上恰好两员、次序章在前钮在后。章经 Menu 的 inline-flex 根落位
+    // （hero 同款结构），断言穿透根查章本体。
+    const chipOf = (member: Element | undefined): HTMLElement | null =>
+      member?.querySelector<HTMLElement>('[data-attention-chip]') ?? null
+    expect(pair()).toHaveLength(2)
+    expect(chipOf(pair()[0])?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+    // 分组章 = 可点 button（abcd-tier-ui-1209 迭代前是 role="img" 纯 span，选不了档）。
+    expect(chipOf(pair()[0])?.tagName).toBe('BUTTON')
+    expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
+    // 无条件位：翻遍行旗（归档/置顶/已读/失败/运行中）恒是这两员——
+    // 行尾出现第三个常驻控件或任一员条件性消失 = 打回。
+    // 元素逐个按 SessionNode 上下文类型检查（联合数组会把字面量 `true` 拓宽成 boolean）。
+    const flagFlips: readonly SessionNode[] = [
+      { ...idle, archived: true },
+      { ...idle, pinned: true },
+      { ...idle, readMarked: true },
+      { ...idle, failed: true },
+      { ...idle, running: true },
+    ]
+    for (const node of flagFlips) {
+      view.rerender(<SessionNodeItem node={node} currentId={undefined} now={0}
+        onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+      expect(pair()).toHaveLength(2)
+      expect(chipOf(pair()[0])?.getAttribute('data-tier')).toMatch(/^[ABCD]$/)
+      expect(pair()[1]?.getAttribute('data-seat')).toBe('sidebar.session.row.trailing')
+    }
+    // 空行整段不渲染（无空槽 = absent，不是空盒；与五段恒定断言同口径）。
+    view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
+      onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
+    expect(view.container.querySelector('[class*="rowTrailing"]')).toBeNull()
+  })
+
+  it('分组章可点选档（abcd-tier-ui-1209：四档菜单 + 单写者 + 不开行）', () => {
+    vi.mocked(setSessionAttentionTier).mockClear()
+    vi.mocked(setSessionAttentionTier).mockResolvedValue(true)
+    const renderSlot = seatSpy()
+    const onOpen = vi.fn()
+    const view = render(<SessionNodeItem node={idle} currentId={undefined} now={0}
+      onOpen={onOpen} renderSlot={renderSlot} t={t} />)
+    const chip = view.container.querySelector<HTMLButtonElement>('[data-attention-chip]')!
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip.getAttribute('aria-haspopup')).toBe('menu')
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    expect(chip.getAttribute('data-tier')).toBe('C')
+    fireEvent.click(chip)
+    // 开四档菜单（档名 = 视图选项面板同款字母 label 口径）。
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^B$/ })).toBeTruthy()
+    // 点章只开菜单：行的 onOpen 不被冒泡触发。
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: /^B$/ }))
+    // 单写者：唯一一次写 = setSessionAttentionTier(id, 'B')（无 refresh 源 → 第三参 undefined）。
+    expect(vi.mocked(setSessionAttentionTier)).toHaveBeenCalledExactlyOnceWith(idle.id, 'B', { source: 'ui-workspace/row-chip' })
+    expect(view.container.querySelector('[role="menu"]')).toBeNull()
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('分组章 hover 不触发行 hover（abcd-tier-ui-1209：卡拦在章上、回行内容照常开）', () => {
+    vi.useFakeTimers()
+    try {
+      const renderSlot = seatSpy()
+      const view = render(<HoverCardGroup>
+        <SessionNodeItem node={idle} currentId={undefined} now={0} onOpen={vi.fn()} renderSlot={renderSlot} t={t} />
+      </HoverCardGroup>)
+      const chip = view.container.querySelector('[data-attention-chip]')!
+      const row = view.container.querySelector('[data-row-key^="session:"]')!
+      // jsdom lacks PointerEvent; MouseEvent carries physical relatedTarget（同上方 dwell 用例）。
+      const move = (from: Element, to: Element): void => {
+        fireEvent(from, new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }))
+        fireEvent(to, new MouseEvent('pointerover', { bubbles: true, relatedTarget: from }))
+      }
+      // 悬停分组章满 800ms：行 hover 卡不开（triHover 拦截）。
+      move(document.body, chip)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+      // 回行内容先清拦截旗（行内 pointerover，不涉 crossing），离行再进 ——
+      // enter 此刻 disabled=false 才武装 dwell（HoverCard arm 在 onPointerEnter
+      // 首行 `if (disabled) return`；2026-12-03 机制注：clears before the next
+      // enter）。拦截只作用于章，不误伤行。
+      move(chip, row)
+      move(row, document.body)
+      move(document.body, row)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.getAllByRole('button', { name: /^复制:/ })).toHaveLength(1)
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('分组章 hover 拦截同源扩展（CSS :has ×4 + 菜单开钉行条 + JS closest ×2，abcd-tier-ui-1209）', () => {
+    // jsdom 不级联样式表：直读源文本（行高 32px 用例同款先例）。
+    const css = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.module.css', 'utf8')
+    // 行 hover 四条规则都同时排开档位钮与分组章。
+    expect(css.match(/:not\(:has\(\[data-fsm-tri\]:hover, \[data-attention-chip\]:hover\)\)/g)).toHaveLength(4)
+    // 分组章菜单开（aria-expanded）时行条钉住 = managed-menu 同款通道（strip / resting / title 恰 3 条）。
+    expect(css.match(/\.sessionRow:has\(\[data-attention-chip\]\[aria-expanded='true'\]\)/g)).toHaveLength(3)
+    // JS 侧 pointerover / pointerenter 同源扩展（拦 marquee + hover 卡）。
+    const src = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.tsx', 'utf8')
+    expect(src.match(/closest\('\[data-fsm-tri\], \[data-attention-chip\]'\)/g)).toHaveLength(2)
+  })
+
+  it('行高 32px 零变（分组章自持尺寸、不改行高，abcd-1206 分期3）', () => {
+    // jsdom 不级联样式表：直读 Rows.module.css 源文本 —— 行高规则仍是 32px
+    // （零变），分组章带自己的高度（chip 自持）而非借行高撑位。
+    // jsdom 下 import.meta.url 非 file scheme，按仓根相对路径读（vitest cwd = 仓根；
+    // 同 alert-inbox-badge.client.spec.tsx 先例）.
+    const css = readFileSync('packages/client/ui-workspace/src/client/rows/Rows.module.css', 'utf8')
+    const rowBlocks = [...css.matchAll(/\.sessionRow\s*\{[^}]*\}/g)].map(match => match[0])
+    expect(rowBlocks.some(block => /height:\s*32px/.test(block))).toBe(true)
+    const chipBlocks = [...css.matchAll(/\.tierChip\s*\{[^}]*\}/g)].map(match => match[0])
+    expect(chipBlocks).toHaveLength(1)
+    expect(/height:\s*\d+px/.test(chipBlocks[0]!)).toBe(true)
   })
 
   it('opens a focused row with Enter or Space without handling its action buttons', () => {

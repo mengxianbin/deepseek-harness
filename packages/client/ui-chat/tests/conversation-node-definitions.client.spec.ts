@@ -3290,3 +3290,83 @@ it('states a cause for every cancellation and blocked ending', () => {
     message: 'scripted hook abort',
   })
 })
+
+describe('message order under mid-compaction steering (msg-order-render-1204)', () => {
+  /**
+   * Regression: the compact marker and every message must render in host seq
+   * order. Mirrors the recorded session-70a8d228 timeline where the opening
+   * input (questions 1-4) claimed for Step 1, an automatic compaction ran over
+   * it, questions 5-6 queued into the next-step Inbox mid-compaction and only
+   * became durable messages after the compaction closed: host order is
+   * compaction(4..9) < date(11) < opening(12) < assistant(13) < midA(17) < midB(18).
+   * The UI must never lift the later steering rows above the compact marker or
+   * drop the opening input below them. The compact boundary and every typed
+   * message assert strict host order; the injected date notice is context-class
+   * furniture and keeps its design placement after the opening input (pinned by
+   * 'orders the opening User before its process control and later steering').
+   */
+  it('keeps the compact marker and every message in host seq order', () => {
+    const opening = textMessage('msg-opening', 'questions one to four')
+    const midA = textMessage('msg-mid-a', 'question five')
+    const midB = textMessage('msg-mid-b', 'question six')
+    const checkpoint = {
+      id: 'msg-checkpoint',
+      role: 'user',
+      content: [{ type: 'text', text: 'checkpoint summary' }],
+      source: { kind: 'compact-checkpoint', compactionId: 'compact-order-1' },
+    }
+    const dateNotice = { ...textMessage('msg-date', 'date instruction'), source: { kind: 'hooks-claude-code' } }
+    const value = assembler([
+      at(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [opening] }),
+      at(2, 'turn/start', { turn: 1 }),
+      at(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      at(4, 'compaction/start', { compactionId: 'compact-order-1', turn: 1 }),
+      at(5, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [midA] }),
+      at(6, 'agent/inbox/spliced', { target: 'next-step', start: 1, inserted: [midB] }),
+      at(7, 'compaction/summary', {
+        compactionId: 'compact-order-1',
+        summary: [{ type: 'text', text: 'cold resume summary' }],
+        summarized: false,
+        shadowedSeqs: [4],
+        shadowedRange: { start: 4, end: 4 },
+        shadowedTokenCount: 12,
+      }),
+      at(8, 'user/message', checkpoint, { surfaceOp: { op: 'replace', startSeq: 4, endSeq: 4 } }),
+      at(9, 'compaction/end', { compactionId: 'compact-order-1', turn: 1 }),
+      at(10, 'step/start', { turn: 1, step: 1 }),
+      at(11, 'user/message', dateNotice, { surfaceOp: 'append' }),
+      at(12, 'user/message', opening, { surfaceOp: 'append' }),
+      at(13, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('ans-1', 'ack') }, { surfaceOp: 'append' }),
+      at(14, 'step/end', { turn: 1, step: 1 }),
+      at(15, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 2, inserted: [] }),
+      at(16, 'step/start', { turn: 1, step: 2 }),
+      at(17, 'user/message', midA, { surfaceOp: 'append' }),
+      at(18, 'user/message', midB, { surfaceOp: 'append' }),
+    ])
+    const current = snapshot(value)
+    const kinds = current.order.map(key => current.nodes.get(key)?.kind)
+    const rendered = kinds.join(' > ')
+    const position = (label: string, match: (key: string) => boolean): number => {
+      const index = current.order.findIndex(match)
+      expect(index, `${label} missing from rendered order: ${rendered}`).toBeGreaterThanOrEqual(0)
+      return index
+    }
+    const compactionAt = position('compaction marker', key => current.nodes.get(key)?.kind === 'compaction')
+    const dateAt = position('date notice', key => current.nodes.get(key)?.id === 'msg-date')
+    const openingAt = position('opening input', key => current.nodes.get(key)?.id === 'msg-opening')
+    const midAAt = position('steering midA', key => current.nodes.get(key)?.id === 'msg-mid-a')
+    const midBAt = position('steering midB', key => current.nodes.get(key)?.id === 'msg-mid-b')
+    const messageChain = [compactionAt, openingAt, midAAt, midBAt]
+    expect(
+      messageChain,
+      `host seq order violated, rendered: ${rendered}`,
+    ).toEqual([...messageChain].sort((left, right) => left - right))
+    expect(compactionAt).toBeLessThan(openingAt)
+    expect(openingAt).toBeLessThan(midAAt)
+    expect(midAAt).toBeLessThan(midBAt)
+    expect(
+      dateAt,
+      `date notice must keep its design placement after the opening input, rendered: ${rendered}`,
+    ).toBeGreaterThan(openingAt)
+  })
+})

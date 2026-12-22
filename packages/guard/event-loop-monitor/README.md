@@ -1,5 +1,5 @@
 ---
-description: "Event-loop state probe: a thin shell that serves the external sampler's state file — the loopback-fenced GET /api/event-loop/state passes a fresh <dsh-home>/event-loop-state.json through verbatim (200) and answers 503 stale when the file is missing, malformed or older than twice its window; the in-process histogram/ELU watch, slice-overshoot attribution and loop-report output scheme are retired with internal sampling."
+description: "Event-loop state probe: a thin shell that serves the external sampler's state file — the loopback-fenced GET /api/event-loop/state serves a fresh <dsh-home>/event-loop-state.json (200), overlaying the seven display fields (at/p50/p99/max/mean/light/dataMs) of a fresh <dsh-home>/event-loop-roll.json rolling readout when one is present and passing the state bytes through verbatim otherwise, and answers 503 stale when the state file is missing, malformed or older than twice its window; the in-process histogram/ELU watch, slice-overshoot attribution and loop-report output scheme are retired with internal sampling."
 kind: "package-reference"
 ---
 
@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## Summary
 
-Use this package to keep answering "is the main thread stuck" after the watch moved out of process (m-note design `event-loop-monitor-offproc-design-1123.md`, ruling 2026-11-24): the loopback-fenced `GET /api/event-loop/state` probe reads the external sampler's one small file, `<dsh-home>/event-loop-state.json`, and passes fresh bytes through verbatim (200); a missing, malformed or stale file answers 503 `stale`, which the health card and frame pill already render as a quiet absence. The `dsh` base bundle mounts the shell next to the unit-scheduler gate.
+Use this package to keep answering "is the main thread stuck" after the watch moved out of process (m-note design `event-loop-monitor-offproc-design-1123.md`, ruling 2026-11-24): the loopback-fenced `GET /api/event-loop/state` probe reads the external sampler's one small file, `<dsh-home>/event-loop-state.json`, and serves a fresh file (200) — overlaying the seven display fields of the sampler's rolling readout `<dsh-home>/event-loop-roll.json` when that second file is fresh, and passing the state bytes through verbatim when it is absent or stale; a missing, malformed or stale state file answers 503 `stale`, which the health card and frame pill already render as a quiet absence. The `dsh` base bundle mounts the shell next to the unit-scheduler gate.
 
 ## Table of Contents
 
@@ -48,10 +48,11 @@ A profile that needs different numbers overrides only the fields it cares about:
 
 ### What you get
 
-- **A fresh-state pass-through** — a fresh `<dsh-home>/event-loop-state.json` is served byte-for-byte (200), so the settings health card and the gear-adjacent frame pill keep their exact response shape and their exact numbers.
-- **Fail-soft by construction** — a missing / unreadable / unparseable / stale file answers 503 `{"ok":false,"error":"stale"}`; the client pull chain (`pullOne` → `null`) already renders that as the card's unavailable line and no pill face, so a dead sampler is a quiet absence (availability Q4: 面消失 ≠ 面变坏).
+- **A fresh-state answer** — a fresh `<dsh-home>/event-loop-state.json` is served as-is (200): byte-for-byte verbatim whenever no rolling readout applies, so the settings health card and the gear-adjacent frame pill keep their exact response shape and their exact numbers.
+- **A rolling-readout overlay** — `<dsh-home>/event-loop-roll.json` (rewritten every second by the sampler, `event-loop-roll-1213`) contributes only its seven display fields `at` / `p50` / `p99` / `max` / `mean` / `light` / `dataMs`, written onto the state's own keys: the 16-key shape, the key order and the 60 s window accounting are untouched. The overlay applies only when the roll file exists, parses as a plain object, is no older than `ROLL_FRESH_MS` (5 000 ms) by mtime, and carries a numeric `at` plus one of the four lamp values; every other roll outcome serves the state bytes verbatim.
+- **Fail-soft by construction** — a missing / unreadable / unparseable / stale **state** file answers 503 `{"ok":false,"error":"stale"}`; the client pull chain (`pullOne` → `null`) already renders that as the card's unavailable line and no pill face, so a dead sampler is a quiet absence (availability Q4: 面消失 ≠ 面变坏). A missing / stale / malformed **roll** file never reaches the 503 path — it degrades to the verbatim 200 above, so the roll leg can only add freshness, never remove availability.
 - **A loopback-only probe** — non-loopback callers get 403 before any state is read, non-GET gets 405 with `allow: GET`, and every answer carries `cache-control: no-store` (unchanged fence semantics from the unit-scheduler precedent).
-- **Nothing else** — no timers, no sampling, no writes: one small-file read per poll (availability gate §二 first choice, duty-inventory「one small file, never a per-tick schedule query」先例).
+- **Nothing else** — no timers, no sampling, no writes: one small-file read per poll (a second one only while a roll file is present; availability gate §二 first choice, duty-inventory「one small file, never a per-tick schedule query」先例).
 
 -----
 
@@ -63,18 +64,22 @@ A profile that needs different numbers overrides only the fields it cares about:
 
 ### Freshness gate (design `event-loop-monitor-offproc-design-1123.md` §六 stage 2)
 
-The handler reads the state file, parses it, takes the payload's own `windowSec` (60 when absent or unusable) as the window, and compares the file's mtime against twice that window (`FRESHNESS_WINDOWS = 2`). Fresh → the file's bytes go out verbatim; anything the gate cannot prove fresh — missing, unreadable, not a JSON object, or too old — returns `undefined` and the handler answers 503 stale. Every failure path is a caught `undefined`: the gate never throws into a request.
+The handler reads the state file, parses it, takes the payload's own `windowSec` (60 when absent or unusable) as the window, and compares the file's mtime against twice that window (`FRESHNESS_WINDOWS = 2`). Fresh → the handler answers 200, first applying the roll overlay below and otherwise sending the file's bytes verbatim; anything the gate cannot prove fresh — missing, unreadable, not a JSON object, or too old — returns `undefined` and the handler answers 503 stale. Every failure path is a caught `undefined`: the gate never throws into a request.
+
+### Rolling-readout overlay (`event-loop-roll-1213`)
+
+Only after the state file passed its freshness gate does the handler look at `<dsh-home>/event-loop-roll.json`, the sampler's independent micro file rewritten every second with the previous **1 s staircase bucket** (non-overlapping, no trailing re-compute — an extreme sticks for at most one write; eventloop-display-1s-1214) values of the seven display fields. The overlay copies `at` / `p50` / `p99` / `max` / `mean` / `light` / `dataMs` onto keys the state payload already has (so the 16-key shape and its key order survive), sets `windowSec` to `DISPLAY_WINDOW_SEC` (1 — the label names the window the shown numbers come from; every stale path falls through earlier and keeps the state's own 60), and re-serializes; it applies only when all four checks pass — plain JSON object, mtime within `ROLL_FRESH_MS` (5 000 ms), numeric `at`, `light` ∈ {`green`,`yellow`,`red`,`gray`}. Any other outcome (missing, unreadable, unparseable, stale, malformed) returns the state bytes unchanged, and the whole leg sits inside one `try`/`catch` — no roll failure can produce a 5xx or a thrown request. The state file's own 60 s window accounting and its `history` / `attribution` / `events` blocks are never touched by the overlay: only the seven display fields and the `windowSec` label move, which is what lets the pill and the card show a ≤5 s-old reading while the design §二 judgment values stay pinned to their 250 / 2000 thresholds and the accounting window stays 60 s.
 
 ### Response shape contract
 
-`EventLoopState` (exported types) documents the payload byte-for-byte what the external sampler writes: `at`, `windowSec`, `p50`, `p99`, `max`, `mean`, `elu`, `light`, `consecutiveOver`, `consecutiveNormal`, `overWindows`, `history`, `attribution`, `unattributed`, `events`. The client's `parseEventLoop` guards the load-bearing keys and drops anything malformed to `null`; an empty `attribution` array renders the health card's table with only its gray unattributed row, and `elu` carries the external CPU% proxy (labeled「进程外代理」in all eight locales, ruling 2026-11-24).
+`EventLoopState` (exported types) documents the payload byte-for-byte what the external sampler writes: `at`, `windowSec`, `p50`, `p99`, `max`, `mean`, `elu`, `light`, `dataMs`, `consecutiveOver`, `consecutiveNormal`, `overWindows`, `history`, `attribution`, `unattributed`, `events`. When a fresh roll applies, the seven display keys (`at`, `p50`, `p99`, `max`, `mean`, `light`, `dataMs`) carry the rolling values instead of the last completed window's — same keys, same types, key order intact, everything else still the state file's own. The no-data face (`eventloop-nodata-lamp-1129`) carries `dataMs: null` + `light: 'gray'` with null `p50`/`p99`/`max`/`mean` for that window — 读不到数 is its own state, never folded into a fake delay. The client's `parseEventLoop` guards the load-bearing keys and drops anything malformed to `null`; an empty `attribution` array renders the health card's table with only its gray unattributed row, and `elu` carries the external CPU% proxy (labeled「进程外代理」in all eight locales, ruling 2026-11-24).
 
 ### Source map
 
 | File | Role |
 | --- | --- |
 | `src/index.ts` | The whole shell: config schema (historical keys retained, only `disable` effective), the freshness gate, and the fenced probe route. |
-| `tests/` | Thin-shell contract: fresh 200 byte pass-through with the full shape, stale/missing/malformed 503, fence 403, method 405, `disable` quiet absence, judgment-value zero-change pins. |
+| `tests/` | Thin-shell contract: fresh 200 with the full shape (verbatim when no roll applies, the seven display fields overlaid from a fresh roll while the state-only fields and the key order stay put), stale/missing/malformed state 503, missing/stale/malformed roll → verbatim 200, fence 403, method 405, `disable` quiet absence, judgment-value zero-change pins. |
 
 `src/overshoot.ts` (slice-overshoot registry) and `src/signature.ts` (loop-report-sign-1123 output scheme) were deleted with the internal watch; all four slice points — the three cooperative-yield checks (`list` / `migration` / `zstd`) and the 15 s heartbeat sweep (`sweep`, added by stall-rootcause-1123) — keep their host logic and no longer book overshoot, so `SESSION_SWEEP_ATTRIBUTION_BUDGET_MS` survives in session-controller only as the documented scale marker.
 
@@ -107,8 +112,8 @@ No direct invalidation: the package contributes no request tokens and never muta
 These limits define where the shell stops answering. They are current package constraints, not a backlog.
 
 - **The probe answers 503 until the external sampler starts writing the state file** — after this shell lands and dsh web restarts (restart is always a human step), the settings card shows its unavailable line and the frame pill shows no face until the sampler ships its first fresh file; that transition window is the design's quiet absence, not a regression of the face logic.
-- **The shell computes nothing** — `p50`/`p99`/`max`/`elu`/`light`/`history`/`attribution`/`events` are exactly what the file carries; a well-formed JSON object with wrong field values passes through (the client's shape guard is the second line of defense, dropping it to an absent face).
-- **Freshness granularity is the sampler's window** — the file's mtime is the writer's liveness signal, so the card carries at least the design's 60 s lag by construction (unchanged from the in-process watch's window semantics).
+- **The shell computes nothing** — `p50`/`p99`/`max`/`elu`/`light`/`history`/`attribution`/`events` are exactly what the files carry (the state file, plus the roll's seven display fields when it is fresh); a well-formed JSON object with wrong field values passes through (the client's shape guard is the second line of defense, dropping it to an absent face).
+- **Freshness is two-tier** — the state file's mtime is still the writer's liveness signal, so the *accounting* blocks (`history` / `attribution` / `events` / streak counters) keep the design's 60 s window granularity by construction; the seven *display* fields ride the roll file instead, so a fresh roll means the pill and card read at most `ROLL_FRESH_MS` (5 s) old. With no roll file (older sampler, roll writer dead) the answer degrades to the plain state file and its 60 s lag — a freshness loss, never a broken face.
 - **`windowSec` / `p99WarnMs` / `maxBadMs` are inert here** — profiles may keep setting them without error, but only the external sampler reads them; changing them in a profile changes nothing until the sampler is configured to match.
 
 <a id="dev-note"></a>

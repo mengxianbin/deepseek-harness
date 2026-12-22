@@ -37,6 +37,8 @@ Fixed approval questions use the same pending-question and answer channel, and a
 
 Each answered batch appears once in a right-aligned user-style bubble after its answer is recorded, for native and PTC blocking questions and late replies. The bubble shows every question above its selected choices and custom answer, uses lighter question text, and stays visible when process groups or the containing Turn are folded. A blocking-question answer bubble does not prevent completed work steps from collapsing. Late replies admitted after the opening step are interleaved Turn inputs and keep that Turn open. Each bubble separates the process runs before and after its recorded answer. Unanswered questions remain in the answer surface and tool row.
 
+A late reply steered into the inbox shows its bubble as soon as the durable splice records it, without waiting for the step boundary that commits its `user/message` — the queued projection folds the `next-step` inbox splices, presents the newest uncommitted reply with the settled renderer's payload, keeps it visible through the claim, and lets the boundary hand the bubble to the settled record in the same batch, so the conversation never shows two bubbles and a reply withdrawn before admission never replays from history.
+
 A question that already settled closes its surface — there is no read-only card. The tool call row keeps the recorded answers as its `ask.answered` summary, and only a still-answerable call earns a reopen button; the summary never opens a card.
 
 ### The plan-review card

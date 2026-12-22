@@ -389,13 +389,19 @@ export class InputHub implements SessionInputResolver {
    * so there is exactly one path; a refused or failed prompt is an ordinary
    * prompt failure (banner via promptError, draft kept in the composer).
    *
-   * ask-native-input-1128: a plain text send while a question owns the Session
+   * ask-native-input-1128: a plain send while a question owns the Session
    * is diverted into that question's BAD_ANSWER batch instead of the message
-   * channel — sending IS answering. Attachments have no BAD_ANSWER mapping,
-   * so a send that carries them keeps its ordinary message path (the question
-   * stays pending and answerable).
+   * channel — sending IS answering. A send that also carries attachments is
+   * ONE message: the serialized attachments travel into the answer itself
+   * (ask-answer-attachments-1216), so the carrier of the answer text carries
+   * the attachment content blocks too and no ordinary message follows — the
+   * presentation matches an ordinary message with attachments, attachment row
+   * and content in the same bubble. A blank draft (an attachments-only send)
+   * settles the question as skipped instead of parking the send behind an
+   * open card. Assembly stays on the provider's side — this face only says
+   * where the text goes.
    */
-  private sink(
+  private async sink(
     session: SessionFace,
     text: string,
     attachmentIds: readonly DraftAttachmentId[],
@@ -407,10 +413,23 @@ export class InputHub implements SessionInputResolver {
       return session.prompt([], mode, signal).then(result => result.ok ? { kind: 'success' } : { kind: 'error' })
     }
     const answer = text.trim()
-    if (attachmentIds.length === 0 && answer !== '') {
-      const divert = this.rootCtx.get('questionAnswerSink')?.answer(session.sessionId, answer)
+    if (answer !== '' || attachmentIds.length > 0) {
+      // Serialize the draft's attachments before the divert
+      // (ask-attach-producer-1212) so the sink can record them on the receipt;
+      // a failure here throws before any answer is settled — no half-recorded
+      // reply. The serialized parts travel INTO the answer (ask-answer-
+      // attachments-1216): encoded images and file-upload receipts the Host
+      // resolves and admits onto the message that carries the answer text, so
+      // no ordinary message follows this send.
+      const serialized = attachmentIds.length > 0
+        ? (await this.conversation().serializeDraftAttachments(attachmentIds)).attachments
+        : undefined
+      const divert = this.rootCtx.get('questionAnswerSink')?.answer(session.sessionId, answer, serialized)
       if (divert !== undefined) {
-        return divert.then(outcome => outcome ?? this.send(session, text, attachmentIds, mode, signal, accept))
+        const outcome = await divert
+        // Error or success alike: the divert settled the question with this
+        // send, attachments included — there is no second message to send.
+        if (outcome !== null) return outcome
       }
     }
     return this.send(session, text, attachmentIds, mode, signal, accept)

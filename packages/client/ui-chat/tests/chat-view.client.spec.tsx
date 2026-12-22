@@ -683,15 +683,22 @@ function turnProcessControl(container: HTMLElement): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('[data-turn-process]')
 }
 
+/** The control's text with the turn number badge removed, for whole-text assertions. */
+function withoutTurnBadge(control: HTMLElement): string {
+  const badge = control.querySelector('[data-turn-badge]')?.textContent
+  const text = control.textContent ?? ''
+  return badge !== undefined && badge !== '' ? text.replace(badge, '') : text
+}
+
 /**
- * The control's duration/status label with the recorded window clock removed,
- * so label assertions keep pinning the whole label while the clock keeps its
- * own dedicated cases.
+ * The control's duration/status label with the recorded window clock and the
+ * turn number badge removed, so label assertions keep pinning the whole label
+ * while the clock and badge keep their own dedicated cases.
  */
 function controlWindowLabel(control: HTMLElement | null): string | null {
   if (control === null) return null
   const clock = control.querySelector('[data-turn-process-window]')
-  return (control.textContent ?? '').replace(clock?.textContent ?? '', '')
+  return withoutTurnBadge(control).replace(clock?.textContent ?? '', '')
 }
 
 function runningContent(container: HTMLElement): HTMLElement | null {
@@ -2372,6 +2379,37 @@ describe('ChatView', () => {
     expect(flow()).toEqual(['s1', 's2', 'next', 'title', 'status'])
   })
 
+  // echo-order-1213: the opening prompt's Inbox row is consumed by turn/start long before its
+  // durable message lands (compaction / slow admission), so the prompt survives only as a local
+  // echo while a later steer still holds its next-step Inbox row. Bucketing the Inbox rows ahead
+  // of every unmatched echo then renders the later steer above the earlier prompt (2026-12-13
+  // 用户截图：22:50 压在 22:49 之上) even though both clocks say the prompt came first.
+  it('keeps an earlier opening echo above a later steer that still holds its Inbox row (echo-order-1213)', () => {
+    const opening = {
+      requestId: 'opening' as never, placement: 'transcript' as const,
+      time: 1_000, text: 'first prompt', attachments: [],
+    }
+    const steer = {
+      requestId: 'steer' as never, placement: 'steering' as const,
+      time: 2_000, text: 'later steer', attachments: [],
+    }
+    const inbox: InboxState = { 'next-turn': [], 'next-step': [{
+      id: 'steer-occurrence' as never, role: 'user',
+      source: { kind: 'user', rpcId: 'steer' as never },
+      content: [{ type: 'text', text: 'later steer' }],
+    }] }
+    const h = makeHarness({}, { running: true, pendingSubmissions: [opening, steer], testInbox: inbox })
+    const view = render(<h.ChatView {...h.props} />)
+    const flow = () => [...view.container.querySelectorAll<HTMLElement>(
+      '[data-submission-echo], [data-chat-running]',
+    )].map(element => element.hasAttribute('data-chat-running') ? 'status'
+      : element.textContent?.includes(opening.text) ? 'opening' : 'steer')
+    expect(flow()).toEqual(['opening', 'status', 'steer'])
+    // One bubble per message: the Inbox row never doubles the local echo.
+    expect(view.getAllByText(opening.text)).toHaveLength(1)
+    expect(view.getAllByText(steer.text)).toHaveLength(1)
+  })
+
   it('keeps the rest of a stopped Turn\'s claim as echoes after the empty control as its rows become durable', () => {
     const local = (requestId: string, placement: 'steering' | 'transcript', text: string) => ({
       requestId: requestId as never, placement, time: 1_000, text, attachments: [],
@@ -2916,7 +2954,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 6]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成，用时 4秒/u })
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.getAttribute('data-turn-process-tool-calls')).toBe('1')
     expect(toggle.getAttribute('data-turn-process-messages')).toBe('1')
@@ -2943,12 +2981,12 @@ describe('ChatView', () => {
     expect(members.map(member => member.getAttribute('hidden'))).toEqual([null, null])
 
     act(() => { h.set({ nodes: [user(1, 'question'), first] }) })
-    expect(view.getByRole('button', { name: /^已完成，用时 4秒/u }).getAttribute('aria-expanded')).toBe('false')
+    expect(view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u }).getAttribute('aria-expanded')).toBe('false')
     expect(view.getByText('earlier reply').closest('[hidden]')).toBeNull()
     act(() => { h.set({
       nodes: [user(1, 'question'), first, toolResult(3, 'a'), toolResult(4, 'b', 'subagent'), second],
     }) })
-    const renewedToggle = view.getByRole('button', { name: /^已完成，用时 4秒/u })
+    const renewedToggle = view.getByRole('button', { name: /^第 1 轮已完成，用时 4秒/u })
     expect(renewedToggle.getAttribute('aria-expanded')).toBe('true')
     expect(reasoning()).toBeNull()
   })
@@ -3071,7 +3109,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 4]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成/u }) as HTMLButtonElement
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成/u }) as HTMLButtonElement
     const members = [...view.container.querySelectorAll<HTMLElement>('[data-turn-process-member]')]
 
     expect(toggle.disabled).toBe(false)
@@ -3158,6 +3196,12 @@ describe('ChatView', () => {
     })
     const view = render(<h.ChatView {...h.props} />)
     expect(turnProcessControl(view.container)).toBeNull()
+    // Turn number anchor renders alone while the Turn runs (turn-badge-render-1212).
+    const runningBadge = view.container.querySelector<HTMLElement>('[data-turn-badge="1"]')!
+    expect(runningBadge).not.toBeNull()
+    expect(runningBadge.textContent).toBe(h.props.t('message.turnProcess.number', { turn: 1 }))
+    expect(runningBadge.closest('[data-chat-flow-kind="turn-process"]')).not.toBeNull()
+    expect(runningBadge.parentElement?.hasAttribute('data-turn-process')).toBe(false)
     expect(runningContent(view.container)?.textContent).toMatch(/^深度求索中，用时 \d+秒 ···$/)
     const processRow = view.getByText('inspect').closest('[data-chat-flow-kind="assistant-step"]') as HTMLElement
     expect(processRow.getAttribute('hidden')).toBeNull()
@@ -3172,6 +3216,8 @@ describe('ChatView', () => {
     })
     const toggle = turnProcessControl(view.container)!
     expect(runningContent(view.container)).toBeNull()
+    expect(toggle.querySelector('[data-turn-badge]')?.textContent)
+      .toBe(h.props.t('message.turnProcess.number', { turn: 1 }))
     expect(controlWindowLabel(toggle)).toBe('已完成，用时 5秒')
     expect(toggle.disabled).toBe(false)
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -3246,7 +3292,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 4]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: /^已完成/u })
+    const toggle = view.getByRole('button', { name: /^第 1 轮已完成/u })
     const reasoning = view.container.querySelector<HTMLElement>('[data-turn-process-inline]')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(reasoning?.getAttribute('hidden')).toBe('until-found')
@@ -3413,7 +3459,9 @@ describe('ChatView', () => {
     const h = makeHarness({ chat: snapshot, hasMore: true })
     if (grouped) h.setGrouped(groups)
     const view = render(<h.ChatView {...h.props} />)
-    const toggle = view.getByRole('button', { name: new RegExp('^' + h.props.t('message.turnProcess.worked')) })
+    const toggle = view.getByRole('button', {
+      name: new RegExp('^' + h.props.t('message.turnProcess.number', { turn: 1 }) + h.props.t('message.turnProcess.worked')),
+    })
     let row = view.container.querySelector<HTMLElement>('[data-chat-node-key="fixture:tool:partial"]')!
     let group = view.container.querySelector<HTMLElement>('[data-chat-group-key]')
     for (const mode of ['compact', 'standard', 'detailed'] as const) {
@@ -3762,7 +3810,7 @@ describe('ChatView', () => {
     }) })
     const view = render(<h.ChatView {...h.props} />)
     const control = turnProcessControl(view.container)!
-    expect(control.textContent).toBe(
+    expect(withoutTurnBadge(control)).toBe(
       `已停止 ${formatMessageClock(0, h.props.t)} → ${formatMessageClock(400_000, h.props.t)}`,
     )
   })
@@ -3778,7 +3826,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const control = turnProcessControl(view.container)!
     expect(control.textContent).not.toContain(' → ')
-    expect(control.textContent).toBe(`已完成 ${formatMessageClock(3_000, h.props.t)}`)
+    expect(withoutTurnBadge(control)).toBe(`已完成 ${formatMessageClock(3_000, h.props.t)}`)
   })
 
   it('stamps the always-visible row clock at the row head', () => {

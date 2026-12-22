@@ -675,12 +675,12 @@ describe('QueueDock', () => {
     })
   })
 
-  it('strictly steers complete row content only while the agent is running', async () => {
-    const running = snapshotWith([row('i-steer', null, 'image [image]')])
-    const source = liveSession(running)
+  it('steers complete row content while running and stays steerable when idle', async () => {
+    const base = snapshotWith([row('i-steer', null, 'image [image]')])
+    const source = liveSession(base)
     const updateQueue = vi.fn(() => Promise.resolve())
     const rendered = render(
-      <QueueDock {...kitFor(running, { updateQueue })} useSession={source.useSession} useProjection={source.useProjection} />,
+      <QueueDock {...kitFor(base, { updateQueue })} useSession={source.useSession} useProjection={source.useProjection} />,
     )
 
     const button = rendered.getByLabelText('插话发送')
@@ -690,9 +690,12 @@ describe('QueueDock', () => {
       expect(updateQueue).toHaveBeenCalledWith(iid('i-steer'), { kind: 'steer' })
     })
 
-    act(() => { source.push({ ...running, running: false }) })
-    expect(rendered.getByLabelText('插话发送')).toHaveProperty('disabled', true)
-    expect(rendered.getByLabelText('插话发送').getAttribute('title')).toBe('仅运行中可插话发送')
+    // steer-superset-1130: idle keeps the row steerable — no running gate
+    // and no unavailable title.
+    act(() => { source.push({ ...base, running: false }) })
+    const idleButton = rendered.getByLabelText('插话发送')
+    expect(idleButton).toHaveProperty('disabled', false)
+    expect(idleButton.getAttribute('title')).toBeNull()
   })
 
   it('renders ordinary queue actions for a continuable child', () => {

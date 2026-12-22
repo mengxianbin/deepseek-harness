@@ -2,8 +2,9 @@
  * The `ctx.jobs` client service: reference-counted streams over the `job`
  * namespace — one `job.list` roster stream per watched session and one
  * `job.follow` stream per observed job — so overlapping viewers share a
- * stream, rosters resume whole after a reconnect, and observations resume
- * from the model's cursor, plus the human kill passthrough over `job.kill`.
+ * stream, rosters resume whole after a reconnect and reopen for their
+ * watchers when a generation dies, and observations resume from the model's
+ * cursor, plus the human kill passthrough over `job.kill`.
  * @module @deepseek-ai/dsh-api-job-controller/client/service
  */
 
@@ -14,6 +15,11 @@ import type { JobId } from '@deepseek-ai/dsh-jobs/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { JobKillRequest, JobKillValue, JobFollowFrame, JobFollowRequest, JobListFrame, JobListRequest } from '../types.ts'
 import type { ClientJobsModel, JobsSource } from './model.ts'
+
+/** First reopen delay after a watched roster generation dies, in milliseconds. */
+const ROWS_REOPEN_BASE_MS = 1_000
+/** Ceiling for the doubling roster reopen delay, in milliseconds. */
+const ROWS_REOPEN_MAX_MS = 30_000
 
 /** The generated `job` namespace face the stream runners drive. */
 export interface JobRemote {
@@ -51,7 +57,9 @@ export interface IJobs {
   readonly state: JobsSource
   /**
    * Keep one session's roster current; reference-counted, so two watchers of
-   * the same session share one stream and the rows leave with the last.
+   * the same session share one stream and the rows leave with the last. A
+   * generation that dies terminally reopens for the watchers still holding
+   * the entry, so a Host restart heals without a remount.
    * @param sessionId - the session whose visible jobs to mirror.
    * @returns stop function releasing this watcher's reference.
    */
@@ -186,37 +194,67 @@ export class ClientJobs extends Service implements IJobs {
 
   private startRows(sessionId: SessionId): StreamEntry {
     const name = `job rows ${String(sessionId)}`
-    const stream = this.remote.$stream<JobListFrame>({
-      name,
-      open: signal => this.remote.job.list({ sessionId }, signal),
-      // The roster has no natural end while it is watched: an end after the
-      // first frame is a carrier interruption (a Host reload closes the
-      // generation) and the next generation's whole set loses nothing. An end
-      // before the first frame is terminal.
-      ended: accepted => accepted
-        ? new RemoteStreamCarrierError(`${name} ended before release`)
-        : new Error(`${name} ended before its first frame`),
-    })
+    // The live generation, undefined while a failed roster waits out its
+    // reopen delay: the releaser then disposes nothing and cancels the
+    // pending reopen instead.
+    let generation: { dispose: () => Promise<void> } | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let failures = 0
     const entry: StreamEntry = {
       refs: 1,
       stopped: false,
-      dispose: () => stream.dispose(),
-    }
-    void (async () => {
-      try {
-        for await (const item of stream) {
-          this.model.rowsReplaced(sessionId, item.value.jobs)
-          item.accept()
+      dispose: () => {
+        if (retry !== undefined) {
+          clearTimeout(retry)
+          retry = undefined
         }
-      } catch {
-        // A terminal stream failure leaves nothing current to show; the model
-        // drops the roster rather than keeping a stale set on screen.
-        if (!entry.stopped) this.model.rowsDropped(sessionId)
-      } finally {
-        entry.stopped = true
-        void entry.dispose()
-      }
-    })()
+        return generation?.dispose() ?? Promise.resolve()
+      },
+    }
+    const reopen = (): void => {
+      const stream = this.remote.$stream<JobListFrame>({
+        name,
+        open: signal => this.remote.job.list({ sessionId }, signal),
+        // The roster has no natural end while it is watched: an end after the
+        // first frame is a carrier interruption (a Host reload closes the
+        // generation) and the next generation's whole set loses nothing. An end
+        // before the first frame kills this generation only — the supervisor
+        // below reopens it for the watchers still holding the entry.
+        ended: accepted => accepted
+          ? new RemoteStreamCarrierError(`${name} ended before release`)
+          : new Error(`${name} ended before its first frame`),
+      })
+      generation = stream
+      void (async () => {
+        try {
+          for await (const item of stream) {
+            this.model.rowsReplaced(sessionId, item.value.jobs)
+            item.accept()
+            failures = 0
+          }
+        } catch {
+          // Both a thrown failure and a silent end leave the set stale; the
+          // survivor path below drops it and reopens — a stopped entry is the
+          // releaser's or the unload disposer's, and it already owns the clear.
+          if (entry.stopped) return
+        } finally {
+          void stream.dispose()
+        }
+        // A watched roster survives its generations: drop the stale set and
+        // reopen for the watchers still holding the entry. The delay doubles
+        // while generations keep dying before a frame and resets on the first
+        // frame of a healthy one; the releaser's dispose cancels a pending wait.
+        if (entry.stopped) return
+        this.model.rowsDropped(sessionId)
+        failures += 1
+        const delay = Math.min(ROWS_REOPEN_BASE_MS * 2 ** (failures - 1), ROWS_REOPEN_MAX_MS)
+        retry = setTimeout(() => {
+          retry = undefined
+          reopen()
+        }, delay)
+      })()
+    }
+    reopen()
     return entry
   }
 

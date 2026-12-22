@@ -207,7 +207,27 @@ export function ChatView({
       local.delete(source.rpcId)
       return [submission]
     })
-    return [...pending, ...local.values()]
+    // The Inbox rows keep their claim order; an unmatched echo joins them by send time.
+    // A prompt whose Inbox row the turn claim already consumed survives only as an echo
+    // while a later steer still holds its next-step row (the durable message can trail by
+    // minutes behind a compaction), so bucketing every Inbox row ahead of every echo puts
+    // the later steer above the earlier prompt — the clocks disagree with the pixels
+    // (echo-order-1213). A Host-only row carries no clock: it leads, exactly as before,
+    // and no echo is inserted ahead of it.
+    const echoes = [...local.values()].sort((left, right) => left.time - right.time)
+    const merged: PendingInput[] = []
+    let echo = echoes.shift()
+    for (const row of pending) {
+      const clock = 'requestId' in row ? row.time : undefined
+      while (echo !== undefined && clock !== undefined && echo.time < clock) {
+        merged.push(echo); echo = echoes.shift()
+      }
+      merged.push(row)
+    }
+    while (echo !== undefined) {
+      merged.push(echo); echo = echoes.shift()
+    }
+    return merged
   }, [inboxSteering, pendingSubmissions, visibleSubmissions])
   const deferCollapse = deferCompletedTurns
     && !pendingInputs.some(item => 'requestId' in item && item.placement === 'transcript')

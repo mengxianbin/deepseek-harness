@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import UserQuestionService, {
@@ -11,6 +11,7 @@ import UserQuestionService, {
   type AskUserQuestionRequest,
 } from '@deepseek-ai/dsh-user-questions'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { AdmittedPromptContentPart, AttachmentAdmissionPart, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { createToolResultMessage, createUserMessage, type ToolCallId, type ToolSchema, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, type SessionId, SESSION_FORMAT_VERSION, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
@@ -51,6 +52,7 @@ function stubAgent(id: string, delegationDepth = 0, origin?: 'subagent'): Agent 
 describe('UserQuestionService', () => {
   it('delegates ask requests to the registered provider', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = provider('yes')
     registerAnswerer(ctx, p)
@@ -64,6 +66,7 @@ describe('UserQuestionService', () => {
 
   it('rejects ask requests when no provider is registered', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
 
     await expect(ctx.userQuestions.ask({ questions: [{ id: 'confirm', question: 'Proceed?' }] }))
@@ -72,6 +75,7 @@ describe('UserQuestionService', () => {
 
   it('registers providers with HMR-safe disposal', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = provider()
     const dispose = registerAnswerer(ctx, p)
@@ -87,6 +91,7 @@ describe('UserQuestionService', () => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     // An answerer that hands every request onward — the delegate-to-nowhere
     // shape of a page reload or client rebuild once it unregisters.
@@ -105,6 +110,7 @@ describe('UserQuestionService', () => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const controller = new AbortController()
 
@@ -125,6 +131,7 @@ describe('UserQuestionService', () => {
 
   it('delegates through composed answerers', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const delegated = vi.fn()
     ctx.on('user-questions/request', (_request, next) => {
@@ -142,6 +149,7 @@ describe('UserQuestionService', () => {
 
   it('fails before reaching the provider when the signal is already aborted', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [{ id: 'confirm', selected: ['too late'] }] })) }
     registerAnswerer(ctx, p)
@@ -155,6 +163,7 @@ describe('UserQuestionService', () => {
 
   it('normalizes an in-flight signal cancellation to ASK_ABORTED', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const pending = Promise.withResolvers<never>()
     registerAnswerer(ctx, { ask: () => pending.promise })
@@ -177,6 +186,7 @@ describe('UserQuestionService', () => {
 
   it('preserves a domain rejection when its provider also aborts the signal', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const controller = new AbortController()
     const cancelled = new UserQuestionError('the user cancelled ask_user_question', 'ASK_CANCELLED')
@@ -195,6 +205,7 @@ describe('UserQuestionService', () => {
 
   it('restores a transported provider rejection to UserQuestionError', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const transported = Object.assign(new Error('the user cancelled ask_user_question'), {
       name: 'UserQuestionError',
@@ -225,6 +236,7 @@ describe('UserQuestionService', () => {
     ['a non-Error rejection', { name: 'UserQuestionError', code: 'ASK_CANCELLED' }, 'the user-questions answerer failed before the user answered'],
   ])('classifies %s from the provider as PROVIDER_ERROR', async (_label, rejection, message) => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     registerAnswerer(ctx, { ask: vi.fn().mockRejectedValue(rejection) })
 
@@ -237,6 +249,7 @@ describe('UserQuestionService', () => {
 
   it('rejects empty question batches before reaching the provider', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -250,6 +263,7 @@ describe('UserQuestionService', () => {
     const ctx = new Context()
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -273,6 +287,7 @@ describe('UserQuestionService', () => {
     const ctx = new Context()
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = provider('yes')
     registerAnswerer(ctx, p)
@@ -289,6 +304,7 @@ describe('UserQuestionService', () => {
 
   it('rejects a supplied agent when no live registry can attest it', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -304,6 +320,7 @@ describe('UserQuestionService', () => {
     const ctx = new Context()
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -319,6 +336,7 @@ describe('UserQuestionService', () => {
 
   it('restores a transported UserQuestionError to the public error class', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const transported = Object.assign(new Error('the user cancelled ask_user_question'), {
       name: 'UserQuestionError',
@@ -338,6 +356,7 @@ describe('UserQuestionService', () => {
 
   it('preserves a coded provider rejection outside the UserQuestionError taxonomy', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const failure = new HarnessError('provider failed', 'PROVIDER_OFFLINE')
     registerAnswerer(ctx, { ask: () => Promise.reject(failure) })
@@ -349,6 +368,7 @@ describe('UserQuestionService', () => {
 
   it('rejects an intent whose approve label names none of its own options', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -370,6 +390,7 @@ describe('UserQuestionService', () => {
 
   it('rejects a plan-review intent on a question carrying no plan to review', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = { ask: vi.fn(async () => ({ answers: [] })) }
     registerAnswerer(ctx, p)
@@ -389,6 +410,7 @@ describe('UserQuestionService', () => {
 
   it('passes an intent through once its approve label names an offered option', async () => {
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = provider('Approve')
     registerAnswerer(ctx, p)
@@ -446,6 +468,7 @@ async function timedContext(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
+  provideAttachments(ctx)
   await ctx.plugin(UserQuestionService)
   return ctx
 }
@@ -453,9 +476,42 @@ async function timedContext(): Promise<Context> {
 const timedQuestions = [{ id: 'scope', question: 'Which scope?', options: [{ label: 'Tool only' }] }]
 const timedCallId = brandString<ToolCallId>('ask-timed')
 
+/**
+ * The attachment and staged-receipt seams the seam now reaches
+ * (ask-answer-attachments-1216). A faithful stand-in for admission: text and
+ * durable file references pass through, an encoded image comes back as a
+ * durable reference — the shape the reply message records. Only the receipt
+ * these specs stage resolves, to the durable file its upload stored.
+ */
+function provideAttachments(ctx: Context): void {
+  ctx.provide('fileUploads', {
+    resolve: (_agent: unknown, receiptId: string) => receiptId === 'staged-1'
+      ? { type: 'file' as const, attachment: { attachmentId: 'file-1' as never, name: 'notes.md', bytes: 5 } }
+      : undefined,
+  } as never)
+  ctx.provide('attachments', {
+    admitPromptContent: async (content: readonly AttachmentAdmissionPart[]): Promise<AdmittedPromptContentPart[]> =>
+      content.map((part): AdmittedPromptContentPart => {
+        if (part.type === 'text' || part.type === 'file') return part
+        if ('attachment' in part) return { type: 'image', attachment: part.attachment }
+        return {
+          type: 'image',
+          attachment: {
+            attachmentId: 'admitted-image' as ImageAttachmentRef['attachmentId'],
+            mediaType: part.mediaType,
+            bytes: Buffer.byteLength(part.data, 'base64'),
+            width: 1,
+            height: 1,
+          },
+        }
+      }),
+  } as never)
+}
+
+/** The model-facing envelope of a reply: the message's FIRST text block (ask-answer-attachments-1216). */
 function replyText(message: UserMessage): unknown {
-  const block = message.content[0]
-  if (block === undefined || block.type !== 'text') throw new Error('expected a text reply')
+  const block = message.content.find(item => item.type === 'text')
+  if (block === undefined) throw new Error('expected a text reply')
   return JSON.parse(block.text)
 }
 
@@ -697,7 +753,7 @@ describe('late replies', () => {
     continueInLog(agent, timedCallId)
     const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
 
     expect(agent.steer).toHaveBeenCalledOnce()
     const steered = agent.steer.mock.calls[0]![0]
@@ -708,7 +764,120 @@ describe('late replies', () => {
     })
     agent.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [steered] })
     agent.session.append('user/message', steered, { surfaceOp: 'append' })
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(false)
+    await ctx.fiber.dispose()
+  })
+
+  it('materializes attachment sources onto the recorded answer (ask-attach-producer-1212)', async () => {
+    const reportDir = await mkdtemp(join(tmpdir(), 'ask-attach-spec-'))
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
+    await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
+    const agent = liveAgent('late-attach')
+    ctx.agents.enter(agent)
+    askInLog(agent, timedCallId)
+    continueInLog(agent, timedCallId)
+    const batch: AskUserQuestionAnswer = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
+    const bytes = Buffer.from('89504e470d0a1a0a-cafe-attach-bytes', 'utf8')
+    const source = { type: 'image' as const, mediaType: 'image/png' as const, data: bytes.toString('base64'), name: 'shot.png' }
+
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch, [source])).resolves.toBe(true)
+
+    // The recorded envelope carries the host-materialized attachment; the
+    // incoming batch object itself is never mutated and no source bytes leak
+    // into the record.
+    const steered = agent.steer.mock.calls[0]![0]
+    const envelope = replyText(steered) as {
+      answers: { attachments?: { path: string; name?: string; mimeType?: string }[] }[]
+    }
+    const [attachment] = envelope.answers[0]?.attachments ?? []
+    expect(attachment).toBeDefined()
+    const path = attachment!.path
+    expect(isAbsolute(path)).toBe(true)
+    expect(path.startsWith(join(reportDir, String(agent.session.id)))).toBe(true)
+    expect(attachment!.mimeType).toBe('image/png')
+    expect(attachment!.name).toBe('shot.png')
+    expect(await readFile(path)).toEqual(bytes)
+    expect(batch.answers[0]?.attachments).toBeUndefined()
+    expect(JSON.stringify(envelope.answers)).not.toContain(bytes.toString('base64'))
+    await ctx.fiber.dispose()
+  })
+
+  it('admits the answer content into the reply message that carries the envelope (ask-answer-attachments-1216)', async () => {
+    const reportDir = await mkdtemp(join(tmpdir(), 'ask-content-spec-'))
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
+    await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
+    const agent = liveAgent('late-answer-content')
+    ctx.agents.enter(agent)
+    askInLog(agent, timedCallId)
+    continueInLog(agent, timedCallId)
+    const content = [
+      { type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=', name: 'shot.png' },
+      { type: 'file' as const, receiptId: 'staged-1' },
+    ]
+    const batch: AskUserQuestionAnswer = {
+      answers: [{ id: 'scope', selected: ['Tool only'] }],
+      content,
+    }
+
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
+
+    // ONE message: the admitted attachment blocks and the envelope travel
+    // together, in ordinary message order (attachments first, text last).
+    const steered = agent.steer.mock.calls[0]![0]
+    expect(steered.content.map(item => item.type)).toEqual(['image', 'file', 'text'])
+    expect(steered.content[0]).toMatchObject({ type: 'image', attachment: { attachmentId: 'admitted-image' } })
+    expect(steered.content[1]).toEqual({
+      type: 'file', attachment: { attachmentId: 'file-1', name: 'notes.md', bytes: 5 },
+    })
+    // The envelope is the message's only text block and never carries `content`.
+    expect(replyText(steered)).toEqual({
+      kind: 'answer_to_pending_question', tool: 'ask_user_question', callId: timedCallId,
+      questions: timedQuestions, answers: batch.answers,
+    })
+    const text = (steered.content[2] as { type: 'text'; text: string }).text
+    expect(text).not.toContain('"content"')
+    expect(text).not.toContain('aGVsbG8=')
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses attachment sources on a batch that is not exactly one question (ask-attach-producer-1212)', async () => {
+    const reportDir = await mkdtemp(join(tmpdir(), 'ask-attach-spec-'))
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    provideAttachments(ctx)
+    await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
+    const agent = liveAgent('late-attach-multi')
+    ctx.agents.enter(agent)
+    const multiQuestions = [...timedQuestions, { id: 'extra', question: 'More?', options: [{ label: 'yes' }] }]
+    agent.session.append('turn/start', { turn: 1 })
+    agent.session.append('step/start', { turn: 1, step: 1 })
+    agent.session.append('request/header', {
+      header: { config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' }, tools: [timedToolSchema] },
+      reason: 'initial',
+    })
+    agent.session.append('tool/call', {
+      turn: 1, step: 1, callId: timedCallId, name: 'ask_user_question',
+      arguments: JSON.stringify({ questions: multiQuestions }),
+    })
+    continueInLog(agent, timedCallId)
+    const batch = {
+      answers: [
+        { id: 'scope', selected: ['Tool only'] },
+        { id: 'extra', selected: ['yes'] },
+      ],
+    }
+    const source = { type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=' }
+
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch, [source]))
+      .rejects.toThrow(expect.objectContaining({ code: 'BAD_ANSWER' }))
+    expect(agent.steer).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
 
@@ -726,8 +895,8 @@ describe('late replies', () => {
     continueInLog(agent, secondCallId)
     const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
 
-    expect(ctx.userQuestions.answer(agent, secondCallId, batch)).toBe(true)
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, secondCallId, batch)).resolves.toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     expect(agent.queuedMessages.map(message => message.source)).toEqual([
       { kind: 'user-question-reply', callId: secondCallId, outcome: 'answered' },
       { kind: 'user-question-reply', callId: timedCallId, outcome: 'answered' },
@@ -744,15 +913,15 @@ describe('late replies', () => {
     continueInLog(agent, timedCallId)
     const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
     expect(agent.steer).toHaveBeenCalledTimes(1)
 
     const first = agent.steer.mock.calls[0]![0]
     agent.queuedMessages.shift()
     agentEvents(ctx, agent).emit('agent/inbox/discarded', { message: first })
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     expect(agent.steer).toHaveBeenCalledTimes(2)
     await ctx.fiber.dispose()
   })
@@ -770,12 +939,12 @@ describe('late replies', () => {
     })
     agent.queuedMessages.push(reply)
 
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
     agent.queuedMessages.shift()
     agent.queuedTurns.push(reply)
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
     expect(agent.steer).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
@@ -792,13 +961,13 @@ describe('late replies', () => {
       content: [{ type: 'text', text: 'restored reply' }],
     })
     agent.queuedMessages.push(reply)
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
 
     agent.queuedMessages.shift()
     agentEvents(ctx, agent).emit('agent/inbox/claimed', { message: reply, turn: 1 })
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
 
     // An unexpected second claim for the same call must not replace the first reservation.
     const otherReply = createUserMessage({
@@ -809,7 +978,7 @@ describe('late replies', () => {
 
     const ended = agent.session.append('turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } })
     ctx.emit('session/event', agent.session, ended)
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     await ctx.fiber.dispose()
   })
 
@@ -831,7 +1000,7 @@ describe('late replies', () => {
     ctx.emit('session/event', otherSession, otherEnd)
     events.emit('agent/inbox/claimed', { message: otherReply, turn: 1 })
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     events.emit('agent/inbox/claimed', { message: other, turn: 1 })
     events.emit('agent/inbox/claimed', { message: otherReply, turn: 1 })
     events.emit('agent/inbox/discarded', { message: other })
@@ -845,8 +1014,8 @@ describe('late replies', () => {
     const turnEnd = agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     ctx.emit('session/event', agent.session, turnEnd)
 
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
     expect(agent.steer).toHaveBeenCalledOnce()
     await ctx.fiber.dispose()
   })
@@ -859,16 +1028,16 @@ describe('late replies', () => {
     continueInLog(agent, timedCallId)
     const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     const first = agent.steer.mock.calls[0]![0]
     agent.queuedMessages.shift()
     agentEvents(ctx, agent).emit('agent/inbox/claimed', { message: first, turn: 1 })
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch))
-      .toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch))
+      .rejects.toThrow(expect.objectContaining({ code: 'REPLY_QUEUED' }))
 
     const ended = agent.session.append('turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } })
     ctx.emit('session/event', agent.session, ended)
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     expect(agent.steer).toHaveBeenCalledTimes(2)
     await ctx.fiber.dispose()
   })
@@ -882,8 +1051,8 @@ describe('late replies', () => {
     const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
     agent.steer.mockImplementationOnce(() => { throw new Error('steer failed') })
 
-    expect(() => ctx.userQuestions.answer(agent, timedCallId, batch)).toThrow('steer failed')
-    expect(ctx.userQuestions.answer(agent, timedCallId, batch)).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).rejects.toThrow('steer failed')
+    await expect(ctx.userQuestions.answer(agent, timedCallId, batch)).resolves.toBe(true)
     expect(agent.steer).toHaveBeenCalledTimes(2)
     await ctx.fiber.dispose()
   })
@@ -894,11 +1063,12 @@ describe('late replies', () => {
     ctx.provide('agents', {
       get: (id: SessionId) => id === agent.id ? agent : undefined,
     } as never)
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     askInLog(agent, timedCallId)
     continueInLog(agent, timedCallId)
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [] })).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [] })).resolves.toBe(false)
     expect(agent.steer).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
@@ -909,8 +1079,8 @@ describe('late replies', () => {
     ctx.agents.enter(agent)
     askInLog(agent, timedCallId)
 
-    expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [] })).toBe(false)
-    expect(ctx.userQuestions.answer(agent, brandString<ToolCallId>('never-asked'), { answers: [] })).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [] })).resolves.toBe(false)
+    await expect(ctx.userQuestions.answer(agent, brandString<ToolCallId>('never-asked'), { answers: [] })).resolves.toBe(false)
     expect(agent.steer).not.toHaveBeenCalled()
     expect(agent.inject).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
@@ -929,12 +1099,12 @@ describe('late replies', () => {
       [{ id: 'scope', selected: ['Tool only'] }, { id: 'scope', selected: [] }],
       [{ id: 'scope', selected: ['Tool only'] }, { id: 'other', selected: [] }],
     ]) {
-      expect(() => ctx.userQuestions.answer(agent, timedCallId, { answers }))
-        .toThrow(expect.objectContaining({ name: 'UserQuestionError', code: 'BAD_ANSWER' }))
+      await expect(ctx.userQuestions.answer(agent, timedCallId, { answers }))
+        .rejects.toThrow(expect.objectContaining({ name: 'UserQuestionError', code: 'BAD_ANSWER' }))
     }
     expect(agent.steer).not.toHaveBeenCalled()
     // The question stays continued and takes a well-formed batch afterwards.
-    expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [{ id: 'scope', selected: [] }] })).toBe(true)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [{ id: 'scope', selected: [] }] })).resolves.toBe(true)
     await ctx.fiber.dispose()
   })
 
@@ -954,7 +1124,7 @@ describe('late replies', () => {
     // the projection keeps it `open` and never makes it a continued, answerable one.
     expect(ctx.sessionProjections.checkpoint(agent.session).userQuestions?.val)
       .toMatchObject({ questions: { active: [{ callId: timedCallId, state: 'open' }], settled: [] } })
-    expect(ctx.userQuestions.answer(agent, timedCallId, { answers })).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, { answers })).resolves.toBe(false)
     expect(agent.steer).not.toHaveBeenCalled()
 
     // A cancelled blocking ask is a settled abort, never the pending result a timed wait returns.
@@ -975,7 +1145,7 @@ describe('late replies', () => {
     expect(ctx.sessionProjections.checkpoint(agent.session).userQuestions?.val).toMatchObject({
       questions: { active: [{}, { callId, state: 'open' }], settled: [] },
     })
-    expect(ctx.userQuestions.answer(agent, callId, { answers })).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, callId, { answers })).resolves.toBe(false)
     expect(agent.steer).not.toHaveBeenCalled()
   })
 
@@ -994,7 +1164,7 @@ describe('late replies', () => {
     }, { surfaceOp: 'append' })
 
     expect(ctx.sessionProjections.checkpoint(agent.session).userQuestions?.val).toMatchObject({ questions: { active: [], settled: [] } })
-    expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [{ id: 'scope', selected: [] }] })).toBe(false)
+    await expect(ctx.userQuestions.answer(agent, timedCallId, { answers: [{ id: 'scope', selected: [] }] })).resolves.toBe(false)
     expect(agent.steer).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
@@ -1014,6 +1184,7 @@ describe('folding over-long question text out of the card', () => {
     await ctx.plugin(AgentRegistry)
     // Full Config literal, as the service's typed constructor expects; zod's
     // defaults fill these in production, tests state them explicitly.
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir })
     const p = provider('ok')
     registerAnswerer(ctx, p)
@@ -1103,6 +1274,7 @@ describe('folding over-long question text out of the card', () => {
     const notADir = join(blocker, 'file-not-dir')
     await writeFile(notADir, 'occupied', 'utf8')
     const ctx = new Context()
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService, { maxInlineChars: 1_500, summaryChars: 600, reportDir: notADir })
     const p = provider('ok')
     registerAnswerer(ctx, p)
@@ -1126,6 +1298,7 @@ describe('fixed approval presentation', () => {
   it.each([true, false])('preserves fixed choices with persistent action offered=%s', async (persistent) => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const selected = persistent ? 'Always' : 'Task'
     const p = provider(selected)
@@ -1146,6 +1319,7 @@ describe('fixed approval presentation', () => {
   ])('rejects %s approval actions before display', async (kind, message) => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
+    provideAttachments(ctx)
     await ctx.plugin(UserQuestionService)
     const p = provider()
     registerAnswerer(ctx, p)

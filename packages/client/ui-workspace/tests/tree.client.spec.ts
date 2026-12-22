@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type {
-  SessionListState, SessionProjectionMap, SessionSummary,
+  AttentionTier, SessionListState, SessionProjectionMap, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -9,10 +9,12 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
-  type ArchivedFilter, type RestingState,
-  compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows, orderByRecency,
+  type ArchivedFilter, type FourKeyFacts, type RestingState, type SortTier,
+  attentionTierOf, compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
+  orderByRecency,
   orderByResting, owningGroupKey, owningParentFolder,
-  pinCurrentBlank, reconcileManualOrder, restingStateOf, sessionMemberIds, sessionSearchIndex, visibleSessionIds, workspaceLabel,
+  pinCurrentBlank, reconcileManualOrder, restingStateOf, sessionMemberIds, sessionSearchIndex, sortColorOf, visibleSessionIds,
+  workspaceLabel,
   UNGROUPED_KEY,
 } from '../src/client/tree.ts'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
@@ -181,7 +183,7 @@ describe('Session ordering', () => {
     )).toEqual([sid('tie-a'), sid('tie-b'), sid('older')])
   })
 
-  it('orders each partition strictly by Session recency, independent of pin-array order', () => {
+  it('keeps the supplied recency order untouched — the pin array no longer reorders rows (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('stale-pin', 10), summary('fresh-pin', 30), summary('plain', 20))
     const state = {
       ...noRows,
@@ -191,8 +193,10 @@ describe('Session ordering', () => {
       ],
     }
     const order = orderByRecency(sessions.ids, sessions.byId)
-    expect(deriveFlat(sessions, order, state, noAttention).map(row => row.id))
-      .toEqual([sid('fresh-pin'), sid('stale-pin'), sid('plain')])
+    // 置顶分区退役: deriveFlat no longer fronts a pinned band — the caller's
+    // (four-key / recency) order is the only order; pin flags still ride along.
+    expect(deriveFlat(sessions, order, state, noAttention).map(row => [row.id, row.pinned]))
+      .toEqual([[sid('fresh-pin'), true], [sid('plain'), false], [sid('stale-pin'), true]])
   })
 
   it('reconciles retained manual slots and appends newly known members by recency', () => {
@@ -302,6 +306,31 @@ describe('deriveGroups', () => {
     const groups = deriveGroups(sessions, workspaces, noRows, noAttention, view(['first']))
     expect(groups.map(group => group.key)).toEqual(['first', 'empty'])
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([sid('older'), sid('newer')])
+  })
+
+  it('键① 沉底（组面）：冻结的失败行留在组尾、未冻红行按四键居首（design §一, 2026-12-03 对齐四键）', () => {
+    const sessions = list(
+      summary('failed-live', 30), summary('rest', 10), summary('failed-frozen', 45),
+    )
+    const attention: SessionStatusSnapshot = new Map([
+      [sid('failed-live'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('failed-frozen'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+    ])
+    const queue = deriveQueue(sessions, attention, [])
+    const groups = deriveGroups(
+      sessions,
+      [workspace('proj', ['failed-live', 'rest', 'failed-frozen'])],
+      noRows,
+      attention,
+      view(['proj']),
+      queue.queued,
+      // 键① 沉底的排序已上移 orderByResting（WorkspaceBrowser 接线），deriveGroups 只保序分组（sort-tier-diverge-1204）
+    )
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([
+      sid('failed-live'), // 未冻红行：四键同段色序居首（红 > 灰）
+      sid('rest'),
+      sid('failed-frozen'), // 已冻红行：键① 沉组尾（处置压过一切，队列已不抬顶）
+    ])
   })
 
   it('projects pending-interaction state into grouped and flat rows', () => {
@@ -594,19 +623,20 @@ describe('deriveGroups', () => {
     ])
   })
 
-  it('leads expanded groups with pinned rows in the supplied order', () => {
+  it('keeps the supplied order with no pinned band — the four-key order is the only order (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('a', 4), summary('b', 3), summary('c', 2), summary('d', 1))
     const groups = deriveGroups(
       sessions, [workspace('first', ['a', 'c', 'b', 'd'])],
       rowState({ pinned: ['c', 'b'] }),
       noAttention, view(['first']),
     )
-    // c precedes b per the supplied order even though b updated more recently:
-    // the pinned block never re-sorts, so manual pinned-to-pinned drags hold.
+    // 置顶分区退役 (sort-tier-diverge-1204): pinned rows keep their caller
+    // (four-key) position instead of jumping into a leading band — the old
+    // band cut across 档位, so an unpinned 人解 row sank under a pinned 托管 row.
     expect(groups[0]!.sessions.map(node => [node.id, node.pinned])).toEqual([
+      [sid('a'), false],
       [sid('c'), true],
       [sid('b'), true],
-      [sid('a'), false],
       [sid('d'), false],
     ])
   })
@@ -728,13 +758,14 @@ describe('deriveFlat', () => {
     expect(visibleSessionIds(list(kept, gone), archived('gone'), 'only')).toEqual([gone.id])
   })
 
-  it('leads the flat list with pinned rows in the supplied order', () => {
+  it('keeps the flat list in the supplied order — pin flags survive, the pinned band does not (sort-tier-diverge-1204)', () => {
     const sessions = list(summary('a', 2), summary('b', 2), summary('c', 2), summary('d', 3))
     const rows = deriveFlat(
-      sessions, [sid('b'), sid('a'), sid('c'), sid('d')], rowState({ pinned: ['c', 'b', 'a'] }), noAttention,
+      sessions, [sid('b'), sid('a'), sid('c'), sid('d')], rowState({ pinned: ['c'] }), noAttention,
     )
+    // The old band would have fronted c (a single pinned row) above b/a.
     expect(rows.map(row => [row.id, row.pinned])).toEqual([
-      [sid('b'), true], [sid('a'), true], [sid('c'), true], [sid('d'), false],
+      [sid('b'), false], [sid('a'), false], [sid('c'), true], [sid('d'), false],
     ])
   })
 })
@@ -958,52 +989,24 @@ describe('deriveSearchResults', () => {
 })
 
 describe('createWorkspaceViewStore', () => {
-  it('stores view preferences and selects Manual when saving a drag order', () => {
+  it('stores view preferences (grouping, expansion, archived filter)', () => {
     const store = createWorkspaceViewStore().create()
     expect(store.getSnapshot().groupBy).toBe('workspace')
-    expect(store.getSnapshot().orderBy).toBe('updated')
+    // session-row-redesign-1202 §九①: no order-by mode remains — the list
+    // always ranks by the four-key formula, so the snapshot carries none.
+    expect(store.getSnapshot()).not.toHaveProperty('orderBy')
     store.actions.setGroupBy('flat')
-    store.actions.setOrderBy('updated', {})
     store.actions.setGroupExpanded('alpha', true)
-    store.actions.setSessionOrder('alpha', ['one', 'two'], {})
+    store.actions.setArchivedFilter('show')
     expect(store.getSnapshot().groupBy).toBe('flat')
     expect(store.getSnapshot()).toMatchObject({
-      orderBy: 'manual',
       groupExpansion: { alpha: true },
-      sessionOrderByAccount: { alpha: ['one', 'two'] },
+      archivedFilter: 'show',
+      sessionOrderByAccount: {},
     })
   })
 
-  it('retains positions when reselecting Manual and snapshots the supplied order on mode switches', () => {
-    const store = createWorkspaceViewStore().create()
-    store.actions.setSessionOrder('alpha', ['two', 'one'], {})
-    store.actions.setOrderBy('manual', {})
-    expect(store.getSnapshot()).toMatchObject({ orderBy: 'manual', sessionOrderByAccount: { alpha: ['two', 'one'] } })
-    store.actions.setOrderBy('updated', {})
-    expect(store.getSnapshot()).toMatchObject({ orderBy: 'updated', sessionOrderByAccount: {} })
-    store.actions.setOrderBy('manual', { alpha: ['one', 'two'] })
-    expect(store.getSnapshot().sessionOrderByAccount).toEqual({ alpha: ['one', 'two'] })
-  })
-
-  it('snapshots every account when a recency drag selects Manual', () => {
-    const store = createWorkspaceViewStore().create()
-    store.actions.setSessionOrder('alpha', ['two', 'one'], {
-      alpha: ['one', 'two'],
-      beta: ['three'],
-    })
-    expect(store.getSnapshot()).toMatchObject({
-      orderBy: 'manual',
-      sessionOrderByAccount: { alpha: ['two', 'one'], beta: ['three'] },
-    })
-  })
-
-  it('ignores reconciliation writes outside Manual', () => {
-    const store = createWorkspaceViewStore().create()
-    store.actions.syncSessionOrders({ alpha: ['one'] })
-    expect(store.getSnapshot().sessionOrderByAccount).toEqual({})
-  })
-
-  it('saves Pin positions and complete accounts without changing the selected ordering mode', () => {
+  it('saves Pin positions into every account the pin fronts', () => {
     const store = createWorkspaceViewStore().create()
     store.actions.pinSessionOrder('old', ['alpha'], {
       members: {
@@ -1013,16 +1016,8 @@ describe('createWorkspaceViewStore', () => {
       summaries: list(summary('new', 3), summary('old', 2), summary('archive', 1), summary('other-archive', 0)).byId,
       rowState: rowState({ archived: ['archive', 'other-archive'] }),
     })
-    expect(store.getSnapshot()).toMatchObject({
-      orderBy: 'updated',
-      sessionOrderByAccount: { alpha: ['old', 'new', 'archive'], beta: ['other-archive'] },
-    })
-    store.actions.setOrderBy('manual', { alpha: ['new', 'old', 'archive'], beta: ['other-archive'] })
-    store.actions.setSessionOrder('alpha', ['old', 'new', 'archive'], {
-      alpha: ['new', 'old', 'archive'], beta: ['other-archive', 'missing-archive'],
-    })
     expect(store.getSnapshot().sessionOrderByAccount)
-      .toEqual({ alpha: ['old', 'new', 'archive'], beta: ['other-archive', 'missing-archive'] })
+      .toEqual({ alpha: ['old', 'new', 'archive'], beta: ['other-archive'] })
   })
 
   it('uses current saved positions when a Pin source carries an earlier order', () => {
@@ -1032,7 +1027,9 @@ describe('createWorkspaceViewStore', () => {
       summaries: list(summary('a', 3), summary('b', 2), summary('c', 1)).byId,
       rowState: noRows,
     }
-    store.actions.setSessionOrder('alpha', ['b', 'a', 'c'], {})
+    // The first pin establishes the saved order the second one reconciles against.
+    store.actions.pinSessionOrder('b', ['alpha'], source)
+    expect(store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['b', 'a', 'c'])
     store.actions.pinSessionOrder('c', ['alpha'], source)
     expect(store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['c', 'b', 'a'])
   })
@@ -1042,8 +1039,16 @@ describe('createWorkspaceViewStore', () => {
     store.actions.setGroupExpanded('', true)
     store.actions.setGroupExpanded('alpha', true)
     store.actions.setGroupExpanded('deleted', true)
-    store.actions.setSessionOrder('alpha', ['alpha-session'], {})
-    store.actions.setSessionOrder('deleted', ['deleted-session'], {})
+    store.actions.pinSessionOrder('alpha-session', ['alpha'], {
+      members: { alpha: [sid('alpha-session')], deleted: [sid('deleted-session')] },
+      summaries: list(summary('alpha-session', 2), summary('deleted-session', 1)).byId,
+      rowState: noRows,
+    })
+    store.actions.pinSessionOrder('deleted-session', ['deleted'], {
+      members: { alpha: [sid('alpha-session')], deleted: [sid('deleted-session')] },
+      summaries: list(summary('alpha-session', 2), summary('deleted-session', 1)).byId,
+      rowState: noRows,
+    })
 
     store.actions.retainAccountKeys(['', 'alpha'])
 
@@ -1204,9 +1209,9 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(queue.queued).toEqual(new Map([[sid('running-ask'), 'p0'], [sid('stopped-failed'), 'p1']]))
   })
 
-  it('keeps a failed row with a live subagent queued red, banded red, and out of the running tier (statusdot-chain-order-1123 读数一致)', () => {
+  it('keeps a failed row with a live subagent queued red (header count) and out of the running tier (statusdot-chain-order-1123 读数一致)', () => {
     // 「停轮失败 + 子代理在跑」一个构造三个读数面：行面显红（rows用例）、
-    // 队列 P1 与组头红带（本用例）、回合归属档不沉运行中（本用例）。
+    // 队列 P1 与组头红徽标（本用例）、回合归属档不沉运行中（本用例）。
     const parent = summary('parent', 40)
     const sessions: SessionListState = {
       ...list(parent),
@@ -1227,7 +1232,7 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(restingStateOf(parent, statuses.get(parent.id), 1)).toBe('completed')
   })
 
-  it('keeps queued rows inside their group, banded red first then yellow (queue-zone-1113)', () => {
+  it('keeps queued rows inside their group with no lift — the queued map only feeds the header badge (2026-12-03 对齐四键)', () => {
     const sessions = list(
       summary('resting-new', 50), summary('pinned-old', 10),
       summary('failed-old', 30), summary('ask-new', 40), summary('failed-new', 45), summary('ask-old', 20),
@@ -1242,26 +1247,70 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     ])
     const members = ['resting-new', 'pinned-old', 'failed-old', 'ask-new', 'failed-new', 'ask-old']
     const queue = deriveQueue(sessions, statuses, [])
-    // failed-new is pinned AND queued: it must show once, in its red band
-    // (queued beats pinned), never in the pinned block below the bands.
+    // 2026-12-03 队列段对齐四键 (ask `four-key-adoption`): queued rows never
+    // leave the caller's four-key order — and pin no longer leads a band
+    // (sort-tier-diverge-1204); failed-new shows once, at its supplied
+    // position (no red band, no pin band).
     const rows = rowState({ pinned: ['pinned-old', 'failed-new'] })
     const group = deriveGroups(
       sessions, [workspace('project', members)], rows, statuses, view(['project']), queue.queued,
     )[0]!
     // Nothing is extracted: the count still holds every visible member, and
-    // each band reports its own size for the header badge (red first).
+    // the queued map still reports each tier for the header badge (red first).
     expect(group.sessionCount).toBe(6)
     expect([group.queuedRed, group.queuedYellow]).toEqual([2, 2])
     expect(group.sessions.map(node => node.id)).toEqual([
-      sid('failed-new'), sid('failed-old'),
-      sid('ask-new'), sid('ask-old'),
-      sid('pinned-old'), sid('resting-new'),
+      sid('resting-new'), sid('pinned-old'), sid('failed-old'),
+      sid('ask-new'), sid('failed-new'), sid('ask-old'),
     ])
     // A folded group keeps its counts for the badge while showing no rows.
     const folded = deriveGroups(
       sessions, [workspace('project', members)], rows, statuses, view([]), queue.queued,
     )[0]!
     expect([folded.queuedRed, folded.queuedYellow]).toEqual([2, 2])
+    expect(folded.sessions).toEqual([])
+  })
+
+  it('tallies resting members for the header — the running tier, busy rows included, folded groups keep it (header-count-1213)', () => {
+    const sessions: SessionListState = {
+      ...list(
+        summary('running-now', 50), summary('stopped-failed', 45),
+        summary('stopped-ask', 40), summary('stopped-rest', 10),
+        summary('busy-subagent', 30), summary('busy-job', 20),
+        { ...summary('busy-child', 29), parentId: sid('busy-subagent'), origin: 'subagent' as const, running: true },
+      ),
+      projectionsBySession: { [sid('busy-subagent')]: catalog('busy-child') },
+    }
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('running-now'), status(undefined, { running: true })],
+      [sid('stopped-failed'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('stopped-ask'), status({ key: 'question:1', kind: 'question', sessionId: sid('stopped-ask') } as SessionPendingInteraction)],
+      [sid('stopped-rest'), status(undefined)],
+      // 已停轮口径 (busy 修正 2026-12-16): an own turn that is stopped but still
+      // carries a live subagent or background job draws the spinner and sorts
+      // under 运行中, so it must not be tallied as stopped — reading only
+      // `!running` counted both rows and made the header outnumber the rows
+      // that read as stopped (m-note folder: 4 shown vs 3 read).
+      [sid('busy-subagent'), status(undefined)],
+      [sid('busy-job'), status(undefined, { activeJobCount: 1 })],
+    ])
+    const members = ['running-now', 'stopped-failed', 'stopped-ask', 'stopped-rest', 'busy-subagent', 'busy-job']
+    const group = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view(['project']), new Map(),
+    )[0]!
+    // 已停轮口径 = resting tier ≠ running（完成 / 失败 / 等人 / 空闲同类计入，
+    // 自身在跑与旁路在跑都不计）: 6 members, 1 running + 2 busy → stoppedCount 3;
+    // running = total − stopped.
+    expect(group.sessionCount).toBe(6)
+    expect(group.stoppedCount).toBe(3)
+    expect(group.sessions.find(node => node.id === sid('busy-subagent')))
+      .toMatchObject({ running: false, runningSubagentCount: 1 })
+    // Folded: tallied from the UNFILTERED members, so the folded header
+    // carries the count too (it never hides behind a click).
+    const folded = deriveGroups(
+      sessions, [workspace('project', members)], noRows, statuses, view([]), new Map(),
+    )[0]!
+    expect(folded.stoppedCount).toBe(3)
     expect(folded.sessions).toEqual([])
   })
 
@@ -1275,27 +1324,47 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
   })
 })
 
-describe('liftQueuedRows (queue-zone-1113 flat lift)', () => {
-  it('leads the flat list with the red band then the yellow band, each newest first, keeping the rest in place', () => {
+describe('队列段抬顶退役（2026-12-03 对齐四键 · ask four-key-adoption「没有【红黄压过档位】的案例了吧？」）', () => {
+  it('未冻排队红行不越档位：四键排完后队列只计数不挪位，冻结仍沉底（截图 12 行 · 行1 归位本档段首）', () => {
     const sessions = list(
-      summary('rest-a', 9), summary('ask-old', 20), summary('failed-old', 30),
-      summary('rest-b', 1), summary('ask-new', 40), summary('failed-new', 45),
+      summary('thaw-green', 49), summary('thaw-gray', 1),
+      summary('failed-red', 1440), summary('rest-gray', 1),
     )
     const statuses: SessionStatusSnapshot = new Map([
-      [sid('failed-old'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
-      [sid('failed-new'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
-      [sid('ask-new'), status({ key: 'question:1', kind: 'question', sessionId: sid('ask-new') } as SessionPendingInteraction)],
-      [sid('ask-old'), status({ key: 'question:2', kind: 'question', sessionId: sid('ask-old') } as SessionPendingInteraction)],
+      [sid('thaw-green'), status(undefined, { completionUnread: true })],
+      [sid('thaw-gray'), status(undefined)],
+      [sid('failed-red'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('rest-gray'), status(undefined)],
+    ])
+    const tiers = new Map<string, SortTier>([
+      [sid('thaw-green'), 'human-thaw'],
+      [sid('thaw-gray'), 'human-thaw'],
+      [sid('failed-red'), 'auto'],
+      [sid('rest-gray'), 'auto'],
     ])
     const queue = deriveQueue(sessions, statuses, [])
-    const rows = deriveFlat(sessions, sessions.ids, noRows, statuses)
-    expect(liftQueuedRows(rows, queue.queued).map(node => node.id)).toEqual([
-      sid('failed-new'), sid('failed-old'),
-      sid('ask-new'), sid('ask-old'),
-      sid('rest-a'), sid('rest-b'),
+    // 排队判据同源：红状态行就是 p1（组头红徽标的那个 1）。
+    expect(queue.queued.get(sid('failed-red'))).toBe('p1')
+    // 四键序：人解段（绿 > 灰）在前，托管段红灯只在本档段首 —— 不得抬到人解之上。
+    const ordered = orderByResting(sessions.ids, sessions, statuses, undefined, tiers)
+    expect(ordered).toEqual([sid('thaw-green'), sid('thaw-gray'), sid('failed-red'), sid('rest-gray')])
+    const groups = deriveGroups(
+      sessions, [workspace('project', ordered)], noRows, statuses, view(['project']), queue.queued,
+    )
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([
+      sid('thaw-green'), sid('thaw-gray'), sid('failed-red'), sid('rest-gray'),
     ])
-    // Nothing queued: the supplied order comes back untouched (memo identity).
-    expect(liftQueuedRows(rows, new Map())).toBe(rows)
+    // 计数通道照旧：红徽标仍然数出这一条排队红行。
+    expect([groups[0]!.queuedRed, groups[0]!.queuedYellow]).toEqual([1, 0])
+    // 键① 连续性：已冻的排队红行沉到四键队尾（红灯照亮、位置沉底），队列依旧只计数。
+    const frozenOrdered = orderByResting(sessions.ids, sessions, statuses, new Set([sid('failed-red')]), tiers)
+    expect(frozenOrdered).toEqual([sid('thaw-green'), sid('thaw-gray'), sid('rest-gray'), sid('failed-red')])
+    const frozenGroups = deriveGroups(
+      sessions, [workspace('project', frozenOrdered)], noRows, statuses, view(['project']), queue.queued,
+    )
+    expect(frozenGroups[0]!.sessions.map(node => node.id)).toEqual([
+      sid('thaw-green'), sid('thaw-gray'), sid('rest-gray'), sid('failed-red'),
+    ])
   })
 })
 
@@ -1418,23 +1487,40 @@ describe('状态序 restingStateOf（绿点完成态=已完成 / running=运行�
   })
 })
 
-describe('状态序 orderByResting（真实排序链：置顶 > 状态序 > 活跃时间）', () => {
-  it('状态序：已完成聚顶、运行中垫底，置顶仍领先且活跃时间只在同档内起作用', () => {
+describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状态色 > 最近更新）', () => {
+  it('键③ 状态色：红 > 黄 > 绿 > 转圈 > 灰，同色按活跃时间新在前', () => {
     const fixture = stateOrderFixture([
-      { summary: summary('completed', 1), status: statusRow({ completionUnread: true }) },
-      { summary: summary('silent', 50), status: statusRow({}) },
-      { summary: summary('running', 100), status: statusRow({ running: true }) },
-      { summary: summary('pinned-running', 200), status: statusRow({ running: true }) },
+      { summary: summary('gray-old', 10), status: statusRow({}) },
+      { summary: summary('spinning', 100), status: statusRow({ running: true }) },
+      { summary: summary('green', 50), status: statusRow({ completionUnread: true }) },
+      {
+        summary: summary('yellow-new', 5),
+        status: statusRow({ pendingInteraction: { key: 'a:1', kind: 'approval', sessionId: sid('yellow-new') } as SessionPendingInteraction }),
+      },
+      { summary: summary('red', 1), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('gray-new', 200), status: statusRow({}) },
     ])
     expect(orderByResting(
-      [sid('running'), sid('completed'), sid('silent'), sid('pinned-running')],
+      [sid('gray-old'), sid('spinning'), sid('green'), sid('yellow-new'), sid('red'), sid('gray-new')],
       fixture.list,
       fixture.statuses,
-      { pinnedSessionIds: [sid('pinned-running')], archivedSessionIds: [] },
-    )).toEqual([sid('pinned-running'), sid('completed'), sid('silent'), sid('running')])
+    )).toEqual([sid('red'), sid('yellow-new'), sid('green'), sid('spinning'), sid('gray-new'), sid('gray-old')])
   })
 
-  it('状态序：无状态快照时退化为纯活跃度序，未知成员等待其摘要', () => {
+  it('键① 冻结态：已冻行沉底——红灯也压不过未冻行（「有的红灯黄灯，我也想先冻结」）', () => {
+    const fixture = stateOrderFixture([
+      { summary: summary('frozen-red', 999), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('live-gray', 1), status: statusRow({}) },
+    ])
+    expect(orderByResting(
+      [sid('frozen-red'), sid('live-gray')],
+      fixture.list,
+      fixture.statuses,
+      new Set([sid('frozen-red')]),
+    )).toEqual([sid('live-gray'), sid('frozen-red')])
+  })
+
+  it('无状态快照时退化为纯活跃度序（全体灰），未知成员等待其摘要', () => {
     const fixture = stateOrderFixture([
       { summary: summary('older', 20), status: statusRow({}) },
       { summary: summary('newer', 100), status: statusRow({}) },
@@ -1446,7 +1532,7 @@ describe('状态序 orderByResting（真实排序链：置顶 > 状态序 > 活�
     )).toEqual([sid('newer'), sid('older')])
   })
 
-  it('状态序：带后台任务的完成行沉底，不夹在【新完成】中间', () => {
+  it('带后台任务的完成行画转圈、沉在灰行之上，不夹在【新完成】中间', () => {
     const fixture = stateOrderFixture([
       { summary: summary('done-new', 500), status: statusRow({ completionUnread: true }) },
       { summary: summary('busy-job', 400), status: statusRow({ completionUnread: true, activeJobCount: 1 }) },
@@ -1457,10 +1543,10 @@ describe('状态序 orderByResting（真实排序链：置顶 > 状态序 > 活�
       [sid('busy-job'), sid('done-new'), sid('done-old'), sid('silent')],
       fixture.list,
       fixture.statuses,
-    )).toEqual([sid('done-new'), sid('done-old'), sid('silent'), sid('busy-job')])
+    )).toEqual([sid('done-new'), sid('done-old'), sid('busy-job'), sid('silent')])
   })
 
-  it('状态序：子代理在跑的完成行沉底（行面转圈 ≠ 新完成）', () => {
+  it('子代理在跑的完成行画转圈、沉在绿行之下（行面转圈 ≠ 新完成）', () => {
     const parent = summary('parent', 400)
     const child = { ...summary('child', 100), parentId: parent.id, running: true }
     const done = summary('done', 500)
@@ -1475,5 +1561,295 @@ describe('状态序 orderByResting（真实排序链：置顶 > 状态序 > 活�
     ])
     expect(orderByResting([sid('parent'), sid('child'), sid('done')], sessions, statuses))
       .toEqual([sid('done'), sid('parent'), sid('child')])
+  })
+
+  it('键② 档位：人解 > 托管 > 人冻（同色同活跃时间）—— freezeControl 快照接线（2026-12-03 接通）', () => {
+    const fixture = stateOrderFixture([
+      { summary: summary('auto', 100), status: statusRow({}) },
+      { summary: summary('thaw', 100), status: statusRow({}) },
+      { summary: summary('freeze', 100), status: statusRow({}) },
+    ])
+    const tiers = new Map<string, SortTier>([
+      [sid('auto'), 'auto'],
+      [sid('thaw'), 'human-thaw'],
+      [sid('freeze'), 'human-freeze'],
+    ])
+    expect(orderByResting(
+      [sid('freeze'), sid('auto'), sid('thaw')],
+      fixture.list,
+      fixture.statuses,
+      undefined,
+      tiers,
+    )).toEqual([sid('thaw'), sid('auto'), sid('freeze')])
+    // 快照缺席 = schema 默认 'auto'：全体同档 → 同色同时间按 Session id 决胜
+    // （向后兼容：不传 tiers 时四键其余三键行为逐字节不变）。
+    expect(orderByResting(
+      [sid('freeze'), sid('auto'), sid('thaw')],
+      fixture.list,
+      fixture.statuses,
+    )).toEqual([sid('auto'), sid('freeze'), sid('thaw')])
+  })
+})
+
+describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键唯一公式，数据级自验）', () => {
+  it('人解行头、绿先于灰按新旧、三行已冻红行沉底不进红段（「排序没好」报障数据跑真管线）', () => {
+    // 截图事实 (m-note 组 ●10, 2026-12-03): 行1-3 ⊗红·1d·🔒(人冻档)、行4 ✓6min、
+    // 行5 ✓17min·☀(人解档, 选中)、行6 ○16min、行7 ○17min、行8 ●19min·⚙、
+    // 行9 ○18min·⚙、行10 ○18min·⚙ — 旧行序恰是报障序 (冻结红行压顶、灰区乱序)。
+    const NOW = 10_000_000
+    const min = (m: number) => NOW - m * 60_000
+    const fixture = stateOrderFixture([
+      { summary: summary('r01', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r02', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r03', min(1440)), status: statusRow({ completionUnread: true, completionOutcome: 'failed' }) },
+      { summary: summary('r04', min(6)), status: statusRow({ completionUnread: true }) },
+      { summary: summary('r05', min(17)), status: statusRow({ completionUnread: true }) },
+      { summary: summary('r06', min(16)), status: statusRow({}) },
+      { summary: summary('r07', min(17)), status: statusRow({}) },
+      { summary: summary('r08', min(19)), status: statusRow({}) },
+      { summary: summary('r09', min(18)), status: statusRow({}) },
+      { summary: summary('r10', min(18)), status: statusRow({}) },
+    ])
+    const frozen = new Set<string>(['r01', 'r02', 'r03'])
+    const tiers = new Map<string, SortTier>([
+      ['r01', 'human-freeze'], ['r02', 'human-freeze'], ['r03', 'human-freeze'], // 行1-3 按钮 = 🔒
+      ['r05', 'human-thaw'], // 行5 按钮 = ☀
+      // 其余 = schema 默认 auto (行4 无钮无记录、行8-10 按钮 = ⚙)
+    ])
+    // WorkspaceBrowser 接线 (L1093): 四键先排 memberIds, 排好的序再进组。
+    const screenshotOrder = ['r01', 'r02', 'r03', 'r04', 'r05', 'r06', 'r07', 'r08', 'r09', 'r10']
+    const ordered = orderByResting(screenshotOrder.map(sid), fixture.list, fixture.statuses, frozen, tiers)
+    // 队列面同源: 三行停轮未读失败本要进红段抬顶 (queue-zone-1113)。
+    const queue = deriveQueue(fixture.list, fixture.statuses, [])
+    expect(queue.queued.get(sid('r01'))).toBe('p1')
+    const groups = deriveGroups(
+      fixture.list,
+      [workspace('mnote', ordered)],
+      noRows,
+      fixture.statuses,
+      view(['mnote']),
+      queue.queued,
+      // frozen 形参已随 sort-tier-diverge-1204 移除：键① 沉底由上游 orderByResting 完成，此处只保序分组
+    )
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([
+      sid('r05'), // 键② 人解档抬顶 (截图行5)
+      sid('r04'), // 键③ 绿区先于灰区 (截图行4)
+      sid('r06'), sid('r07'), sid('r09'), sid('r10'), sid('r08'), // 灰区键④ 新→旧 (截图行6,7,9,10,8)
+      sid('r01'), sid('r02'), sid('r03'), // 键① 已冻沉底 + 红段不抬已冻行 (截图行1-3)
+    ])
+  })
+})
+
+describe('sortColorOf（键③ 状态色 = 行面状态点同源映射，镜像 sessionBaseStatuses）', () => {
+
+  const color = (
+    summary_: SessionSummary,
+    status_: SessionStatus | undefined,
+    runningSubagents = 0,
+    list_ = list(summary_),
+  ) => sortColorOf(list_, summary_, status_, runningSubagents)
+
+  it('等人 = 黄，停轮未读失败 = 红（即使旁路在跑）', () => {
+    expect(color(
+      summary('ask', 1),
+      status({ key: 'a:1', kind: 'approval', sessionId: sid('ask') } as SessionPendingInteraction),
+    )).toBe('yellow')
+    expect(color(
+      summary('failed', 1),
+      statusRow({ completionUnread: true, completionOutcome: 'failed', activeJobCount: 2 }),
+    )).toBe('red')
+  })
+
+  it('B″ 灯改真：在跑且问题卡全部 continued = 转圈，不亮黄灯', () => {
+    const row = summary('q', 1)
+    const sessions: SessionListState = {
+      ...list(row),
+      projectionsBySession: {
+        [row.id]: {
+          values: projectionValues({
+            userQuestions: { active: [{ callId: 'c1', questions: [], state: 'continued' }], settled: [] },
+          }),
+          state: 'ready',
+          error: null,
+        },
+      },
+    }
+    expect(sortColorOf(
+      sessions,
+      row,
+      status({ key: 'q:1', kind: 'question', sessionId: sid('q') } as SessionPendingInteraction, { running: true }),
+    )).toBe('spinning')
+  })
+
+  it('在跑/子代理/后台任务 = 转圈，待唤醒 = 灰，耐久绿点 = 绿，静默 = 灰', () => {
+    expect(color(summary('run', 1), statusRow({ running: true }))).toBe('spinning')
+    expect(color(summary('sub', 1), statusRow({}), 1)).toBe('spinning')
+    expect(color(summary('job', 1), statusRow({ activeJobCount: 1 }))).toBe('spinning')
+    expect(color(summary('nap', 1), statusRow({ pendingWakeup: true }))).toBe('gray')
+    expect(color(summary('done', 1), statusRow({ completionUnread: true }))).toBe('green')
+    expect(color(summary('quiet', 1), statusRow({}))).toBe('gray')
+  })
+
+  it('失联虚环不改色：最后已知状态照常参与排序', () => {
+    expect(color(
+      summary('stale-done', 1),
+      statusRow({ completionUnread: true, statusStale: true, heartbeatStale: true }),
+    )).toBe('green')
+  })
+})
+
+describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色 > 最近更新）', () => {
+  /**
+   * Sort a shuffled fixture set with the four-key formula.
+   * @param rows - row facts in any input order.
+   * @returns the same rows, ranked.
+   */
+  const sorted = (...rows: FourKeyFacts[]): FourKeyFacts[] => [...rows].sort(compareFourKeyRows)
+
+  // 用户三行分组第 2 行的四行（照旧成立）: 人工绿灯 > 人工灰灯 > 托管未冻结绿灯 > 托管未冻结灰灯。
+  // 时间戳刻意倒挂（越该排后的越新），顺序只能来自键①~③。
+  const humanThawGreen: FourKeyFacts = { frozen: false, tier: 'human-thaw', color: 'green', updatedAt: 1 }
+  const humanThawGray: FourKeyFacts = { frozen: false, tier: 'human-thaw', color: 'gray', updatedAt: 2 }
+  const autoGreen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 3 }
+  const autoGray: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 4 }
+  // 用户三行分组第 3 行（照旧成立）: 托管已冻结 > 人工冻结 —— 人冻给最好的色与最新的时间也垫底。
+  const autoFrozenGray: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 5 }
+  const humanFreezeRed: FourKeyFacts = { frozen: true, tier: 'human-freeze', color: 'red', updatedAt: 99 }
+  // 四键新序: 人解灰 ＞ 托管红（档位压过状态色）。
+  const autoRed: FourKeyFacts = { frozen: false, tier: 'auto', color: 'red', updatedAt: 100 }
+  // 冻结沉底: 未冻的灰灯也压过已冻的红灯（键① 压过键③）。
+  const frozenAutoRed: FourKeyFacts = { frozen: true, tier: 'auto', color: 'red', updatedAt: 500 }
+
+  it('四键：三行分组第 2 行照旧——人工绿 > 人工灰 > 托管未冻绿 > 托管未冻灰（档位 > 状态色）', () => {
+    expect(sorted(autoGray, humanThawGray, autoGreen, humanThawGreen))
+      .toEqual([humanThawGreen, humanThawGray, autoGreen, autoGray])
+    expect(compareFourKeyRows(humanThawGreen, autoGreen)).toBeLessThan(0)
+    expect(compareFourKeyRows(autoGreen, humanThawGray)).toBeGreaterThan(0)
+  })
+
+  it('四键：三行分组第 3 行照旧——托管已冻 > 人冻（人冻垫底，色与时间都翻不了盘）', () => {
+    expect(sorted(humanFreezeRed, autoFrozenGray))
+      .toEqual([autoFrozenGray, humanFreezeRed])
+    expect(compareFourKeyRows(autoFrozenGray, humanFreezeRed)).toBeLessThan(0)
+  })
+
+  it('四键：人解灰 ＞ 托管红（档位键压过状态色键，处置＞紧急 = ask four-key-adoption）', () => {
+    expect(compareFourKeyRows(humanThawGray, autoRed)).toBeLessThan(0)
+    expect(compareFourKeyRows(autoRed, humanThawGray)).toBeGreaterThan(0)
+  })
+
+  it('四键：冻结沉底——任意未冻行排在任意已冻行之前（键① 压一切，含压状态色）', () => {
+    expect(compareFourKeyRows(autoGray, frozenAutoRed)).toBeLessThan(0)
+    expect(compareFourKeyRows(frozenAutoRed, autoGray)).toBeGreaterThan(0)
+    expect(compareFourKeyRows(humanThawGreen, humanFreezeRed)).toBeLessThan(0)
+    expect(sorted(frozenAutoRed, autoRed, autoGray, humanThawGreen))
+      .toEqual([humanThawGreen, autoRed, autoGray, frozenAutoRed])
+  })
+
+  it('四键：同档同冻内状态色序 红 > 黄 > 绿 > 转圈 > 灰', () => {
+    const red: FourKeyFacts = { frozen: false, tier: 'auto', color: 'red', updatedAt: 1 }
+    const yellow: FourKeyFacts = { frozen: false, tier: 'auto', color: 'yellow', updatedAt: 2 }
+    const green: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 3 }
+    const spinning: FourKeyFacts = { frozen: false, tier: 'auto', color: 'spinning', updatedAt: 4 }
+    const gray: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 5 }
+    expect(sorted(gray, spinning, green, yellow, red)).toEqual([red, yellow, green, spinning, gray])
+  })
+
+  it('四键：同档同色同冻内最近更新新 > 旧，全等返回 0', () => {
+    const newer: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 100 }
+    const older: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 10 }
+    expect(compareFourKeyRows(newer, older)).toBeLessThan(0)
+    expect(compareFourKeyRows(older, newer)).toBeGreaterThan(0)
+    expect(compareFourKeyRows(newer, { ...newer })).toBe(0)
+  })
+})
+
+// ── abcd-attention-landing-1206 分期2：五层排序链（键① 注意力温度） ──
+describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
+  /** A list row carrying an explicit attention-tier projection (会话侧单源读面). */
+  const tiered = (id: string, tier: AttentionTier, updatedAt: number): SessionSummary => ({
+    ...summary(id, updatedAt),
+    projectionValues: projectionValues({ attentionTier: tier }),
+  })
+
+  it('全 C 输入 → 输出与今日四键序逐位相等（零回归夹具）', () => {
+    // 键① 在全 C 输入下恒定 ⇒ 输出只由键②③④⑤（今日四键）决定。行集刻意覆盖
+    // 各键差异：人解/托管/人冻、未冻/已冻、红/灰、时间差；投影一半缺省
+    // （fail-open C）、一半显式 'C' —— 两条读路都必须落 C。
+    const failed = status(undefined, { completionUnread: true, completionOutcome: 'failed' })
+    const sessions = list(
+      summary('z-human-thaw', 10), // 人解未冻灰（投影缺省 → fail-open C）
+      tiered('y-auto-red-new', 'C', 20), // 托管未冻红（显式 C 投影）
+      summary('x-auto-red-old', 15), // 托管未冻红（旧）
+      summary('w-auto-frozen', 99), // 托管已冻红 —— 键② 已冻沉底（即便最新）
+      summary('v-human-freeze', 40), // 人冻未冻 —— 键③ 档位压过时间
+    )
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('z-human-thaw'), status(undefined)],
+      [sid('y-auto-red-new'), failed],
+      [sid('x-auto-red-old'), failed],
+      [sid('w-auto-frozen'), failed],
+      [sid('v-human-freeze'), status(undefined)],
+    ])
+    const tiers = new Map<string, SortTier>([['z-human-thaw', 'human-thaw'], ['v-human-freeze', 'human-freeze']])
+    const frozenIds = new Set(['w-auto-frozen'])
+    // 输入断言：缺省路与显式路都读成 C（fail-open 不崩、显式不漂）。
+    for (const id of sessions.ids) expect(attentionTierOf(sessions.byId[id]!)).toBe('C')
+    // 今日四键序（手算，独立于实现）：键② 未冻(z,y,x,v) ＞ 已冻(w)；键③
+    // 人解(z) ＞ 托管(y,x) ＞ 人冻(v)；托管段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
+    expect(orderByResting(sessions.ids, sessions, statuses, frozenIds, tiers)).toEqual([
+      sid('z-human-thaw'), sid('y-auto-red-new'), sid('x-auto-red-old'),
+      sid('v-human-freeze'), sid('w-auto-frozen'),
+    ])
+  })
+
+  it('ABCD 组内序 A＞B＞C＞D（键① 首判：四键其余全等仍按档位分）', () => {
+    // 输入顺序 c,a,d,b —— 输出必须是 a,b,c,d，唯一差异就是注意力档位。
+    const sessions = list(
+      tiered('c-cold', 'C', 10), tiered('a-hot', 'A', 10),
+      tiered('d-deep', 'D', 10), tiered('b-warm', 'B', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    expect(orderByResting(sessions.ids, sessions, statuses))
+      .toEqual([sid('a-hot'), sid('b-warm'), sid('c-cold'), sid('d-deep')])
+  })
+
+  it('workspace 外层：区内才比 ABCD（组间顺序照 workspace 数组，A 不越组上浮）', () => {
+    const sessions = list(
+      tiered('cold-d', 'D', 10),
+      tiered('hot-a', 'A', 10), tiered('hot-b', 'B', 10),
+      tiered('hot-c', 'C', 10), tiered('hot-d', 'D', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    const workspaces = [workspace('cold', ['cold-d']), workspace('hot', ['hot-a', 'hot-b', 'hot-c', 'hot-d'])]
+    // WorkspaceBrowser 同构：每组成员各自过 orderByResting；workspace 数组顺序
+    // 即外层顺序 —— 冷组（D）在前，热组的 A 档不因档位上浮越组。
+    const ordered = workspaces.map(ws => ({ ...ws, sessionIds: orderByResting(ws.sessionIds, sessions, statuses) }))
+    const groups = deriveGroups(sessions, ordered, noRows, statuses, view(['cold', 'hot']))
+    expect(groups.map(group => group.key)).toEqual(['cold', 'hot'])
+    expect(groups[0]!.sessions.map(session => session.id)).toEqual([sid('cold-d')])
+    expect(groups[1]!.sessions.map(session => session.id))
+      .toEqual([sid('hot-a'), sid('hot-b'), sid('hot-c'), sid('hot-d')])
+  })
+
+  it('ABCD 过滤只藏行：组计数照全量、组内序不因过滤变（正交于排序）', () => {
+    const sessions = list(
+      tiered('a', 'A', 10), tiered('b', 'B', 10), tiered('c', 'C', 10), tiered('d', 'D', 10),
+    )
+    const statuses: SessionStatusSnapshot = new Map(sessions.ids.map(id => [id, status(undefined)]))
+    const workspaces = [workspace('proj', ['a', 'b', 'c', 'd'])]
+    const groupsOf = (tierFilter?: ReadonlySet<AttentionTier>) =>
+      deriveGroups(sessions, workspaces, noRows, statuses, view(['proj']), new Map(), tierFilter)
+    const all = groupsOf()
+    const onlyA = groupsOf(new Set(['A']))
+    const aAndC = groupsOf(new Set(['A', 'C']))
+    expect(all[0]!.sessions.map(session => session.id))
+      .toEqual([sid('a'), sid('b'), sid('c'), sid('d')])
+    // 计数静态：过滤前后 sessionCount 都来自全量成员（拍板#5 预览「总数不随筛选变」）。
+    expect(onlyA[0]!.sessionCount).toBe(all[0]!.sessionCount)
+    expect(aAndC[0]!.sessionCount).toBe(all[0]!.sessionCount)
+    // 过滤只藏行，渲染序 = 全量序的子序列（正交：不重排、不改计数）。
+    expect(onlyA[0]!.sessions.map(session => session.id)).toEqual([sid('a')])
+    expect(aAndC[0]!.sessions.map(session => session.id)).toEqual([sid('a'), sid('c')])
   })
 })

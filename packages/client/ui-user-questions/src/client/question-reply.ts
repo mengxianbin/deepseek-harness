@@ -2,6 +2,7 @@
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationLocation, ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
@@ -38,6 +39,13 @@ export interface QuestionReplyData {
    */
   readonly note?: string
   readonly time: number
+  /**
+   * The carrier message's non-text blocks (ask-answer-attachments-1216): the
+   * attachment content that rides the same message as the answer text, so this
+   * bubble presents the attachment row above the Q/A list exactly as an
+   * ordinary message with attachments does. Absent when the reply carries none.
+   */
+  readonly content?: readonly ContentBlock[]
 }
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
@@ -96,6 +104,22 @@ export function replyPairsOf(text: string): Pick<QuestionReplyData, 'questions' 
 }
 
 /**
+ * Read one carrier message's content the way every reply reader must
+ * (ask-answer-attachments-1216): the FIRST text block is the model-facing
+ * envelope, and every non-text block is attachment content riding the same
+ * message. Projection-safe readers (`answerBatchOf`, `isPendingResult`,
+ * `replyPairsOf`, `replyClipboardText`) keep reading only that first text
+ * block; the blocks are presentation data for this bubble alone.
+ * @param content - Durable content of the message carrying the answer.
+ * @returns The envelope text and, when present, the non-text blocks beside it.
+ */
+function replyContentOf(content: readonly ContentBlock[]): Pick<QuestionReplyData, 'text' | 'content'> {
+  const text = content.find(item => item.type === 'text')?.text ?? ''
+  const blocks = content.filter(item => item.type !== 'text')
+  return { text, ...(blocks.length === 0 ? {} : { content: blocks }) }
+}
+
+/**
  * Answer values of one question in display order: the selected option labels
  * followed by a non-blank custom answer.
  * @param data - Projected reply holding the recorded answers.
@@ -130,15 +154,19 @@ export function replyClipboardText(data: QuestionReplyData, t: PropsLocale<'ques
   }).join('\n\n')
 }
 
-/** Validate a late reply source at the persisted conversation boundary. */
-function replySource(
-  event: Pick<SessionEvent<'user/message'>, 'data'>,
-): { callId: string; outcome: QuestionReplyData['outcome'] } | null {
-  const source: unknown = event.data.source
+/** Validate a reply source value shared by the committed message and the queued inbox entry. */
+function replySourceOf(source: unknown): { callId: string; outcome: QuestionReplyData['outcome'] } | null {
   return isRecord(source) && source.kind === 'user-question-reply'
     && typeof source.callId === 'string' && source.outcome === 'answered'
     ? { callId: source.callId, outcome: 'answered' }
     : null
+}
+
+/** Validate a late reply source at the persisted conversation boundary. */
+function replySource(
+  event: Pick<SessionEvent<'user/message'>, 'data'>,
+): { callId: string; outcome: QuestionReplyData['outcome'] } | null {
+  return replySourceOf(event.data.source)
 }
 
 /** Reply data retained until a matching tool result records a complete answer batch. */
@@ -181,9 +209,12 @@ function resultReply(
 ): QuestionReplyState | undefined {
   const result = event.type === 'tool/result' ? event.data.message : event.data
   if (result.isError === true) return undefined
-  const content = result.content
-  if (content.length !== 1 || content[0]?.type !== 'text') return undefined
-  const text = content[0].text
+  // ask-answer-attachments-1216: the envelope is the FIRST text block — an
+  // answer's attachment blocks now ride the same result — so the old
+  // "exactly one text block" read would drop the whole bubble whenever the
+  // answer carried attachments. Everything else stays: pending, one item per
+  // question, and the note below.
+  const { text, content } = replyContentOf(result.content)
   const value = jsonRecord(text)
   if (value === null || value.pending === true || !Array.isArray(value.answers)
     || value.answers.length !== questions.length) return undefined
@@ -201,7 +232,8 @@ function resultReply(
   // the remark the user had just submitted (remark-echo-1126).
   const note = typeof value.note === 'string' && value.note !== '' ? value.note : undefined
   return { seq: event.seq, time: event.time, callId: String(event.type === 'tool/result' ? event.data.message.source.callId : event.data.subCallId),
-    outcome: 'answered', questions, answers, text, ...(note === undefined ? {} : { note }) }
+    outcome: 'answered', questions, answers, text, ...(note === undefined ? {} : { note }),
+    ...content === undefined ? {} : { content } }
 }
 
 /**
@@ -268,8 +300,9 @@ export const questionReplyDefinition: ConversationNodeDefinition<QuestionReplySt
   start: (_context, match) => {
     if (match.event.type !== 'user/message') throw new Error('user-question-reply start requires user/message')
     const event = match.event
-    const block = event.data.content.find(item => item.type === 'text')
-    const text = block?.text ?? ''
+    // ask-answer-attachments-1216: the first text block is the envelope, the
+    // remaining blocks are the attachments riding this same message.
+    const { text, content } = replyContentOf(event.data.content)
     const source = replySource(event)
     if (source === null) throw new Error('user-question-reply start requires a reply source')
     return {
@@ -279,6 +312,7 @@ export const questionReplyDefinition: ConversationNodeDefinition<QuestionReplySt
       outcome: source.outcome,
       text,
       ...replyPairsOf(text),
+      ...content === undefined ? {} : { content },
     }
   },
   update: context => context.state,
@@ -296,6 +330,144 @@ export const questionReplyDefinition: ConversationNodeDefinition<QuestionReplySt
       groupTree: location.kind === 'step' && location.step.step === 1 ? 'exchange' : 'input',
       visibility: 'visible',
       data,
+    }
+  },
+}
+
+/** One next-step ask reply while it waits for the step boundary that commits it. */
+interface QueuedReply {
+  readonly messageId: string
+  /** Insert-splice seq: this queued bubble's conversation anchor. */
+  readonly seq: number
+  readonly time: number
+  readonly callId: string
+  readonly text: string
+  /** Non-text blocks of the queued reply message (ask-answer-attachments-1216). */
+  readonly content?: readonly ContentBlock[]
+}
+
+/**
+ * Fold over the durable next-step inbox (ask-answer-immediate-1212). `pending`
+ * mirrors inbox positions — a null slot is pending input that is not an ask
+ * reply — so splice coordinates replay exactly as the AgentLoop clamped them;
+ * `claimed` parks replies a step boundary took whose materializing
+ * `user/message` has not committed yet.
+ */
+interface QueuedQuestionReplyState {
+  readonly pending: readonly (QueuedReply | null)[]
+  readonly claimed: readonly QueuedReply[]
+}
+
+type InboxSpliceEvent = SessionEvent<'agent/inbox/spliced'>
+
+const EMPTY_QUEUED: QueuedQuestionReplyState = { pending: [], claimed: [] }
+
+function queuedReplyOf(message: InboxSpliceEvent['data']['inserted'][number], event: InboxSpliceEvent): QueuedReply | null {
+  const source = replySourceOf(message.source)
+  if (source === null) return null
+  const { text, content } = replyContentOf(message.content)
+  return {
+    messageId: String(message.id),
+    seq: event.seq,
+    time: event.time,
+    callId: source.callId,
+    text,
+    ...content === undefined ? {} : { content },
+  }
+}
+
+/**
+ * Apply one durable inbox splice. A claim (removal without an outcome) parks
+ * the removed replies so they keep rendering until the boundary commits them;
+ * a cancel or edit discards its removals, so a withdrawn reply never replays
+ * from history. An inserted identity that was parked returns to pending
+ * (idempotent restoration).
+ * @param state - fold state before the splice.
+ * @param event - the durable splice event, carrying already-clamped coordinates.
+ * @returns the fold state after the splice.
+ */
+function foldQueuedSplice(state: QueuedQuestionReplyState, event: InboxSpliceEvent): QueuedQuestionReplyState {
+  const splice = event.data
+  const removedCount = splice.removedCount ?? 0
+  const removed = state.pending.slice(splice.start, splice.start + removedCount)
+  const pending = state.pending.toSpliced(splice.start, removedCount,
+    ...splice.inserted.map(message => queuedReplyOf(message, event)))
+  const parked = splice.outcome === 'canceled'
+    ? state.claimed
+    : [...state.claimed, ...removed.filter((entry): entry is QueuedReply => entry !== null)]
+  const insertedIds = new Set(splice.inserted.map(message => String(message.id)))
+  return { pending, claimed: parked.filter(entry => !insertedIds.has(entry.messageId)) }
+}
+
+/**
+ * The newest reply still awaiting its commit. A claim empties the pending
+ * list, so any pending reply postdates every parked one; among one splice's
+ * inserts the later position is the newer reply.
+ * @param state - fold state to read.
+ * @returns the newest uncommitted reply, or undefined when none is queued.
+ */
+function newestQueuedReply(state: QueuedQuestionReplyState): QueuedReply | undefined {
+  for (let index = state.pending.length - 1; index >= 0; index--) {
+    const entry = state.pending[index]
+    if (entry !== null) return entry
+  }
+  return state.claimed.at(-1)
+}
+
+/**
+ * Queued-reply projection (ask-answer-immediate-1212): the durable inbox
+ * splice that admits a late reply lands within milliseconds of the submit, but
+ * the reply's `user/message` — and with it the settled bubble — waits for the
+ * next step boundary, so the conversation showed nothing while the reply sat
+ * queued (1s–120s in live measurements; the 120s case hit compaction itself).
+ * This Definition folds the next-step splices into one Context (id = the inbox
+ * target, because `match` is stateless and cannot route a cancel back to a
+ * message id) and presents the newest uncommitted reply with the settled
+ * renderer's payload. Every match returns the start role: a tail window can
+ * open on `step/start` before any splice, and a start arriving after an update
+ * would be rejected by the engine. The boundary's `step/start` parks nothing —
+ * the commit that follows in the same batch hands the bubble to
+ * `questionReplyDefinition`, so the two never render together.
+ */
+export const queuedQuestionReplyDefinition: ConversationNodeDefinition<QueuedQuestionReplyState> = {
+  kind: 'queued-question-reply',
+  target: 'chat',
+  match: (event) => {
+    if (event.type === 'agent/inbox/spliced') {
+      return event.data.target === 'next-step' ? { id: 'next-step', role: 'start' } : null
+    }
+    if (event.type === 'step/start') return { id: 'next-step', role: 'start' }
+    return null
+  },
+  start: (_context, match) => match.event.type === 'agent/inbox/spliced'
+    ? foldQueuedSplice(EMPTY_QUEUED, match.event)
+    : { pending: [], claimed: [] },
+  update: (context, match) => {
+    if (match.event.type === 'agent/inbox/spliced') return foldQueuedSplice(context.state, match.event)
+    return context.state.claimed.length === 0 ? context.state : { ...context.state, claimed: [] }
+  },
+  buildViewNode: (context) => {
+    const current = context.current.get('chat') ?? null
+    const newest = context.state === undefined ? undefined : newestQueuedReply(context.state)
+    if (newest === undefined) {
+      return current === null ? null : { ...current, visibility: 'hidden' }
+    }
+    const anchor = context.matches.find(match => match.event.seq === newest.seq)
+    const location: ConversationLocation = anchor?.location ?? context.start?.location ?? { kind: 'unresolved' }
+    const { seq, time, callId, text, content } = newest
+    return {
+      key: context.key,
+      kind: 'question-reply',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: seq,
+      location,
+      groupTree: location.kind === 'step' && location.step.step === 1 ? 'exchange' : 'input',
+      visibility: 'visible',
+      data: {
+        callId, outcome: 'answered', text, time, ...replyPairsOf(text),
+        ...content === undefined ? {} : { content },
+      },
     }
   },
 }

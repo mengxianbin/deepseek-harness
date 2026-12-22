@@ -11,6 +11,7 @@ import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
+import { registerSessionWriteLane } from './write-lane.ts'
 
 // Re-export the metadata vocabulary so Consumers import it from the Service Definition.
 export type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -35,6 +36,18 @@ export {
   sessionFormatVersionRefusal,
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'
+export {
+  DEFAULT_LANE_POLL_MS,
+  DEFAULT_LANE_WAIT_MS,
+  SessionWriteBusyError,
+  SessionWriteLane,
+  registerSessionWriteLane,
+} from './write-lane.ts'
+export type {
+  SessionWriteLaneOptions,
+  SessionWriteLaneService,
+  SessionWriteOps,
+} from './write-lane.ts'
 export {
   assertContiguous,
   assertStoredId,
@@ -179,6 +192,11 @@ export abstract class SessionPersistence extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'sessionPersistence')
+    // 单写者门面 (session-write-serialize-1209): every backend mounts the
+    // write lane beside itself — root-scoped and guarded, so a provider
+    // replacement reuses the existing mount instead of colliding with the
+    // one still tearing down (writers probe `sessionWriteLane` at write time).
+    registerSessionWriteLane(ctx)
   }
 
   /**

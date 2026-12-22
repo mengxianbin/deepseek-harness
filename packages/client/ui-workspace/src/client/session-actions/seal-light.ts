@@ -31,13 +31,13 @@
  *
  * The handle is created in `apply` and shared through the browser's inject
  * face (no module-level handle — packages/client/AGENTS.md store discipline);
- * rows reach it only as the injected `hooks.sealLight` snapshot plus the
+ * rows reach it only as the injected `hooks.archivable` snapshot plus the
  * plain `sealRows` observer.
  */
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionSealState } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SealLightSnapshot, SealRowObserver } from '../contract/slots.ts'
+import type { ArchivableSnapshot, SealRowObserver } from '../contract/slots.ts'
 import { requestSealCheck, type SessionSealInfo, type SessionSealVerdict } from './seal.ts'
 
 /** The stamp a failed check leaves on every asked row (④): the lamp renders it as the amber dashed unreadable ring. */
@@ -58,7 +58,7 @@ function sameSealInfo(left: SessionSealInfo | undefined, right: SessionSealInfo 
 }
 
 /** Content equality for two snapshots; identity-equal inputs are equal. */
-function sameSealMaps(left: SealLightSnapshot, right: SealLightSnapshot): boolean {
+function sameSealMaps(left: ArchivableSnapshot, right: ArchivableSnapshot): boolean {
   if (left === right) return true
   if (left.size !== right.size) return false
   for (const [id, seal] of left) {
@@ -107,9 +107,9 @@ function sealInfoOf(state: SessionSealState): SessionSealInfo {
  * @returns the merged snapshot the row lamps paint from.
  */
 export function mergeHostSeals(
-  store: SealLightSnapshot,
+  store: ArchivableSnapshot,
   statuses: ReadonlyMap<SessionId, { readonly seal?: SessionSealState }>,
-): SealLightSnapshot {
+): ArchivableSnapshot {
   let next: Map<SessionId, SessionSealInfo> | undefined
   for (const [id, status] of statuses) {
     if (status.seal === undefined) continue
@@ -139,9 +139,9 @@ const SEAL_LIGHT_FAIL_BACKOFF_BASE_MS = 30_000
 const SEAL_LIGHT_FAIL_BACKOFF_MAX_MS = 300_000
 
 /** One handle: the snapshot the browser reads and the observer its rows write through. */
-export interface SealLightStoreHandle {
+export interface ArchivableStoreHandle {
   /** The verdict snapshot; identity moves only when a check republishes it. */
-  readonly observable: HostObservable<SealLightSnapshot>
+  readonly observable: HostObservable<ArchivableSnapshot>
   /** The row-side observation channel the mounted lights drive. */
   readonly sealRows: SealRowObserver
 }
@@ -153,11 +153,11 @@ export interface SealLightStoreHandle {
  * count calls, or omit it and stub the global fetch).
  * @returns the handle: the snapshot source plus the row observer.
  */
-export function createSealLightStore(request: SealCheckRequest = requestSealCheck): SealLightStoreHandle {
+export function createArchivableStore(request: SealCheckRequest = requestSealCheck): ArchivableStoreHandle {
   /** Mounted light rows: Session id → the running flag its row last reported. */
   const rows = new Map<SessionId, boolean>()
   const listeners = new Set<() => void>()
-  let seals: SealLightSnapshot = new Map()
+  let seals: ArchivableSnapshot = new Map()
   /** A trigger arrived that no scheduled or in-flight check has covered yet. */
   let dirty = false
   let inFlight = false
@@ -252,7 +252,7 @@ export function createSealLightStore(request: SealCheckRequest = requestSealChec
     if (dirty) arm()
   }
 
-  const observable: HostObservable<SealLightSnapshot> = {
+  const observable: HostObservable<ArchivableSnapshot> = {
     getSnapshot: () => seals,
     subscribe: (listener) => {
       listeners.add(listener)

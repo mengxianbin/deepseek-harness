@@ -7,7 +7,7 @@
  * The Web composition mounts this transport for live graph updates;
  * a development rebuild watcher also supplies bundle changes.
  */
-import { statSync } from 'node:fs'
+import { promises } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 // Type import carries the clientModules Context merge.
@@ -39,8 +39,8 @@ type WatchedBundle = {
 } & { dirty: boolean }
 
 /** Snapshot the executable bundle metadata that drives reloads. */
-function bundleStat(path: string): WatchedBundleStat {
-  const bundle = statSync(path)
+async function bundleStat(path: string): Promise<WatchedBundleStat> {
+  const bundle = await promises.stat(path)
   return { mtimeMs: bundle.mtimeMs, ctimeMs: bundle.ctimeMs, size: bundle.size }
 }
 
@@ -83,34 +83,63 @@ export function apply(ctx: Context, config: Config): void {
   const watchRow = (id: string, baseline: ClientArtifactBaseline): void => {
     const watch: WatchedBundle = { ...baseline, dirty: false }
     watched.set(id, watch)
-    let current: WatchedBundleStat
-    try {
-      current = bundleStat(baseline.path)
-    } catch (error) {
-      watch.dirty = true
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ctx.logger.warn(error)
-      return
-    }
-    // The module host captured its baseline before reading the bytes in the
-    // startup batch. Only a mismatch crosses into generation publication.
-    if (!sameBundleStat(current, watch)) publish(id, watch, current)
-  }
-
-  const pollWatches = (): void => {
-    for (const [id, watch] of watched) {
+    // The stat yields to the loop; the watch-set check after each await keeps
+    // the sync installation semantics (a removal or disposal landing while the
+    // read is in flight owns the entry now).
+    void (async () => {
       let current: WatchedBundleStat
       try {
-        current = bundleStat(watch.path)
+        current = await bundleStat(baseline.path)
       } catch (error) {
+        if (watched.get(id) !== watch) return
         watch.dirty = true
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ctx.logger.warn(error)
-        continue
+        return
       }
-      if (!watch.dirty && sameBundleStat(current, watch)) continue
-      // Stat-before-publication preserves a detectable older baseline for
-      // writes that land during the read. The preset stamps the entry after
-      // sibling chunks, so a completed build supplies the final stat change.
-      publish(id, watch, current)
+      if (watched.get(id) !== watch) return
+      // The module host captured its baseline before reading the bytes in the
+      // startup batch. Only a mismatch crosses into generation publication.
+      if (!sameBundleStat(current, watch)) publish(id, watch, current)
+    })().catch((error: unknown) => { ctx.logger.warn(error) })
+  }
+
+  // The sync poll serialized itself by blocking the loop, so one round never
+  // interleaved with another or with syncWatches. The async poll keeps that
+  // serialization explicitly: a tick arriving mid-round only arms a trailing
+  // rerun, and the watch-set check after each await drops reads whose row was
+  // removed, replaced, or disposed while the stat was in flight.
+  let pollRunning = false
+  let pollPending = false
+  const pollWatches = async (): Promise<void> => {
+    if (pollRunning) {
+      pollPending = true
+      return
+    }
+    pollRunning = true
+    try {
+      for (const [id, watch] of watched) {
+        let current: WatchedBundleStat
+        try {
+          current = await bundleStat(watch.path)
+        } catch (error) {
+          if (watched.get(id) !== watch) continue
+          watch.dirty = true
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ctx.logger.warn(error)
+          continue
+        }
+        if (watched.get(id) !== watch) continue
+        if (!watch.dirty && sameBundleStat(current, watch)) continue
+        // Stat-before-publication preserves a detectable older baseline for
+        // writes that land during the read. The preset stamps the entry after
+        // sibling chunks, so a completed build supplies the final stat change.
+        publish(id, watch, current)
+      }
+    } finally {
+      pollRunning = false
+      if (pollPending) {
+        pollPending = false
+        void pollWatches().catch((error: unknown) => { ctx.logger.warn(error) })
+      }
     }
   }
 
@@ -137,7 +166,9 @@ export function apply(ctx: Context, config: Config): void {
     // own row; bootstrap revisions also reach page diagnostics).
     syncWatches()
     const unsubscribe = ctx.clientModules.onGraphChanged(syncWatches)
-    const timer = setInterval(pollWatches, pollIntervalMs)
+    const timer = setInterval(() => {
+      void pollWatches().catch((error: unknown) => { ctx.logger.warn(error) })
+    }, pollIntervalMs)
     timer.unref()
     return () => {
       unsubscribe()

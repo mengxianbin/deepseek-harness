@@ -168,7 +168,7 @@ export interface SessionRowTrailingOwnerProps {
  * §四 灯绿 — a different question from the gate's `isGreenSeal` 门绿, so the
  * two stay separate tables (archive-seal-light.md §四, 两绿对照).
  */
-export type SealLightSeal = SessionSealInfo
+export type ArchivableSeal = SessionSealInfo
 
 /**
  * FORK archive-seal-light-1101: the verdicts the row lights paint, keyed by
@@ -176,7 +176,7 @@ export type SealLightSeal = SessionSealInfo
  * map reads dark (行无数据 → 暗), and so does every row once the C1 channel
  * fails (fail-dark, design §五 先建后联).
  */
-export type SealLightSnapshot = ReadonlyMap<SessionId, SealLightSeal>
+export type ArchivableSnapshot = ReadonlyMap<SessionId, ArchivableSeal>
 
 /**
  * FORK archive-seal-light-1101: the row-side observation channel the seal
@@ -338,6 +338,9 @@ export type WorkspaceBrowserInjected = {
   settleWorkspaceAction: () => void
   hooks: DirectoryPickingInjected['hooks'] & {
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
+    // view-options-split-1210：原「⋯ 菜单视图选项入口」的开面板信号
+    // （viewOptionsRequest）已随入口重构摘除——区级 VO 行尾常驻锚钮自持面板态，
+    // 总控 VO 收进工具行 ⋯ 菜单（本地态），host→浏览器信号链无生产者。
     contextMenuTarget: HostObservable<ContextMenuTarget | null>
     /**
      * Fixed Host facts, reached through a hook rather than injected as values:
@@ -355,11 +358,11 @@ export type WorkspaceBrowserInjected = {
      * endpoint being absent (单1 in flight) leaves it empty forever: every
      * light stays dark, fail-dark by design (archive-seal-light.md §五).
      */
-    sealLight: HostObservable<SealLightSnapshot>
+    archivable: HostObservable<ArchivableSnapshot>
   }
   /**
    * FORK archive-seal-light-1101: the row-side observation channel behind
-   * `sealLight` — the browser threads it to its rows so a mounted light
+   * `archivable` — the browser threads it to its rows so a mounted light
    * joins the check's id set and its running flip raises the next one.
    */
   sealRows: SealRowObserver

@@ -27,6 +27,27 @@
   }
 }
 
+/* Turn number anchor (turn-badge-render-1212): first element of the settled
+   control, and the whole header row while the Turn is still running. */
+.badge {
+  flex: none;
+  margin-right: 8px;
+  font-family: var(--ds-font-family-code);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The running header is a label, not a control: keep the cursor and hover
+   colour quiet so it never reads as clickable. */
+.root[data-turn-badge] {
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .root[data-turn-badge]:hover {
+    color: var(--dsw-alias-label-tertiary);
+  }
+}
+
 .chevron {
   flex: none;
   width: 14px;

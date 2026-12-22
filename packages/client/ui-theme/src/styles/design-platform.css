@@ -19,6 +19,13 @@ body {
   --dsw-static-blue-800: rgb(30, 64, 175);
   --dsw-static-blue-900: rgb(14, 48, 116);
   --dsw-static-blue-950: rgb(23, 37, 84);
+  /* Cyan family (needbuild-lamp-1216, 2026-12-16 灯色定稿): the design
+     system carried no cyan step (ui-primitives/ansi.ts:40), so the NEED_BUILD
+     lamp's 青色 lands here — the bright step for the dark palette, the deep
+     step for the light palette, so 青 reads brighter than the building blue
+     on a dark ground and heavier on a light one (明暗拉开). */
+  --dsw-static-cyan-400: rgb(34, 211, 238);
+  --dsw-static-cyan-700: rgb(14, 116, 144);
   --dsw-static-deepseek-100: rgb(228, 237, 253);
   --dsw-static-deepseek-200: rgb(211, 226, 255);
   --dsw-static-deepseek-300: rgb(183, 200, 254);
@@ -84,7 +91,12 @@ body {
   --dsw-static-red-600-a08: rgb(236 19 19 / 8%);
   --dsw-static-red-900: rgb(87, 12, 12);
   --dsw-static-violet-400: rgb(167, 139, 250);
+  /* ABCD 分组章 D 档紫补两档 (abcd-attention-landing-1206 分期6, 裁定②「补新紫
+     token」): defined once on body — the dark-theme block re-declares only the
+     steps whose values differ, so both faces read the same value (深浅同值). */
+  --dsw-static-violet-500: rgb(139, 92, 246);
   --dsw-static-violet-600: rgb(124, 58, 237);
+  --dsw-static-violet-700: rgb(109, 40, 217);
 }
 
 body[data-ds-dark-theme] {
@@ -105,6 +117,13 @@ body[data-ds-dark-theme] {
   --dsw-static-blue-800: rgb(30, 64, 175);
   --dsw-static-blue-900: rgb(14, 48, 116);
   --dsw-static-blue-950: rgb(23, 37, 84);
+  /* Cyan family (needbuild-lamp-1216, 2026-12-16 灯色定稿): the design
+     system carried no cyan step (ui-primitives/ansi.ts:40), so the NEED_BUILD
+     lamp's 青色 lands here — the bright step for the dark palette, the deep
+     step for the light palette, so 青 reads brighter than the building blue
+     on a dark ground and heavier on a light one (明暗拉开). */
+  --dsw-static-cyan-400: rgb(34, 211, 238);
+  --dsw-static-cyan-700: rgb(14, 116, 144);
   --dsw-static-deepseek-100: rgb(228, 237, 253);
   --dsw-static-deepseek-200: rgb(211, 226, 255);
   --dsw-static-deepseek-300: rgb(183, 200, 254);
@@ -174,6 +193,17 @@ body[data-ds-dark-theme] {
 }
 
 body {
+  /* abcd-attention-landing-1206: attention-tier chip faces (1202 §十一 色值,
+     预览定稿). A/B/C ride their static steps through these aliases so feature
+     stylesheets stay on alias tokens (ui-theme color-tokens gate); the D face
+     references its step directly in the chip stylesheet. */
+  --dsw-alias-attention-tier-a: var(--dsw-static-red-400);
+  --dsw-alias-attention-tier-b: var(--dsw-static-amber-500);
+  --dsw-alias-attention-tier-b-ink: rgb(38, 26, 0);
+  --dsw-alias-attention-tier-c: var(--dsw-static-blue-400);
+  /* D 档紫同值镜像 (kept in step with the violet step 分期6 added): the hero
+     button's face rides the alias; the row 分组章 references the step itself. */
+  --dsw-alias-attention-tier-d: rgb(139, 92, 246);
   --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-bg-document-preview: var(--dsw-static-neutral-bluish-100);
   --dsw-alias-bg-document-selection: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);
@@ -274,6 +304,12 @@ body {
   --dsw-alias-scrollbar-bg-l2: var(--dsw-static-neutral-200);
   --dsw-alias-scrollbar-hover-l1: var(--dsw-static-neutral-300);
   --dsw-alias-scrollbar-hover-l2: var(--dsw-static-neutral-300);
+  /* Machine-blue split (needbuild-lamp-1216, 2026-12-16 明暗拉开定稿): the
+     BUILDING lamp keeps the brand blue here and steps down to blue-500 in the
+     dark palette, so it sits clearly under the bright cyan NEED_BUILD lamp
+     instead of beside it at the same brightness. Focus rings and links keep
+     state-business untouched. */
+  --dsw-alias-state-building-primary: var(--dsw-static-deepseek-500);
   --dsw-alias-state-business-primary: var(--dsw-static-deepseek-500);
   --dsw-alias-state-business-tertiary: var(--dsw-static-deepseek-100);
   --dsw-alias-code-diff-added: var(--dsw-static-green-500-a08);
@@ -288,6 +324,11 @@ body {
   --dsw-alias-state-error-primary: var(--dsw-static-red-600);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-300);
+  /* NEED_BUILD 青 (needbuild-lamp-1216, 2026-12-16 灯色定稿): the deep cyan
+     step keeps the lamp the heaviest of the machine pair on white (contrast
+     5.4 vs the building blue's 4.2, ΔE 54) — 明暗拉开, hue alone never
+     carries the pair. */
+  --dsw-alias-state-needbuild-primary: var(--dsw-static-cyan-700);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-100);
@@ -326,6 +367,13 @@ body {
 }
 
 body[data-ds-dark-theme] {
+  /* abcd-attention-landing-1206: attention-tier chip faces — same values on
+     both faces (色值不随主题变, 只出深色版 §十一#6); see the body block note. */
+  --dsw-alias-attention-tier-a: var(--dsw-static-red-400);
+  --dsw-alias-attention-tier-b: var(--dsw-static-amber-500);
+  --dsw-alias-attention-tier-b-ink: rgb(38, 26, 0);
+  --dsw-alias-attention-tier-c: var(--dsw-static-blue-400);
+  --dsw-alias-attention-tier-d: rgb(139, 92, 246);
   --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-bg-document-preview: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-bg-document-selection: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);
@@ -426,6 +474,10 @@ body[data-ds-dark-theme] {
   --dsw-alias-scrollbar-bg-l2: var(--dsw-static-neutral-600);
   --dsw-alias-scrollbar-hover-l1: var(--dsw-static-neutral-600);
   --dsw-alias-scrollbar-hover-l2: var(--dsw-static-neutral-550);
+  /* Dark palette half of the machine-blue split: blue-500 drops the building
+     lamp to contrast 4.0 on the rail while the cyan NEED_BUILD lamp rises to
+     8.0 (ΔE 67, ΔL* +22.3) — the pair is read by brightness first. */
+  --dsw-alias-state-building-primary: var(--dsw-static-blue-500);
   --dsw-alias-state-business-primary: var(--dsw-static-deepseek-400);
   --dsw-alias-state-business-tertiary: var(--dsw-static-deepseek-800);
   --dsw-alias-code-diff-added: var(--dsw-static-green-500-a12);
@@ -440,6 +492,11 @@ body[data-ds-dark-theme] {
   --dsw-alias-state-error-primary: var(--dsw-static-red-400);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-600);
+  /* Dark half of the NEED_BUILD 青: the bright cyan step (contrast 8.0 on the
+     rail) is the lamp you are meant to notice; the building blue below it is
+     deliberately quieter (2026-12-16 定稿, 判据源 = 用户原话「need-build 改用
+     青色提亮，相当于靠明暗补足对比度」). */
+  --dsw-alias-state-needbuild-primary: var(--dsw-static-cyan-400);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-900);

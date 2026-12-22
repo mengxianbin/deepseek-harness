@@ -159,8 +159,15 @@ async function bench(
       _sessionId: SessionId, _callId: string, _answer: QuestionAnswer,
     ): Promise<RemoteBooleanResult> => ({ ok: true, value: true })),
   }
+  // The exact `session/projections` read the parked-receipt settle makes
+  // (ask-divert-restart-1213): the Host's own fold, the same one its gate
+  // gates on. Defaults to the continued ask this fixture also projects.
+  const projectionsRead = vi.fn((_request: { readonly sessionId: SessionId }) => Promise.resolve({
+    ok: true as const,
+    value: { kind: 'sequenced' as const, asOfSeq: 1, values: { userQuestions: view([CONTINUED]) } },
+  }))
   ctx.provide('remote.userQuestions', remoteQuestions as never)
-  ctx.provide('remote', { $on: on, userQuestions: remoteQuestions } as never)
+  ctx.provide('remote', { $on: on, userQuestions: remoteQuestions, session: { projections: projectionsRead } } as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
   const invoke = (
@@ -191,6 +198,7 @@ async function bench(
     projection,
     inbox,
     remoteQuestions,
+    projectionsRead,
     invoke,
     async releasePending() {
       const delegates = [...pending.values()]
@@ -360,12 +368,13 @@ describe('apply', () => {
     expect(b.pending.getSnapshot()).toEqual([])
   })
 
-  it('registers the late-reply conversation node with the conversation runtime', async () => {
+  it('registers the late-reply conversation nodes with the conversation runtime', async () => {
     const b = await bench()
 
-    expect(b.registerNode).toHaveBeenCalledTimes(2)
+    expect(b.registerNode).toHaveBeenCalledTimes(3)
     expect(b.registerNode.mock.calls[0]![0]).toMatchObject({ kind: 'user-question-reply', target: 'chat' })
     expect(b.registerNode.mock.calls[1]![0]).toMatchObject({ kind: 'answered-user-question', target: 'chat' })
+    expect(b.registerNode.mock.calls[2]![0]).toMatchObject({ kind: 'queued-question-reply', target: 'chat' })
     expect(b.slots.entries('conversation.chat.node').map(entry => entry.options.key)).toEqual(['question-reply'])
   })
 
@@ -620,7 +629,7 @@ describe('apply', () => {
     expect(card.liveKeys()).toEqual(cards.map(item => item.key))
 
     await card.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
 
     b.remoteQuestions.answer.mockResolvedValueOnce({ ok: true, value: false })
     await expect(card.answer(ANSWER)).rejects.toThrow(/no longer answerable/)
@@ -640,7 +649,7 @@ describe('apply', () => {
     const earlier = b.pending.getSnapshot().find(card => card.callId === CALL)!
     expect(earlier.snapshot()).toMatchObject({ state: 'continued', channel: 'rpc' })
     await earlier.answer(ANSWER)
-    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER)
+    expect(b.remoteQuestions.answer).toHaveBeenCalledWith(SESSION_ID, CALL, ANSWER, undefined)
     expect(currentCard.snapshot().channel).toBe('waterfall')
 
     await currentCard.answer(ANSWER)
@@ -839,6 +848,30 @@ describe('questionAnswerSink', () => {
     }
   })
 
+  it('carries the draft attachments on the answer itself (ask-answer-attachments-1216)', async () => {
+    const b = await bench()
+    try {
+      const result = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+      const attachments = [
+        { type: 'image' as const, mediaType: 'image/png' as const, data: 'AA==' },
+        { type: 'file' as const, receiptId: 'staged-1' },
+      ]
+
+      await expect(sink.answer(SESSION_ID, 'Fast', attachments)).resolves.toEqual({ kind: 'success' })
+      // Every attachment rides the answer itself — files and images alike —
+      // so the message carrying the answer text carries them too, and no
+      // ordinary message follows the send.
+      await expect(result).resolves.toEqual({
+        answers: [{ id: 'mode', selected: [], custom: 'Fast' }],
+        content: attachments,
+      })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
   it('lifts a plain send to the batch note for a multi-question request', async () => {
     const b = await bench()
     try {
@@ -854,6 +887,42 @@ describe('questionAnswerSink', () => {
       await expect(result).resolves.toEqual({
         answers: [{ id: 'first', selected: [] }, { id: 'second', selected: [] }],
         note: 'the answer',
+      })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('leaves both text fields out for a blank draft (an attachments-only send)', async () => {
+    const b = await bench()
+    try {
+      const single = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      // A blank draft carries no text: no `custom` on a single question, so
+      // the batch stays the skip shape instead of recording an empty string.
+      await expect(sink.answer(SESSION_ID, '   ')).resolves.toEqual({ kind: 'success' })
+      await expect(single).resolves.toEqual({ answers: [{ id: 'mode', selected: [] }] })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('lifts no note for a blank draft on a multi-question request', async () => {
+    const b = await bench()
+    try {
+      const questions = [
+        { id: 'first', question: 'First?' },
+        { id: 'second', question: 'Second?' },
+      ]
+      const result = b.invoke(b.agent, { questions }, async () => ANSWER)
+      await Promise.resolve()
+      const sink = b.ctx.get('questionAnswerSink')!
+
+      await expect(sink.answer(SESSION_ID, '')).resolves.toEqual({ kind: 'success' })
+      await expect(result).resolves.toEqual({
+        answers: [{ id: 'first', selected: [] }, { id: 'second', selected: [] }],
       })
     } finally {
       await b.fiber.dispose()
@@ -890,6 +959,128 @@ describe('questionAnswerSink', () => {
       const carrier = new PendingQuestion(SESSION_ID, QUESTIONS, CALL)
       b.registerPendingInteraction(() => 0)(carrier, async () => {})
       await expect(sink.answer(SESSION_ID, 'Fast')).resolves.toMatchObject({ kind: 'error' })
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('settles the continued ask from the Host projection with the sent text as the batch note (ask-divert-restart-1213)', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      // The restart window: no card owns the Session here, so the settle
+      // reads the Host's exact projection instead of a card carrier. A
+      // two-question batch lifts the verbatim text to the batch-level note —
+      // the receipt this settle records carries the user's actual intent.
+      const pair: PendingUserQuestion = {
+        callId: CALL,
+        questions: [
+          { id: 'mode', question: 'Choose a mode' },
+          { id: 'scope', question: 'Choose a scope' },
+        ],
+        state: 'continued',
+      }
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: { userQuestions: view([pair]) } },
+      })
+
+      await expect(sink.settleParked!(SESSION_ID, '两问按推荐，立单派工。')).resolves.toBe(true)
+
+      expect(b.remoteQuestions.answer).toHaveBeenCalledWith(
+        SESSION_ID, CALL,
+        { answers: [{ id: 'mode', selected: [] }, { id: 'scope', selected: [] }], note: '两问按推荐，立单派工。' },
+        undefined,
+      )
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('never puts content on the parked settle — its message already carries the parts (ask-answer-attachments-1216)', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      const pair: PendingUserQuestion = {
+        callId: CALL,
+        questions: [{ id: 'mode', question: 'Choose a mode' }],
+        state: 'continued',
+      }
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: { userQuestions: view([pair]) } },
+      })
+
+      await expect(sink.settleParked!(SESSION_ID, 'Fast', [
+        { type: 'file', receiptId: 'staged-1' },
+      ])).resolves.toBe(true)
+
+      // The parked message was admitted by the ordinary prompt path and
+      // already carries these parts; `content` would admit them a second time
+      // into the reply (duplicate attachments on one message). `sources` stays
+      // empty — a file receipt is not a stored image source.
+      expect(b.remoteQuestions.answer).toHaveBeenCalledWith(
+        SESSION_ID, CALL,
+        { answers: [{ id: 'mode', selected: [], custom: 'Fast' }] },
+        [],
+      )
+      expect(b.remoteQuestions.answer.mock.calls[0]?.[2]).not.toHaveProperty('content')
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('declines when the Host projection lists no continued ask', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: { userQuestions: view([]) } },
+      })
+
+      await expect(sink.settleParked!(SESSION_ID, 'no ask open')).resolves.toBe(false)
+      expect(b.remoteQuestions.answer).not.toHaveBeenCalled()
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('declines a migration cut — cache hints are not an answerable fold', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'migration-required', values: {} },
+      } as never)
+
+      await expect(sink.settleParked!(SESSION_ID, 'anything')).resolves.toBe(false)
+      expect(b.remoteQuestions.answer).not.toHaveBeenCalled()
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('leaves plan-review to its own card — a plain send never answers it', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      const review: PendingUserQuestion = { callId: CALL, questions: [...PLAN_QUESTIONS], state: 'continued' }
+      b.projectionsRead.mockResolvedValueOnce({
+        ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: { userQuestions: view([review]) } },
+      })
+
+      await expect(sink.settleParked!(SESSION_ID, 'ship it')).resolves.toBe(false)
+      expect(b.remoteQuestions.answer).not.toHaveBeenCalled()
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
+  it('maps a rejected answer to false so the parked message stays for the next send', async () => {
+    const b = await bench()
+    try {
+      const sink = b.ctx.get('questionAnswerSink')!
+      b.remoteQuestions.answer.mockResolvedValueOnce({ ok: false, error: { message: 'call already settled' } })
+
+      await expect(sink.settleParked!(SESSION_ID, 'Fast')).resolves.toBe(false)
     } finally {
       await b.fiber.dispose()
     }

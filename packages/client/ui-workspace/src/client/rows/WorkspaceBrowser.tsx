@@ -16,12 +16,13 @@
  * are slot entries with their own behavior, so this component threads no
  * action callbacks and hosts no action surface.
  */
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
-  IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
+  IconCloseFillRegular,
+  IconEllipsisOutlineRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
@@ -34,13 +35,14 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
-  SealLightSnapshot, SealRowObserver, WorkspaceBrowserProps,
+  ArchivableSnapshot, SealRowObserver, WorkspaceBrowserProps,
 } from '../contract/slots.ts'
 import { mergeHostSeals } from '../session-actions/seal-light.ts'
-import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+import { frozenSnapshot, subscribeFrozen, tiersSnapshot } from '../session-actions/fsm-freeze.ts'
+import type { ArchivedFilter, AttentionTier, GroupNode, SessionNode, SessionRowState } from '../tree.ts'
 import {
-  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, liftQueuedRows, orderByResting, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY,
+  deriveFlat, deriveGroups, deriveQueue, deriveSearchResults, orderByResting, owningGroupKey,
+  owningParentFolder, pinCurrentBlank, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { HealthShield } from './HealthShield.tsx'
@@ -66,6 +68,8 @@ const SESSION_WATERMARK_AUTO_MAX = 50
 const SESSION_ROW_HEIGHT_PX = 32
 /** Vertical chrome the fitted watermark cannot cover (group header + overflow button + breathing room), in rows. */
 const SESSION_FIT_CHROME_RESERVE_ROWS = 2
+/** Identity-stable empty attention-tier whitelist: absent filter reads as 全不选 = 不过滤. */
+const EMPTY_TIER_FILTER: readonly AttentionTier[] = []
 
 /** Show the blank row plus the first `watermark` non-blank rows, in list order. */
 function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
@@ -162,48 +166,62 @@ function useNativeDragAcceptance(active: boolean): void {
   }, [active])
 }
 
-/** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
+/**
+ * 总控 view options（view-options-split-1210）：工具行的 ⋯ 菜单——第一层只有
+ * 「视图选项」入口，选中后菜单就地换成总控 VO 面板（分组方式 + 筛选会话），再点
+ * ⋯ / Esc / 点外即关并回第一层。
+ *
+ * 判据口径（用户 2026-12-10）：③「总控行新增⋯按钮，总控行的 view options 收到这
+ * 个⋯菜单里」——原 sliders 直挂锚钮退役；②「总控 VO 不控制 ABCD 分组」——面板不
+ * 含 tier 段（ABCD 归区级 VO、行尾常驻 = Rows.tsx `RowViewOptionsMenu`，两控件
+ * 独立不共享入口/状态）。分组/归档取项照旧关面板（abcd-1206 分期4 口径）；⋯ 锚钮
+ * icon-only + Tooltip。
+ */
+function ToolbarMoreMenu({ groupBy, archivedFilter, onGroupPick, onArchivedFilterPick, t }: {
   groupBy: SessionGroupBy
-  orderBy: SessionOrderBy
   archivedFilter: ArchivedFilter
   onGroupPick: (mode: SessionGroupBy) => void
-  onOrderPick: (mode: SessionOrderBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
   t: WorkspaceBrowserProps['t']
 }) {
   const [open, setOpen] = useState(false)
+  const [level, setLevel] = useState<'more' | 'viewOptions'>('more')
+  const close = (): void => { setOpen(false); setLevel('more') }
+  const items = level === 'more'
+    ? [{ id: 'viewOptions', label: t('viewOptions.label'), icon: <IconSlidersTwoOutlineRegular /> }]
+    : [
+      { type: 'label' as const, id: 'group-by', text: t('groupBy.label') },
+      { id: 'workspace', label: t('groupBy.workspace'), icon: <IconFolderCloseRegular /> },
+      { id: 'workspace-tree', label: t('groupBy.workspaceTree'), icon: <IconWorkspaceTreeOutlineRegular /> },
+      { id: 'flat', label: t('groupBy.flat'), icon: <IconFlatListOutlineRegular /> },
+      { type: 'separator' as const, id: 'archived-filter-separator' },
+      { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
+      { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
+      { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
+      { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+    ]
   return (
     <Menu
       open={open}
-      onClose={() => { setOpen(false) }}
-      items={[
-        { type: 'label' as const, id: 'group-by', text: t('groupBy.label') },
-        { id: 'workspace', label: t('groupBy.workspace'), icon: <IconFolderCloseRegular /> },
-        { id: 'workspace-tree', label: t('groupBy.workspaceTree'), icon: <IconWorkspaceTreeOutlineRegular /> },
-        { id: 'flat', label: t('groupBy.flat'), icon: <IconFlatListOutlineRegular /> },
-        { type: 'separator' as const, id: 'order-by-separator' },
-        { type: 'label' as const, id: 'order-by', text: t('orderBy.label') },
-        { id: 'manual', label: t('orderBy.manual'), icon: <IconChevronsUpDownOutlineRegular /> },
-        { id: 'updated', label: t('orderBy.updated'), icon: <IconClockOutlineRegular /> },
-        { type: 'separator' as const, id: 'archived-filter-separator' },
-        { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
-        { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
-        { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
-        { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
-      ]}
-      selectedIds={[
-        groupBy,
-        orderBy,
-        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
-      ]}
+      onClose={close}
+      items={items}
+      selectedIds={level === 'more'
+        ? []
+        : [
+          groupBy,
+          { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+        ]}
       onSelect={(id) => {
+        if (level === 'more') {
+          // 第一层唯一入口：就地换成总控 VO 面板（菜单不关）。
+          if (id === 'viewOptions') setLevel('viewOptions')
+          return
+        }
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
-        else if (id === 'manual' || id === 'updated') onOrderPick(id)
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
-        setOpen(false)
+        close()
       }}
       align="end"
       dense
@@ -212,54 +230,21 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
       // be cut off at the header's bounds.
       portal
       anchor={(
-        <Tooltip label={t('viewOptions.label')} side="bottom" delayMs={500} portal>
+        <Tooltip label={t('actions.more')} side="bottom" delayMs={500} portal>
           <button
             type="button"
             className={clsx(css.iconButton, css.wide)}
-            aria-label={t('viewOptions.label')}
-            onClick={() => { setOpen(v => !v) }}
+            aria-label={t('actions.more')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => { if (open) close(); else setOpen(true) }}
           >
-            <IconSlidersTwoOutlineRegular />
+            <IconEllipsisOutlineRegular />
           </button>
         </Tooltip>
       )}
     />
   )
-}
-
-/** In-flight root-row drag: source identity plus the current insert marker. */
-interface DragState {
-  /** Workspace id, or {@link UNGROUPED_KEY} for the browser-local loose-session account. */
-  accountKey: string
-  sessionId: SessionNode['id']
-  /** Source row was pinned at drag start; drop targets share the pinned block. */
-  pinned: boolean
-  /** Row the marker sits on and which half (insert above/below it). */
-  over: { id: SessionNode['id']; half: 'before' | 'after' } | null
-}
-
-/** Apply a visible drop to the complete account without removing hidden members. */
-function sessionDragOrder(
-  order: readonly SessionId[],
-  rows: readonly SessionNode[],
-  drag: DragState,
-  over: NonNullable<DragState['over']>,
-): SessionId[] | undefined {
-  const source = rows.find(row => row.id === drag.sessionId)
-  const target = rows.find(row => row.id === over.id)
-  if (source === undefined || target === undefined || source.blank
-    || source.pinned !== drag.pinned || target.pinned !== drag.pinned
-    || source.id === target.id || !order.includes(source.id)) return
-  const section = rows.filter(row => row.pinned === drag.pinned)
-  const sourceIndex = section.findIndex(row => row.id === source.id)
-  const withoutSource = section.filter(row => row.id !== source.id)
-  const insertAt = withoutSource.findIndex(row => row.id === target.id) + (over.half === 'after' ? 1 : 0)
-  if (insertAt === sourceIndex) return
-  const next = order.filter(id => id !== source.id)
-  const targetIndex = next.indexOf(target.id)
-  if (targetIndex === -1) return
-  next.splice(targetIndex + (over.half === 'after' ? 1 : 0), 0, source.id)
-  return pinCurrentBlank(next, rows.find(row => row.blank)?.id)
 }
 
 /** In-flight Workspace-row drag: source identity plus the current marker. */
@@ -288,10 +273,10 @@ type SessionTreeProps = Pick<
   watchSessionJobs: WorkspaceBrowserProps['watchSessionJobs']
   /**
    * FORK archive-seal-light-1101: the C1 verdict snapshot the row lamps read,
-   * read once from the browser's bound `useSealLight` hook and threaded down
+   * read once from the browser's bound `useArchivable` hook and threaded down
    * as plain data — rows hold no subscription machinery of their own.
    */
-  seals: SealLightSnapshot
+  seals: ArchivableSnapshot
   /**
    * FORK archive-seal-light-1101: the row-side observation channel behind the
    * lamps — a mounted lamp joins the check's id set through it.
@@ -312,6 +297,10 @@ type SessionTreeProps = Pick<
   workspaces: readonly WorkspaceView[]
   /** Browser-projected order for Sessions outside every Workspace. */
   ungroupedSessionIds: readonly SessionId[]
+  /** Attention-tier whitelist (ABCD 筛选); empty set = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
+  /** 区级 VO（view-options-split-1210）：workspace 行尾常驻锚钮的 toggle 座位。 */
+  onTierToggle: (tier: AttentionTier) => void
   /** Whether the current Workspace stream has a complete Host baseline. */
   workspaceReady: boolean
   /** Grouping, ordering, and filter changes replace the view without row motion. */
@@ -322,8 +311,6 @@ type SessionTreeProps = Pick<
   groupExpansion: Readonly<Record<string, boolean>>
   /** Persist one Workspace group's expansion. */
   setGroupExpanded: (key: string, expanded: boolean) => void
-  /** Save a drag order and select Manual. */
-  setSessionOrder: (accountKey: string, order: readonly string[]) => void
   /** Registry-global pin and archive sets plus the archived-visibility choice. */
   rowState: SessionRowState
   /** Switch the archived filter back to the default hide-archived view. */
@@ -337,10 +324,12 @@ type SessionTreeProps = Pick<
 }
 
 /**
- * queue-zone-1113 (2026-11-13 ruling): the global 「要我拿主意」 segment is gone —
- * no segment, no count bar, no fold, no 「无待办」 line. Queued red/yellow rows
- * live inside their Workspace group (red band first, yellow band after —
- * `deriveGroups`), and the flat list lifts the same bands to its top.
+ * queue-zone-1113 (2026-11-13 ruling) · 归类义 2026-12-03 对齐四键: the global
+ * 「要我拿主意」 segment is gone — no segment, no count bar, no fold, no
+ * 「无待办」 line, and no queued band lifts above the sort either. Both list
+ * bodies order every row by the four-key formula (设计 session-row-redesign-1202
+ * §一, ask `four-key-adoption`「改为四维模型后，没有【红黄压过档位】的案例了吧？」);
+ * the queue survives only as the group header's badge counts.
  *
  * 2026-11-26: the 安康位 alarm line that used to lead BOTH list bodies is
  * removed too (对账 / duty / stale / autoRoute / revive — all five verdicts).
@@ -416,14 +405,14 @@ function SessionListError({ onRetry, t }: { onRetry: () => void; t: SessionTreeP
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
+  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, tierFilter, onTierToggle,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t,
+  home, t,
   revealSessionId, onSessionRevealed, shortcuts, watchSessionJobs, seals, sealRows,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
@@ -453,12 +442,11 @@ function SessionTree({
     measure()
     return () => { observer.disconnect() }
   }, [])
-  // Transient drag marker state; the selected mode owns the resulting order.
-  const [drag, setDrag] = useState<DragState | null>(null)
-  const sessionDropCommitted = useRef(false)
+  // Transient Workspace-row drag marker state (session-row-redesign-1202 §九①:
+  // Session reorder drag retired — only the Workspace groups still drag).
   const [workspaceDrag, setWorkspaceDrag] = useState<WorkspaceDragState | null>(null)
   const workspaceDropCommitted = useRef(false)
-  const nativeDragActive = drag !== null || workspaceDrag !== null
+  const nativeDragActive = workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
   const currentGroup = current === undefined || !workspaceReady
     ? undefined
@@ -488,9 +476,9 @@ function SessionTree({
     return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
       .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
   }, [groupExpansion, parents, workspaces])
-  // queue-zone-1113: no global segment owns these rows — the queue is a pure
-  // classification, and `deriveGroups` keeps every queued row inside its
-  // Workspace group, banded to the top (red p1 first, yellow p0 after).
+  // queue-zone-1113 归类义 (2026-12-03 对齐四键): no global segment owns these
+  // rows and no band lifts — `deriveGroups` keeps every queued row at its
+  // four-key position inside its Workspace group; `queued` feeds badge counts.
   const queue = useMemo(
     () => deriveQueue(list, statuses, rowState.archivedSessionIds, workspaces),
     [list, statuses, rowState.archivedSessionIds, workspaces],
@@ -499,8 +487,8 @@ function SessionTree({
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
-    }, queue.queued),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued],
+    }, queue.queued, tierFilter),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, queue.queued, tierFilter],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -540,22 +528,6 @@ function SessionTree({
     return false
   }
   const now = Date.now()
-  const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
-    if (sessionDropCommitted.current) return
-    sessionDropCommitted.current = true
-    setDrag(null)
-    const group = groups.find(candidate => candidate.key === activeDrag.accountKey)
-    if (group === undefined) return
-    if (over.id === activeDrag.sessionId) return
-    const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY
-      ? ungroupedSessionIds
-      : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
-    if (accountSessionIds === undefined) return
-    const dragWatermark = sessionWatermarks[group.key] ?? fittedSessionWatermark
-    const renderedSessions = watermarkRows(group.sessions, dragWatermark).rows
-    const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over)
-    if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder)
-  }
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
     over: NonNullable<WorkspaceDragState['over']>,
@@ -687,6 +659,7 @@ function SessionTree({
           useWorkspaceAccess={useWorkspaceAccess}
           containsCurrentDescendant={currentAncestors.has(group.key)}
           home={home}
+          viewOptions={{ tierFilter, onTierToggle }}
           t={t}
           onToggle={() => {
             if (group.expanded) dropWatermarks(key => withinGroup(key, group.key))
@@ -703,61 +676,28 @@ function SessionTree({
             {childRows}
           </div>
         )}
-        {sessions.map((node) => {
-        // Session drag never leaves its browser-local account, and pinned
-        // rows reorder only within their leading pinned block.
-          const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
-          const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
-            node.blank ? 'after' : half
-          const dragProps = {
-            start: () => {
-              sessionDropCommitted.current = false
-              setDrag({ accountKey: group.key, sessionId: node.id, pinned: node.pinned, over: null })
-            },
-            active: compatibleTarget,
-            marker: sameGroupDrag && drag.over?.id === node.id ? drag.over.half : null,
-            hover: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
-              setDrag(d => (d === null ? d : {
-                ...d, over: { id: node.id, half: normalizeHalf(half) },
-              }))
-            },
-            drop: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
-              if (drag === null) return
-              commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) })
-            },
-            end: (claimed: boolean) => {
-              if (!claimed && drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
-              else setDrag(null)
-              sessionDropCommitted.current = false
-            },
-          }
-          return (
-            <SessionNodeItem
-              key={node.id}
-              node={node}
-              currentId={current}
-              now={now}
-              onOpen={open}
-              onRenameRequest={onSessionRenameRequest}
-              renderSlot={renderSlot}
-              renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-              useContextMenuTarget={useContextMenuTarget}
-              onReveal={node.id === revealSessionId && group.key === revealGroup
-                ? () => { onSessionRevealed(node.id) }
-                : undefined}
-              drag={dragProps}
-              watchSessionJobs={watchSessionJobs}
-              home={home}
-              seals={seals}
-              sealRows={sealRows}
-              useSessionAccess={useSessionAccess}
-              t={t}
-            />
-          )
-        })}
+        {sessions.map(node => (
+          <SessionNodeItem
+            key={node.id}
+            node={node}
+            currentId={current}
+            now={now}
+            onOpen={open}
+            onRenameRequest={onSessionRenameRequest}
+            renderSlot={renderSlot}
+            renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+            useContextMenuTarget={useContextMenuTarget}
+            onReveal={node.id === revealSessionId && group.key === revealGroup
+              ? () => { onSessionRevealed(node.id) }
+              : undefined}
+            watchSessionJobs={watchSessionJobs}
+            home={home}
+            seals={seals}
+            sealRows={sealRows}
+            useSessionAccess={useSessionAccess}
+            t={t}
+          />
+        ))}
         {collapsed.hiddenCount > 0 && (
           <button
             type="button"
@@ -788,9 +728,10 @@ function SessionTree({
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)} containerRef={treeBodyRef}>
-      {/* queue-zone-1113: no segment leads the list — queued rows live banded
-          inside their groups below. The list-start drop marker follows it: a
-          workspace drop lands before the first workspace. */}
+      {/* queue-zone-1113 归类义 (2026-12-03 对齐四键): no segment and no band
+          leads the list — queued rows live at their four-key position below.
+          The list-start drop marker follows it: a workspace drop lands before
+          the first workspace. */}
       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
       <AnimatedRows
         className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
@@ -811,8 +752,8 @@ function SessionTree({
 
 /** The flat "In one list" body: every session is one draggable top-level row. */
 function FlatList({
-  list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
-  usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
+  list, sessionIds, tierFilter, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
+  usePanelInfo, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
   watchSessionJobs, seals, sealRows, workspaces,
 }: Pick<
@@ -824,7 +765,6 @@ function FlatList({
   | 'renderSlot'
   | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'
   | 'usePanelInfo'
-  | 'setSessionOrder'
   | 'workspaceReady'
   | 'animationResetKey'
   | 'revealSessionId'
@@ -837,53 +777,34 @@ function FlatList({
   | 'seals'
   | 'sealRows'
   | 'workspaces'
+  | 'tierFilter'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  // queue-zone-1113: the flat view carries no segment — the queue is a pure
-  // classification whose rows stay in the flow, lifted to its top below.
-  const queue = useMemo(
-    () => deriveQueue(list, statuses, rowState.archivedSessionIds, workspaces),
-    [list, statuses, rowState.archivedSessionIds, workspaces],
-  )
   const allRows = useMemo(
-    () => deriveFlat(list, sessionIds, rowState, statuses, workspaces),
-    [list, sessionIds, rowState, statuses, workspaces],
+    () => deriveFlat(list, sessionIds, rowState, statuses, workspaces, tierFilter),
+    [list, sessionIds, rowState, statuses, workspaces, tierFilter],
   )
-  const rows = useMemo(
-    // queue-zone-1113: queued rows never leave the flow — they lift to the
-    // list's top (red band first, yellow band after, recency inside each)
-    // while every other row keeps its selected order.
-    () => liftQueuedRows(allRows, queue.queued),
-    [allRows, queue.queued],
-  )
-  const [drag, setDrag] = useState<DragState | null>(null)
-  const dropCommitted = useRef(false)
-  useNativeDragAcceptance(drag !== null)
+  // queue-zone-1113 归类义 (2026-12-03 对齐四键): no queued band lifts — the
+  // flat list renders its four-key order as-is.
+  const rows = allRows
   const currentId = panelActive
     ? undefined
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
-  const commitDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
-    if (dropCommitted.current) return
-    dropCommitted.current = true
-    setDrag(null)
-    const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over)
-    if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder)
-  }
   const now = Date.now()
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
-      {/* queue-zone-1113: no segment leads the flat body — queued rows are
-          lifted to the top of the flow below. */}
+      {/* queue-zone-1113 归类义 (2026-12-03 对齐四键): no segment and no queued
+          band leads the flat body — four-key order all the way down. */}
       <AnimatedRows
         className={clsx(css.list, css.flatList)}
         role="tree"
         label={t('section.sessions')}
         rowKeys={rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`)}
-        ready={list.phase === 'ready' && workspaceReady && drag === null}
+        ready={list.phase === 'ready' && workspaceReady}
         resetKey={animationResetKey}
       >
         {/* The empty placeholder names a list with nothing at all — queued
@@ -891,54 +812,28 @@ function FlatList({
         {allRows.length === 0 && (
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
-        {rows.map((node) => {
-          const active = drag !== null && drag.pinned === node.pinned
-          const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
-            node.blank ? 'after' : half
-          return (
-            <SessionNodeItem
-              key={node.id}
-              node={node}
-              currentId={currentId}
-              now={now}
-              onOpen={open}
-              onRenameRequest={onSessionRenameRequest}
-              renderSlot={renderSlot}
-              renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-              useContextMenuTarget={useContextMenuTarget}
-              onReveal={node.id === revealSessionId
-                ? () => { onSessionRevealed(node.id) }
-                : undefined}
-              watchSessionJobs={watchSessionJobs}
-              useSessionAccess={useSessionAccess}
-              seals={seals}
-              sealRows={sealRows}
-              drag={{
-                start: () => {
-                  dropCommitted.current = false
-                  setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, pinned: node.pinned, over: null })
-                },
-                active,
-                marker: active && drag.over?.id === node.id ? drag.over.half : null,
-                hover: (half) => {
-                  setDrag(current => current === null ? current : {
-                    ...current, over: { id: node.id, half: normalizeHalf(half) },
-                  })
-                },
-                drop: (half) => {
-                  if (drag !== null) commitDrag(drag, { id: node.id, half: normalizeHalf(half) })
-                },
-                end: (claimed) => {
-                  if (!claimed && drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
-                  else setDrag(null)
-                  dropCommitted.current = false
-                },
-              }}
-              home={home}
-              t={t}
-            />
-          )
-        })}
+        {rows.map(node => (
+          <SessionNodeItem
+            key={node.id}
+            node={node}
+            currentId={currentId}
+            now={now}
+            onOpen={open}
+            onRenameRequest={onSessionRenameRequest}
+            renderSlot={renderSlot}
+            renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+            useContextMenuTarget={useContextMenuTarget}
+            onReveal={node.id === revealSessionId
+              ? () => { onSessionRevealed(node.id) }
+              : undefined}
+            watchSessionJobs={watchSessionJobs}
+            useSessionAccess={useSessionAccess}
+            seals={seals}
+            sealRows={sealRows}
+            home={home}
+            t={t}
+          />
+        ))}
       </AnimatedRows>
     </HoverCardGroup>
   )
@@ -960,6 +855,7 @@ function SearchResults({
   workspaces,
   archivedSessionIds,
   archivedFilter,
+  tierFilter,
   query,
   remote,
   resultLimit,
@@ -975,6 +871,8 @@ function SearchResults({
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
   archivedFilter: ArchivedFilter
+  /** Attention-tier whitelist (ABCD 筛选); empty set = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
   /** Unarchive an archived result row in place. */
   onUnarchive: (id: SessionNode['id']) => void
   query: string
@@ -1010,8 +908,9 @@ function SearchResults({
       currentRemote,
       resultLimit,
       index,
+      tierFilter,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
+    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index, tierFilter],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -1105,7 +1004,7 @@ export function WorkspaceBrowser({
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
   t,
   watchSessionJobs,
-  useSealLight,
+  useArchivable,
   sealRows,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo(info => info.home)
@@ -1114,16 +1013,17 @@ export function WorkspaceBrowser({
   // endpoint that does not exist yet leaves this snapshot at its failed-check
   // stamps, and the rows' own registration drives when it refreshes. The
   // Host-carried verdicts (seal-light-host-state-1109) overlay it below.
-  const storeSeals = useSealLight(snapshot => snapshot)
+  const storeSeals = useArchivable(snapshot => snapshot)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
   const addShortcut = shortcuts.find(row => row.id === 'workspace.add')
   const shortcutState = useWorkspaceShortcuts(state => state)
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions(state => state)
-  // 状态序 (拍板账⑧) feeds the default (最近更新) order below, so the browser
-  // body subscribes to the status snapshot itself instead of only handing the
-  // hook down to the row lists. The snapshot identity only moves when a status
+  // 四键状态色 (session-row-redesign-1202 §一：冻结 > 档位 > 状态色 > 最近更新)
+  // feeds the only order below, so the browser body subscribes to the status
+  // snapshot itself instead of only handing the hook down to the row lists.
+  // The snapshot identity only moves when a status
   // fact actually changed (`sameSessionStatus` de-dupes the heartbeat tick), so
   // this is a re-render per status event, not per tick.
   const statuses = useSessionStatus(state => state)
@@ -1153,12 +1053,29 @@ export function WorkspaceBrowser({
   // flow reads): a composition without a picking affordance can add nothing.
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
   const groupBy = useStore(s => s.groupBy)
-  const orderBy = useStore(s => s.orderBy)
+  // 键① 冻结态 (session-row-redesign-1202 §一): the four-key sort sinks
+  // frozen rows, read from the same badge map the rows' ❄/🔒 wears —
+  // one shared store, one summary fold for the whole browser.
+  const frozen = useSyncExternalStore(subscribeFrozen, frozenSnapshot, frozenSnapshot)
+  const frozenIds = useMemo(() => new Set(frozen.keys()), [frozen])
+  // 键② 档位 (session-row-redesign-1202 §一): the freezeControl fold from
+  // the SAME summary projection as the badge — one fold serves both, no new traffic.
+  const tiers = useSyncExternalStore(subscribeFrozen, tiersSnapshot, tiersSnapshot)
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
+  // ABCD 筛选 whitelist (abcd-attention-landing-1206 分期4): the view store's
+  // persisted row filter (裁定③ 刷新有记忆、不入仓); absent/empty = 全不选 =
+  // 不过滤. The Set identity only moves when the whitelist itself moves, so
+  // the derive memos below stay still between picks.
+  const tierFilter = useStore(s => s.tierFilter ?? EMPTY_TIER_FILTER)
+  const tierFilterSet = useMemo(() => new Set(tierFilter), [tierFilter])
+  const toggleTierFilter = (tier: AttentionTier): void => {
+    actions.setTierFilter(
+      tierFilter.includes(tier) ? tierFilter.filter(active => active !== tier) : [...tierFilter, tier],
+    )
+  }
   const groupExpansion = useStore(s => s.groupExpansion)
-  const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = (sessionId: SessionId): void => {
@@ -1204,15 +1121,14 @@ export function WorkspaceBrowser({
     [orderState, archivedFilter],
   )
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
-  // 最近更新 is no longer pure activity: the 状态序 primary key (已完成 >
-  // 静默 > 运行中) decides the tier and the last-activity timestamp only
-  // tie-breaks inside one. 手动排序 keeps the user's explicit drag order —
-  // it replaced the sort key with an arrangement the user made on purpose.
+  // 四键唯一公式 (session-row-redesign-1202 §一/§九①): every account orders by
+  // the same four-key formula — the manual/updated switch and its drag writer
+  // are gone, so there is one order to compute. The sort stays a pure
+  // function of the snapshots (list, statuses, frozen map), so the order moves
+  // only when one of them lands — never per render tick.
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
     const memberIds = workspace.sessionIds
-    const baseOrder = orderBy === 'updated'
-      ? orderByResting(memberIds, list, statuses, orderState)
-      : reconcileManualOrder(memberIds, sessionOrderByAccount[workspace.workspaceId], list.byId, orderState)
+    const baseOrder = orderByResting(memberIds, list, statuses, frozenIds, tiers)
     return {
       ...workspace,
       sessionIds: pinCurrentBlank(
@@ -1220,30 +1136,21 @@ export function WorkspaceBrowser({
         currentBlank !== undefined && memberIds.includes(currentBlank) ? currentBlank : undefined,
       ),
     }
-  }), [currentBlank, list, orderBy, orderState, sessionOrderByAccount, statuses, workspaces])
+  }), [currentBlank, frozenIds, list, statuses, tiers, workspaces])
   const orderedUngroupedSessionIds = useMemo(() => {
-    const baseOrder = orderBy === 'updated'
-      ? orderByResting(ungroupedMemberIds, list, statuses, orderState)
-      : reconcileManualOrder(ungroupedMemberIds, sessionOrderByAccount[UNGROUPED_KEY], list.byId, orderState)
+    const baseOrder = orderByResting(ungroupedMemberIds, list, statuses, frozenIds, tiers)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && ungroupedMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
-  }, [currentBlank, list, orderBy, orderState, sessionOrderByAccount, statuses, ungroupedMemberIds])
+  }, [currentBlank, frozenIds, list, statuses, tiers, ungroupedMemberIds])
   const orderedFlatSessionIds = useMemo(() => {
-    const baseOrder = orderBy === 'updated'
-      ? orderByResting(flatMemberIds, list, statuses, orderState)
-      : reconcileManualOrder(flatMemberIds, sessionOrderByAccount[FLAT_SESSION_ORDER_KEY], list.byId, orderState)
+    const baseOrder = orderByResting(flatMemberIds, list, statuses, frozenIds, tiers)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
-  }, [currentBlank, flatMemberIds, list, orderBy, orderState, sessionOrderByAccount, statuses])
-  const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
-    ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
-    [UNGROUPED_KEY, orderedUngroupedSessionIds] as const,
-    [FLAT_SESSION_ORDER_KEY, orderedFlatSessionIds] as const,
-  ]), [orderedFlatSessionIds, orderedUngroupedSessionIds, orderedWorkspaces])
+  }, [currentBlank, flatMemberIds, frozenIds, list, statuses, tiers])
   useEffect(() => {
     if (workspacePhase !== 'ready') return
     actions.retainAccountKeys([
@@ -1252,45 +1159,6 @@ export function WorkspaceBrowser({
       ...workspaces.map(workspace => workspace.workspaceId),
     ])
   }, [actions.retainAccountKeys, workspacePhase, workspaces])
-  useEffect(() => {
-    if (list.phase !== 'ready' || workspaceReady || orderBy !== 'manual' || currentBlank === undefined) return
-    // A first prompt can end blank pinning before the Workspace baseline arrives.
-    // Preserve saved members until that baseline can establish departures.
-    const changed: Record<string, readonly string[]> = {}
-    for (const [key, ids] of Object.entries(activeSessionOrders)) {
-      if (key !== FLAT_SESSION_ORDER_KEY && workspacePhase !== 'ready') continue
-      const saved = sessionOrderByAccount[key] ?? []
-      if (ids[0] !== currentBlank || saved[0] === currentBlank) continue
-      changed[key] = [currentBlank, ...saved.filter(id => id !== currentBlank)]
-    }
-    if (Object.keys(changed).length > 0) actions.syncSessionOrders(changed)
-  }, [
-    actions.syncSessionOrders,
-    activeSessionOrders,
-    currentBlank,
-    list.phase,
-    orderBy,
-    sessionOrderByAccount,
-    workspacePhase,
-    workspaceReady,
-  ])
-  useEffect(() => {
-    if (list.phase !== 'ready' || !workspaceReady || orderBy !== 'manual' || currentBlank === undefined) return
-    const moved = Object.entries(activeSessionOrders).some(([key, ids]) =>
-      ids[0] === currentBlank && sessionOrderByAccount[key]?.[0] !== currentBlank)
-    if (moved) actions.syncSessionOrders(activeSessionOrders)
-  }, [
-    actions.syncSessionOrders,
-    activeSessionOrders,
-    currentBlank,
-    list.phase,
-    orderBy,
-    sessionOrderByAccount,
-    workspaceReady,
-  ])
-  const saveSessionOrder = (accountKey: string, order: readonly string[]): void => {
-    actions.setSessionOrder(accountKey, order, activeSessionOrders)
-  }
   // The query outlives the tree and the input (both wide-only) so collapsing
   // does not silently drop an in-progress filter.
   const [query, setQuery] = useState('')
@@ -1526,17 +1394,8 @@ export function WorkspaceBrowser({
           </div>
         )}
         <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
-          {wide && (
-            <ViewOptionsMenu
-              groupBy={groupBy}
-              orderBy={orderBy}
-              archivedFilter={archivedFilter}
-              onGroupPick={actions.setGroupBy}
-              onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}
-              onArchivedFilterPick={pickArchivedFilter}
-              t={t}
-            />
-          )}
+          {/* 换序（toolbar-btn-order-1211，用户 2026-12-11：「添加工作区」在左、
+              ⋯ 在右）——两钮互换子块顺序，按钮本体/标签/菜单/60px clip 零改。 */}
           {/* Adding is the button's one action, so a composition with no
               picking affordance has nothing to offer here: the region hides the
               button rather than leaving a dead one in the header. */}
@@ -1555,6 +1414,15 @@ export function WorkspaceBrowser({
                 <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
               </button>
             </Tooltip>
+          )}
+          {wide && (
+            <ToolbarMoreMenu
+              groupBy={groupBy}
+              archivedFilter={archivedFilter}
+              onGroupPick={actions.setGroupBy}
+              onArchivedFilterPick={pickArchivedFilter}
+              t={t}
+            />
           )}
         </div>
         {/* FORK dsh-local (collab-step4-c5, marker: healthShield): the 安康位
@@ -1636,6 +1504,7 @@ export function WorkspaceBrowser({
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
+              tierFilter={tierFilterSet}
               query={normalizedQuery}
               remote={remoteSearch}
               resultLimit={searchResultLimit}
@@ -1657,17 +1526,17 @@ export function WorkspaceBrowser({
                   usePanelInfo={usePanelInfo}
                   list={list}
                   sessionIds={orderedFlatSessionIds}
+                  tierFilter={tierFilterSet}
                   rowState={rowState}
                   onLeaveArchivedOnly={leaveArchivedOnly}
                   workspaceReady={workspaceReady}
-                  animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                  animationResetKey={`${groupBy}/${archivedFilter}`}
                   useSessionStatus={useSessionStatus}
                   open={guardedOpen}
                   onSessionRenameRequest={requestSessionRename}
                   renderSlot={renderSlot}
                   renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
                   useContextMenuTarget={useContextMenuTarget}
-                  setSessionOrder={saveSessionOrder}
                   revealSessionId={revealSessionId}
                   onSessionRevealed={acknowledgeSessionReveal}
                   watchSessionJobs={watchSessionJobs}
@@ -1693,12 +1562,13 @@ export function WorkspaceBrowser({
                   useContextMenuTarget={useContextMenuTarget}
                   workspaces={orderedWorkspaces}
                   ungroupedSessionIds={orderedUngroupedSessionIds}
+                  tierFilter={tierFilterSet}
+                  onTierToggle={toggleTierFilter}
                   workspaceReady={workspaceReady}
                   nestWorkspaces={groupBy === 'workspace-tree'}
-                  animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                  animationResetKey={`${groupBy}/${archivedFilter}`}
                   groupExpansion={groupExpansion}
                   setGroupExpanded={actions.setGroupExpanded}
-                  setSessionOrder={saveSessionOrder}
                   rowState={rowState}
                   onLeaveArchivedOnly={leaveArchivedOnly}
                   startSession={startSession}

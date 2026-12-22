@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionId, Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -72,6 +73,13 @@ async function waitFor(predicate: () => boolean, timeout = 5000, interval = 10):
     await new Promise(r => setTimeout(r, interval))
   }
 }
+
+/**
+ * The hook runner hands the command line to `bash -c`, which eats backslashes as
+ * escape characters — a Windows temp path must reach bash in POSIX form. On
+ * POSIX hosts the replacement is a no-op.
+ */
+const posixPath = (p: string): string => p.replace(/\\/g, '/')
 
 describe('unmatched hooks and directory recovery', () => {
   it.each([
@@ -296,5 +304,141 @@ describe('hooks-codex bridge', () => {
     expect(unwrapped.name).toBe('hooks-codex')
     expect(unwrapped.inject).toEqual(['shell', 'agents', 'workingDirectory'])
     expect(typeof unwrapped.apply).toBe('function')
+  })
+})
+
+describe('hooks-codex bridge — PreCompact / PostCompact', () => {
+  it('runs both compaction hooks with the Codex payload and PostCompact context reaches the next request', async () => {
+    const dir = configDir()
+    const preStdin = join(dir, 'pre-stdin.json')
+    const postStdin = join(dir, 'post-stdin.json')
+    const preMarker = join(dir, 'pre-ran')
+    const autoMarker = join(dir, 'auto-ran')
+    const postMarker = join(dir, 'post-ran')
+    script(dir, 'pre.sh', `#!/usr/bin/env bash\ncat > "${preStdin}"\ntouch "${preMarker}"\n`)
+    script(dir, 'auto.sh', `#!/usr/bin/env bash\ntouch "${autoMarker}"\n`)
+    script(dir, 'post.sh', `#!/usr/bin/env bash\ncat > "${postStdin}"\necho '{"hookSpecificOutput":{"hookEventName":"PostCompact","additionalContext":"codex ledger pointer"}}'\ntouch "${postMarker}"\n`)
+    writeHooks(dir, {
+      PreCompact: [
+        { matcher: 'manual', hooks: [{ type: 'command', command: posixPath(join(dir, 'pre.sh')) }] },
+        { matcher: 'auto', hooks: [{ type: 'command', command: posixPath(join(dir, 'auto.sh')) }] },
+      ],
+      PostCompact: [{ hooks: [{ type: 'command', command: posixPath(join(dir, 'post.sh')) }] }],
+    })
+
+    const adapter = new MockAdapter([textResponse('ok')])
+    const ctx = await harness(dir, adapter)
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('codex-compact-manual'), { provider: 'mock', model: 'mock' })
+    await ctx.parallel('compaction/before-summary', {
+      session: agent.session,
+      compactionId: brandString<CompactionId>('codex-manual-1'),
+      turn: null,
+      trigger: 'manual',
+    })
+    await ctx.parallel('compaction/after-summary', {
+      session: agent.session,
+      compactionId: brandString<CompactionId>('codex-manual-1'),
+      turn: null,
+      trigger: 'manual',
+      summary: [{ type: 'text', text: 'the compacted summary' }],
+    })
+
+    expect(existsSync(preMarker)).toBe(true)
+    expect(existsSync(autoMarker)).toBe(false) // matcher `auto` rejected trigger `manual`
+    expect(existsSync(postMarker)).toBe(true)
+    const preInput = JSON.parse(readFileSync(preStdin, 'utf8')) as Record<string, unknown>
+    expect(preInput).toMatchObject({
+      hook_event_name: 'PreCompact',
+      trigger: 'manual',
+      model: 'test-model',
+      permission_mode: 'default',
+      transcript_path: null,
+      session_id: 'codex-compact-manual',
+    })
+    expect(typeof preInput.turn_id).toBe('string')
+    // A standalone manual compaction has no open turn, so it records no turn-enclosed hook/* pair.
+    expect(events(agent).some(e => e.type === 'hook/invoked')).toBe(false)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+    expect(JSON.stringify(adapter.requests[0]!.messages)).toContain('codex ledger pointer')
+  })
+
+  it('fires the seam inside the owning turn and records the hook/* pair there', async () => {
+    const dir = configDir()
+    const autoMarker = join(dir, 'auto-ran')
+    const manualMarker = join(dir, 'manual-ran')
+    script(dir, 'auto.sh', `#!/usr/bin/env bash\ntouch "${autoMarker}"\n`)
+    script(dir, 'manual.sh', `#!/usr/bin/env bash\ntouch "${manualMarker}"\n`)
+    writeHooks(dir, {
+      PreCompact: [
+        { matcher: 'manual', hooks: [{ type: 'command', command: posixPath(join(dir, 'manual.sh')) }] },
+        { matcher: 'auto', hooks: [{ type: 'command', command: posixPath(join(dir, 'auto.sh')) }] },
+      ],
+      PostCompact: [{ hooks: [{ type: 'command', command: posixPath(join(dir, 'auto.sh')) }] }],
+    })
+
+    const box: { session?: Session; fired?: boolean } = {}
+    const adapter = new MockAdapter([textResponse('ok')])
+    const ctx = await harness(dir, adapter, (c) => {
+      c.on('agent/pre-step', async ({ turn, signal }, next) => {
+        const session = box.session
+        if (session !== undefined && box.fired !== true) {
+          box.fired = true
+          await c.parallel('compaction/before-summary', {
+            session, compactionId: brandString<CompactionId>('codex-auto-1'), turn, trigger: 'auto', signal,
+          })
+          await c.parallel('compaction/after-summary', {
+            session, compactionId: brandString<CompactionId>('codex-auto-1'), turn, trigger: 'auto', signal,
+            summary: [{ type: 'text', text: 'auto summary' }],
+          })
+        }
+        return next()
+      })
+    })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('codex-compact-auto'), { provider: 'mock', model: 'mock' })
+    box.session = agent.session
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+
+    expect(existsSync(autoMarker)).toBe(true)
+    expect(existsSync(manualMarker)).toBe(false)
+    expect(events(agent)
+      .filter(e => e.type === 'hook/invoked' || e.type === 'hook/result')
+      .map(e => `${e.type}:${e.data.point}`))
+      .toEqual([
+        'hook/invoked:PreCompact',
+        'hook/result:PreCompact',
+        'hook/invoked:PostCompact',
+        'hook/result:PostCompact',
+      ])
+    expect(events(agent)
+      .filter(e => e.type === 'hook/invoked')
+      .every(e => e.type === 'hook/invoked' && e.data.turn === 1)).toBe(true)
+  })
+
+  it('runs compaction hooks for a session without a live agent and drops PostCompact context loudly', async () => {
+    const dir = configDir()
+    const preMarker = join(dir, 'pre-ran')
+    script(dir, 'pre.sh', `#!/usr/bin/env bash\ntouch "${preMarker}"\n`)
+    script(dir, 'post.sh', '#!/usr/bin/env bash\necho \'{"hookSpecificOutput":{"hookEventName":"PostCompact","additionalContext":"orphan context"}}\'\n')
+    writeHooks(dir, {
+      PreCompact: [{ hooks: [{ type: 'command', command: posixPath(join(dir, 'pre.sh')) }] }],
+      PostCompact: [{ hooks: [{ type: 'command', command: posixPath(join(dir, 'post.sh')) }] }],
+    })
+
+    const warn = vi.fn()
+    const ctx = await harness(dir, new MockAdapter([]), (c) => { c.logger.warn = warn as never })
+    const session = ctx.sessions.create(brandString<SessionId>('codex-ghost-compact'))
+    await ctx.parallel('compaction/before-summary', {
+      session, compactionId: brandString<CompactionId>('codex-ghost-1'), turn: null, trigger: 'manual',
+    })
+    await ctx.parallel('compaction/after-summary', {
+      session, compactionId: brandString<CompactionId>('codex-ghost-1'), turn: null, trigger: 'manual',
+      summary: [{ type: 'text', text: 'orphaned summary' }],
+    })
+
+    expect(existsSync(preMarker)).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('PostCompact context dropped'))
   })
 })

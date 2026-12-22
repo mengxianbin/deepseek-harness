@@ -185,48 +185,48 @@ describe('locale apply', () => {
     expect(instance.getSnapshot().options).toEqual([
       { id: 'zh', label: '中文' },
       { id: 'en', label: 'English' },
-      { id: 'ja', label: '日本語' },
-      { id: 'es', label: 'Español' },
-      { id: 'fr', label: 'Français' },
-      { id: 'de', label: 'Deutsch' },
-      { id: 'ru', label: 'Русский' },
-      { id: 'pt', label: 'Português' },
       { id: 'it', label: 'Italiano' },
     ])
 
     await languagePack.dispose()
-    expect(instance.getSnapshot().options.map(option => option.id)).toEqual(['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'])
+    expect(instance.getSnapshot().options.map(option => option.id)).toEqual(['zh', 'en'])
   })
 
-  it.each([
-    ['ja', '日本語', '言語', 'キャンセル'],
-    ['es', 'Español', 'Idioma', 'Cancelar'],
-    ['fr', 'Français', 'Langue', 'Annuler'],
-    ['de', 'Deutsch', 'Sprache', 'Abbrechen'],
-    ['ru', 'Русский', 'Язык', 'Отмена'],
-    ['pt', 'Português', 'Idioma', 'Cancelar'],
-  ])('restores %s from the Host and releases its language and dictionaries on unload', async (id, label, languageTitle, cancel) => {
-    const b = await bench(id)
+  it('restores zh from the Host and writes an explicit pick back through the row', async () => {
+    const b = await bench('zh')
     onTestFinished(() => b.ctx.fiber.dispose())
     declareItems(b.slots)
     const fiber = b.ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
     const locale = b.ctx.get('locale') as LocaleRuntime
     const { instance, face } = faceOf(b.slots)
-    expect(instance.getSnapshot().active).toBe(id)
-    expect(locale.bind(SETTINGS_NS)('language.title')).toBe(languageTitle)
-    expect(locale.bind('common')('cancel')).toBe(cancel)
+    expect(instance.getSnapshot().active).toBe('zh')
+    expect(locale.bind(SETTINGS_NS)('language.title')).toBe('语言')
+    expect(locale.bind('common')('cancel')).toBe('取消')
     face.setLocale('en')
-    face.setLocale(id)
+    face.setLocale('zh')
     await vi.waitFor(() => { expect(b.mutate).toHaveBeenCalledTimes(2) })
-    expect(b.mutate.mock.calls.at(-1)?.[1]).toEqual([{ op: 'set', path: ['preference'], value: id }])
+    expect(b.mutate.mock.calls.at(-1)?.[1]).toEqual([{ op: 'set', path: ['preference'], value: 'zh' }])
     await fiber.dispose()
+    // Only the two shipped languages are ever registered (2026-12-05 ruling).
     expect(locale.getSnapshot().locales.map(option => option.id)).toEqual(['zh', 'en'])
-    expect(() => { locale.setLocale(id) }).toThrow('not registered')
-    const remove = locale.addLanguage({ id, label, fallback: 'en' })
-    locale.setLocale(id)
-    expect(locale.bind('common')('cancel')).toBe('cancel')
-    remove()
+  })
+
+  it('opens on English when a stored preference names a language that is no longer registered', async () => {
+    // The stored value keeps waiting for its definition (README): an unregistered
+    // preference must not take the UI anywhere, and no 6th language appears in the row.
+    const b = await bench('ja')
+    onTestFinished(() => b.ctx.fiber.dispose())
+    declareItems(b.slots)
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    const locale = b.ctx.get('locale') as LocaleRuntime
+    const { instance } = faceOf(b.slots)
+    expect(instance.getSnapshot().active).toBe('en')
+    expect(instance.getSnapshot().options.map(option => option.id)).toEqual(['zh', 'en'])
+    expect(locale.getSnapshot().locales.map(option => option.id)).toEqual(['zh', 'en'])
+    expect(() => { locale.setLocale('ja') }).toThrow('not registered')
+    await fiber.dispose()
   })
 
   it('loads and refreshes the explicit Host preference after nonblocking activation', async () => {

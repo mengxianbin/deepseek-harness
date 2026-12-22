@@ -56,6 +56,25 @@ function hashContent(value: Buffer | string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
+/**
+ * Whether a tree carries non-runtime changes — the version label's `*`
+ * marker (prod-version-mgmt-1211 P1, display only). The filter matches
+ * `repoStateStamp`'s porcelain layer, so runtime-data-only churn reads clean
+ * in both places. A git failure reads as clean: the label understates rather
+ * than guesses (不撒谎), and no judgment path ever reads this function.
+ * @param root - Repository tree to check.
+ * @returns True when any non-runtime porcelain line exists.
+ */
+export function repoDirty(root: string): boolean {
+  try {
+    return git(root, ['status', '--porcelain']).toString('utf8')
+      .split('\n')
+      .some(line => line !== '' && !isRuntimeData(line.slice(3)))
+  } catch {
+    return false
+  }
+}
+
 interface PorcelainEntry {
   readonly path: string
   /** Working-tree column of the porcelain status (`?` for untracked). */

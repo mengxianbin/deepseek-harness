@@ -445,4 +445,25 @@ describe('openTurnClosers model-visible wording', () => {
     const end = interruptedTurnClosers(events).at(-1)
     expect(end?.type === 'turn/end' && end.data.reason).toEqual({ kind: 'interrupted' })
   })
+
+  it('stamps closedAt only when the durable writer passes it (repair-close-time-1213)', () => {
+    const events: LogicalSessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(1), time: 10, data: { turn: 1 } },
+      { type: 'step/start', seq: SessionSeq(2), time: 20, data: { turn: 1, step: 1 } },
+    ]
+    // Durable writer passes its wall clock: stamped onto the interrupted reason,
+    // while the event time keeps reusing the last real event (20).
+    const stamped = repairInterruptedTurn(events, 500).at(-1)
+    expect(stamped?.type === 'turn/end' && stamped.data.reason).toEqual({ kind: 'interrupted', closedAt: 500 })
+    expect(stamped?.time).toBe(20)
+    // Clamped monotonic: a clock below the last real event rides that event's time.
+    const clamped = repairInterruptedTurn(events, 5).at(-1)
+    expect(clamped?.type === 'turn/end' && clamped.data.reason).toEqual({ kind: 'interrupted', closedAt: 20 })
+    // In-memory synthesis / pre-field records: no closedAt key at all.
+    const bare = repairInterruptedTurn(events).at(-1)
+    expect(bare?.type === 'turn/end' && bare.data.reason).toEqual({ kind: 'interrupted' })
+    // The forked cause never carries the field, even if a clock is passed.
+    const forked = closeOpenTurn(events, { kind: 'forked' }, 999).at(-1)
+    expect(forked?.type === 'turn/end' && forked.data.reason).toEqual({ kind: 'forked' })
+  })
 })

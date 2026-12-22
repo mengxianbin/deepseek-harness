@@ -26,6 +26,19 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     /** Eligible latest failed turn/end for an empty prompt, or null. */
     conversationContinuation: SessionSeq | null
     /**
+     * Attention temperature stamp (abcd-attention-landing-1206 分期1; 设计
+     * session-row-redesign-1202 §十一 拍板 #1): folded from
+     * `plugin:api-session-controller/attention-tier` whole-value records by
+     * the `attentionTier` unit (attention-tier.ts). The wire resolves the
+     * single default `C`, so a summary holding the cell always ships a
+     * concrete tier; a summary without the key reads `C` at the fold —
+     * fail-open, never null on the wire. Carried in the Session summary
+     * (`summaryKeys()` default) so `session/list` rows read it on the same
+     * channel as the session id. 视图层只读: the only writer is the
+     * `POST /api/session-controller/attention-tier` route.
+     */
+    attentionTier: AttentionTier
+    /**
      * End reason of the most recent completed turn, folded from the transcript
      * so the row-level failure marker survives a refresh and a Host restart
      * (collab step2 §7.2). `null` until a turn has ended.
@@ -362,6 +375,13 @@ export interface SessionCreateRequest {
   readonly sessionId?: SessionId
   /** Preset the Session runs, replacing a reused Session's recorded preset; the configured default when omitted. */
   readonly agentPreset?: string
+  /**
+   * Caller-supplied extension key-values recorded on a NEW Session's header
+   * (shape contract = SessionHeader.extensions; the protocol itself stays free
+   * of business vocabulary — session-ext-area-design-1217). Ignored when the
+   * request reuses a stored or live Session.
+   */
+  readonly extensions?: Readonly<Record<string, string>>
 }
 
 /** Session creation response value. */
@@ -443,6 +463,16 @@ export interface SessionPromptRequest {
 /** Receipt after one prompt enters the target Agent inbox. */
 export interface SessionPromptValue {
   readonly accepted: true
+  /**
+   * Admission pre-check (session-send-park-visibility-1201): set when the
+   * target Session still projects an unsettled ask card, so the A+ gate will
+   * park this message in the durable inbox instead of claiming it — the
+   * sender sees "queued but held" instead of a bare `accepted`. Absent (the
+   * historical shape) when no card is provable: byte-identical to the
+   * pre-field receipt, so old clients read no change. A per-admission read,
+   * never stored: nothing here can stay lit past the card settling.
+   */
+  readonly parked?: 'user-question'
 }
 
 /** Durable image read request. */
@@ -902,6 +932,34 @@ export interface SessionHealthReport {
 }
 
 /**
+ * One repair-signal row as the shield detail renders it (盾逐行三态,
+ * auto-repair-impl-1202 期3): the SAME read that folds the counters carries
+ * the per-signal facts — zero new ledger, zero new timer. `state` is the
+ * read-time view (a `queued` signal past the 30-minute timeout arrives here
+ * demoted to `unmanaged`, exactly as the counter counts it).
+ */
+export interface RepairSignalWireEntry {
+  /** The writer's source fingerprint (`linked-build:<repo>:<failClass>/<head>`), raw. */
+  readonly source: string
+  /** The read-time state: `repairing` / fresh `queued` / `unmanaged` (incl. demoted). */
+  readonly state: 'repairing' | 'queued' | 'unmanaged'
+  /** The collector's alarm text (collector language, untranslated by policy). */
+  readonly alarm?: string
+  /** The repair session currently working the signal, when one is attached. */
+  readonly sessionId?: string
+  /** Epoch ms of the writer's last observation (`lastSeen`), when parseable. */
+  readonly lastSeen?: number
+  /**
+   * Epoch ms of the signal's FIRST observation (`firstSeen`), when parseable —
+   * the new-signal marker for the envelope's auto-复亮 (inbox-shield-split-1206):
+   * a class whose newest `firstSeen` lands after the human's read is a NEW
+   * signal and re-arms; `lastSeen` deliberately does NOT carry this judgment
+   * (it advances while a signal merely persists → would harass).
+   */
+  readonly firstSeen?: number
+}
+
+/**
  * The repair-signal counters the sweep published (三态账 + 盾挂, segment 4).
  * Computed at READ time from the m-note ledger — no writer-side timer: the
  * queued→unmanaged demotion is the fold's own age judgment on the existing
@@ -920,6 +978,12 @@ export interface RepairSignalReport {
   readonly unmanaged: number
   /** Whole minutes since the oldest `firstSeen` across all signals; 0 with no signals. */
   readonly oldestMin: number
+  /**
+   * Per-signal rows for the shield detail (盾逐行三态, 期3) — ledger order,
+   * one entry per signal the fold could identify (a signal without a string
+   * `source` still counts above but carries no row: a row needs its identity).
+   */
+  readonly entries: readonly RepairSignalWireEntry[]
 }
 
 /** One 值守总账 item exactly as the collector wrote it (清单档 §6.3 三态语义). */
@@ -1042,6 +1106,21 @@ export interface ReviveHealthReport {
  */
 /** The mailbox panel's HTTP surface (改版 A: 点开信箱的读/动作面). */
 export const ALERT_INBOX_PATH = '/api/session-controller/alert-inbox'
+
+/**
+ * Attention temperature of one Session — the manual ABCD stamp
+ * (abcd-attention-landing-1206; 设计 session-row-redesign-1202 §十一 拍板 #1/#9).
+ * `A` hottest → `D` coldest; `C` is the birth default for every new Session
+ * (no memory — the new-session panel's choice applies to that one create).
+ */
+export type AttentionTier = 'A' | 'B' | 'C' | 'D'
+
+/**
+ * The attention-tier stamp's HTTP surface (abcd-attention-landing-1206 分期1):
+ * `POST { sessionId, tier }` — the ONLY writer of the session-side single
+ * source (裁定① 「ABCD 存储：会话侧 单源」). The browser fold is read-only.
+ */
+export const ATTENTION_TIER_PATH = '/api/session-controller/attention-tier'
 
 /** One mailbox entry as the signal face publishes it (改版 A 双栏视图的读侧形状). */
 export interface AlertInboxEntryView {

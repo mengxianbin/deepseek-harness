@@ -137,24 +137,33 @@ export function registerAutoBuild(ctx: Context, internals: AutoBuildInternals = 
 
   const unsubscribe = subscribe((judgment) => {
     if (disposed) return
-    switch (judgment.state) {
-      case 'INIT':
-        // A missing own baseline owes a bootstrap build; the executor
-        // re-judges before acting (its cause-split defense is in the executor).
-        shout('INIT')
-        return
-      case 'NEED_BUILD':
-        // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift is
-        // the watchdog per-tree leg's domain — shouting it here would start a
-        // pointless executor round trip every tick.
-        if (judgment.facts?.ownFaceMoved !== false) shout('NEED_BUILD')
-        return
-      default:
-        // BUILDING / BUILD_FAILED / OK / NEED_RESTART / CLIENT_UPDATED: the
-        // watchdog's periodic judgment owns retries and outcomes; the host
-        // adds no second opinion (N kicks would only re-read the same one).
-        return
+    const host = judgment.host
+    const client = judgment.client
+    // Host bootstrap: the own baseline is missing (the old INIT state, now
+    // NEED_BUILD['init']); the executor re-judges before acting (its
+    // cause-split defense is in the executor).
+    if (host.state === 'NEED_BUILD' && host.reasons?.includes('init')) {
+      shout('INIT')
+      return
     }
+    // 构建触发口径 = 主仓面 (linked-split 2026-11-01): linked-only drift is
+    // the watchdog per-tree leg's domain — shouting it here would start a
+    // pointless executor round trip every tick.
+    if (host.state === 'NEED_BUILD' && judgment.facts?.ownFaceMoved !== false) {
+      shout('NEED_BUILD')
+      return
+    }
+    // Client-face gaps owe a build of THIS tree too (client-only-build-gap-1114
+    // A案): the client axis speaks the same NEED_BUILD vocabulary now, so a
+    // moved — or never-built — client face shouts like a host one.
+    if (client.state === 'NEED_BUILD') {
+      shout('NEED_BUILD')
+      return
+    }
+    // BUILDING / BUILD_FAILED / OK / NEED_ACTIVATE: the watchdog's periodic
+    // judgment owns retries and outcomes; the host adds no second opinion
+    // (N kicks would only re-read the same one).
+    return
   })
 
   ctx.effect(() => () => {

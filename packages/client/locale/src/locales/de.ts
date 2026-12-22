@@ -1,7 +1,4 @@
-/** German common-namespace dictionary. */
-import type { en } from './en.ts'
-
-/** Complete German copy for the common namespace. */
+/** German common vocabulary: retired language kept as inert data (no key constraint). */
 export const de = {
   'ok': 'OK',
   'cancel': 'Abbrechen',
@@ -44,4 +41,4 @@ export const de = {
   'markdown.truncatedCharacters': '… nach {total} Zeichen abgeschnitten',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-} satisfies Record<keyof typeof en, string>
+}

@@ -175,6 +175,8 @@ interface TableReading {
   paddingLeft: number
   /** The table's own left x, for the content-alignment relation. */
   tableLeft: number
+  /** The table element's own width: its natural width while it does not wrap. */
+  tableWidth: number
 }
 
 /** Read all three tables' relations in one pass. */
@@ -194,6 +196,7 @@ function readTables(page: Page): Promise<TableReading[]> {
         wideHook: wrapper.classList.contains('md-table-wide'),
         paddingLeft: Number.parseFloat(getComputedStyle(wrapper).paddingLeft),
         tableLeft: table.getBoundingClientRect().left,
+        tableWidth: table.getBoundingClientRect().width,
       }
     })
   }, MARKERS)
@@ -324,6 +327,8 @@ describe('web e2e: markdown tables fill the column, wide ones break out and scro
   it('fills narrow tables, scrolls wide ones, and breaks them out where the transcript is wider', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-markdown-wide-table'))
     const stops = await sweep()
+    /** What the wide table measures where the column is widest: its natural size. */
+    const natural = stops[0]!.tables[1]!
     for (const stop of stops) {
       const [fill, wide, longCell] = stop.tables
       const columnWidth = fill!.clientWidth
@@ -331,25 +336,29 @@ describe('web e2e: markdown tables fill the column, wide ones break out and scro
       expect(fill!.overflow, `fill viewport ${String(stop.width)}`).toBeLessThanOrEqual(1)
       // …a long unbroken token and long CJK prose wrap instead of forcing a scroll…
       expect(longCell!.overflow, `long-cell viewport ${String(stop.width)}`).toBeLessThanOrEqual(1)
-      // …and a many-column table keeps its natural width behind the scroll fallback.
-      expect(wide!.overflow, `wide viewport ${String(stop.width)}`).toBeGreaterThan(1)
+      // …and a many-column table keeps its natural width: it never wraps, so
+      // its own box is the same size at every stop while the filling tables
+      // grow taller. Whether a scroll is left over is the column's width, not
+      // the table's — the fallback engages exactly when the transcript is
+      // narrower than that natural width, which is what the column stopped
+      // capping itself at 880px made untrue at the widest stop (fork patch
+      // 2026-12-11).
+      expect(wide!.tableWidth, `natural width at ${String(stop.width)}`).toBeCloseTo(natural.tableWidth, 0)
+      expect(wide!.height, `natural height at ${String(stop.width)}`).toBeCloseTo(natural.height, 0)
+      expect(wide!.overflow > 1, `scroll fallback at ${String(stop.width)}`)
+        .toBe(wide!.tableWidth > wide!.clientWidth + 1)
       // The hook is column-count static, present at every stop.
       expect(wide!.wideHook).toBe(true)
       expect(fill!.wideHook).toBe(false)
       expect(longCell!.wideHook).toBe(false)
-      if (stop.width > 748) {
-        // Breakout: the wide wrapper spans past the message column, and its
-        // lead padding keeps the table content starting at the message
-        // column's left edge (compared to the fill table's content).
-        expect(wide!.clientWidth, `wide breakout at ${String(stop.width)}`).toBeGreaterThan(columnWidth + 8)
-        expect(wide!.paddingLeft, `lead at ${String(stop.width)}`).toBeGreaterThan(0)
-        expect(Math.abs(wide!.tableLeft - fill!.tableLeft), `alignment at ${String(stop.width)}`).toBeLessThan(1.5)
-      } else {
-        // Below the message column there is no spare width: the breakout
-        // clamps to neutral and the wrapper stays the column's width.
-        expect(Math.abs(wide!.clientWidth - columnWidth), `neutral at ${String(stop.width)}`).toBeLessThan(1.5)
-        expect(wide!.paddingLeft, `no lead at ${String(stop.width)}`).toBeLessThan(1.5)
-      }
+      // Breakout at every stop: the column fills the body less its side
+      // clearance instead of capping itself at 880px, so there is always a
+      // lane for the wrapper to span into — even at the narrow stop — and its
+      // lead padding keeps the table content starting at the message column's
+      // left edge (compared to the fill table's content).
+      expect(wide!.clientWidth, `wide breakout at ${String(stop.width)}`).toBeGreaterThan(columnWidth + 8)
+      expect(wide!.paddingLeft, `lead at ${String(stop.width)}`).toBeGreaterThan(0)
+      expect(Math.abs(wide!.tableLeft - fill!.tableLeft), `alignment at ${String(stop.width)}`).toBeLessThan(1.5)
     }
     // Wrap-first engaged for real: the filling tables grow taller as the
     // column narrows (the wide table only scrolls, so it is exempt).
@@ -362,8 +371,10 @@ describe('web e2e: markdown tables fill the column, wide ones break out and scro
 
   it('keeps the wide table keyboard-scrollable', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-markdown-wide-table-keyboard'))
-    await sweep()
-    await settleAt(1680)
+    const stops = await sweep()
+    const scrolling = stops.find(stop => stop.tables[1]!.overflow > 1)
+    if (scrolling === undefined) throw new Error('no stop leaves the wide table a horizontal scroll')
+    await settleAt(scrolling.width)
     const wide = page.locator('[class*="tableScroll"]', { hasText: WIDE_MARKER })
     // Chromium makes scrollable containers keyboard-focusable by default;
     // arrow keys then scroll the focused wrapper.
@@ -470,44 +481,6 @@ describe('web e2e: markdown tables fill the column, wide ones break out and scro
     expect(tripwire.pageErrors).toEqual([])
   }, 120_000)
 
-  it('gives the gutter to painted table content, not transparent breakout padding', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-markdown-width-handle-hit'))
-    await settleAt(1680)
-    const hitAtHandle = async (marker: string) => {
-      const wrapper = page.locator('[class*="tableScroll"]', { hasText: marker })
-      await wrapper.evaluate((element) => { element.scrollIntoView({ block: 'center', behavior: 'instant' }) })
-      return await page.evaluate((tableMarker) => {
-        const handle = document.querySelector<HTMLElement>('[data-width-handle="right"]')
-        const wrapper = [...document.querySelectorAll<HTMLElement>('[class*="tableScroll"]')]
-          .find(candidate => candidate.textContent?.includes(tableMarker) ?? false)
-        const table = wrapper?.querySelector('table') ?? null
-        if (handle === null || table === null) throw new Error(`missing hit-test geometry for ${tableMarker}`)
-        const handleRect = handle.getBoundingClientRect()
-        const tableRect = table.getBoundingClientRect()
-        const x = handleRect.left + handleRect.width / 2
-        const y = tableRect.top + tableRect.height / 2
-        const hit = document.elementFromPoint(x, y)
-        return {
-          tableCoversHandle: tableRect.left <= x && tableRect.right >= x,
-          hitTable: hit !== null && table.contains(hit),
-          hitHandle: hit !== null && handle.contains(hit),
-        }
-      }, marker)
-    }
-
-    expect(await hitAtHandle(WIDE_MARKER)).toEqual({
-      tableCoversHandle: true,
-      hitTable: true,
-      hitHandle: false,
-    })
-    expect(await hitAtHandle(SHORT_MARKER)).toEqual({
-      tableCoversHandle: false,
-      hitTable: false,
-      hitHandle: true,
-    })
-    expect(tripwire.pageErrors).toEqual([])
-  }, 120_000)
-
   it('keeps the fill/scroll relations under page zoom', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-markdown-wide-table-zoom'))
     await sweep()
@@ -516,7 +489,8 @@ describe('web e2e: markdown tables fill the column, wide ones break out and scro
       await page.evaluate(() => { document.documentElement.style.zoom = '1.25' })
       await expect.poll(async () => {
         const [fill, wide, longCell] = await readTables(page)
-        return fill!.overflow <= 1 && longCell!.overflow <= 1 && wide!.overflow > 1
+        return fill!.overflow <= 1 && longCell!.overflow <= 1
+          && (wide!.overflow > 1) === (wide!.tableWidth > wide!.clientWidth + 1)
       }, { timeout: 10_000 }).toBe(true)
     } finally {
       await page.evaluate(() => { document.documentElement.style.zoom = '' })

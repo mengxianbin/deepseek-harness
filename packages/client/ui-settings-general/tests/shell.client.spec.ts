@@ -203,10 +203,11 @@ describe('ui-settings-general shell', () => {
   it('publishes the Host start instant through the shell hook and re-pulls on reconnect (server-started-at-1117)', async ({ start }) => {
     const iso = '2026-11-12T21:49:00.000Z'
     // One stub answers both settings pulls: the start-time fact this test
-    // watches and the restart-signal judgment every boot recheck also makes.
+    // watches and the restart-signal judgment every boot recheck also makes
+    // (two-axis wire, prod-version-mgmt-1211 P1 — both axes are required).
     const fetchImpl = vi.fn(async (input: string) => input === '/api/server/started-at'
       ? { ok: true, status: 200, json: async () => ({ startedAt: iso }) }
-      : { ok: true, status: 200, json: async () => ({ state: 'OK' }) })
+      : { ok: true, status: 200, json: async () => ({ host: { state: 'OK' }, client: { state: 'OK' } }) })
     vi.stubGlobal('fetch', fetchImpl)
     onTestFinished(() => { vi.unstubAllGlobals() })
     const c = await start()

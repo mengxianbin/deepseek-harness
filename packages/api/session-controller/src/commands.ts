@@ -5,7 +5,7 @@ import { continuationProjectionDefinition, type ContinuationState } from './cont
 
 import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -57,6 +57,7 @@ import type {
   SessionUpdateQueueValue,
   SessionRequestId,
 } from './types.ts'
+import { unsettledQuestion } from './user-question-gate.ts'
 
 /** One fork-audit ledger row: everything needed to answer "when, from which
  * parent, through which entry, from which client" without re-reading logs.
@@ -79,6 +80,65 @@ interface ForkLedgerEntry {
 interface ForkLedger {
   version?: number
   entries?: Record<string, ForkLedgerEntry> | null
+}
+
+/**
+ * Upper bound on ledger rows. The ledger is rewritten whole on every fork, so
+ * without a cap the write grows with the cumulative fork count forever — the
+ * one sync-I/O edge in this audit that gets worse with time. Oldest rows are
+ * evicted first once the cap is hit; 500 sits far above the live fork family
+ * (9 rows over the ledger's first two months), so eviction only ever reaches
+ * rows whose sessions are already gone — the m-note detector reports those as
+ * `stale` (informational), never as an unknown fork.
+ */
+const MAX_FORK_LEDGER_ENTRIES = 500
+
+/**
+ * Serializes the read-modify-write cycle across concurrent forks: two forks
+ * completing on the same tick would otherwise each read the same snapshot and
+ * the slower writer would drop the faster one's row.
+ */
+let forkLedgerWriteChain: Promise<void> = Promise.resolve()
+
+/**
+ * Distinguish a ledger that has not been written yet from one that is damaged:
+ * a missing file starts a fresh ledger silently, anything else is isolated.
+ * @param error - the rejection from reading the ledger file.
+ * @returns whether the file was simply absent.
+ */
+function isMissingLedger(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && (error as { readonly code?: unknown }).code === 'ENOENT'
+}
+
+/**
+ * Bound the ledger to {@link MAX_FORK_LEDGER_ENTRIES} rows, evicting the
+ * oldest by `forkedAt` first and preserving the original key order for the
+ * rows that survive.
+ * @param entries - the rows about to be written.
+ * @returns the rows to persist, at most the cap.
+ */
+function capForkLedgerEntries(entries: Record<string, ForkLedgerEntry>): Record<string, ForkLedgerEntry> {
+  const keys = Object.keys(entries)
+  if (keys.length <= MAX_FORK_LEDGER_ENTRIES) return entries
+  // Index reads are `T | undefined` under noUncheckedIndexedAccess, so the
+  // rows are materialized once (defined ones only) and ranked on that — the
+  // ranking and the rewrite then share the same narrowed values.
+  const rows = keys.flatMap((key) => {
+    const row = entries[key]
+    return row === undefined ? [] : [[key, row] as const]
+  })
+  const survivors = new Set(
+    [...rows]
+      .sort((left, right) => right[1].forkedAt - left[1].forkedAt)
+      .slice(0, MAX_FORK_LEDGER_ENTRIES)
+      .map(([key]) => key),
+  )
+  const bounded: Record<string, ForkLedgerEntry> = {}
+  for (const [key, row] of rows) {
+    if (survivors.has(key)) bounded[key] = row
+  }
+  return bounded
 }
 
 /**
@@ -194,6 +254,7 @@ export class SessionCommandController {
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+        ...(request.extensions === undefined ? {} : { extensions: request.extensions }),
         ...(workspace === undefined ? {} : {
           attach: async (session) => {
             try {
@@ -405,7 +466,7 @@ export class SessionCommandController {
         {},
       )
     }
-    this.recordForkLedger(childId, source.header.id, request)
+    await this.recordForkLedger(childId, source.header.id, request)
     if (attachError !== undefined && workspace !== undefined) {
       throw new RemoteError(
         'session/workspace-attach-failed',
@@ -424,44 +485,58 @@ export class SessionCommandController {
    * detector alarms on a fork-family session the ledger does not know.
    * Fail-open by contract — an audit write never fails the fork it describes;
    * a write failure is loud on stderr instead of silent.
+   * Every step runs on `node:fs/promises`, so the whole read-modify-write
+   * cycle leaves the main thread (it used to block it for the duration of a
+   * full-file rewrite), and the rows are bounded by
+   * {@link MAX_FORK_LEDGER_ENTRIES} so that rewrite stays constant-size.
    * @param childId - the newly created fork child.
    * @param parentSession - the fork source session.
    * @param request - the caller's fork request, carrying entry/client when known.
+   * @returns a promise resolving once this row is durable (or deliberately
+   *   skipped); it never rejects — the failure path logs instead.
    */
-  private recordForkLedger(childId: SessionId, parentSession: SessionId, request: SessionForkRequest): void {
-    try {
-      // Test workers inherit the real home unless a spec sandboxes it (the
-      // DSH_HOME override pattern restart-stamp specs use): never let suite
-      // forks pollute the production ledger — a sandboxed run opts back in.
-      if (process.env.VITEST !== undefined && process.env.DSH_HOME === undefined) return
-      const ledgerPath = dshHomePath('fork-audit', 'fork-ledger.json')
-      let ledger: ForkLedger = {}
-      if (existsSync(ledgerPath)) {
+  private recordForkLedger(childId: SessionId, parentSession: SessionId, request: SessionForkRequest): Promise<void> {
+    // Test workers inherit the real home unless a spec sandboxes it (the
+    // DSH_HOME override pattern restart-stamp specs use): never let suite
+    // forks pollute the production ledger — a sandboxed run opts back in.
+    if (process.env.VITEST !== undefined && process.env.DSH_HOME === undefined) return Promise.resolve()
+    const operation = forkLedgerWriteChain.then(async () => {
+      try {
+        const ledgerPath = dshHomePath('fork-audit', 'fork-ledger.json')
+        let ledger: ForkLedger = {}
         try {
-          ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')) as ForkLedger
+          ledger = JSON.parse(await readFile(ledgerPath, 'utf8')) as ForkLedger
         } catch (error) {
-          console.error(`fork-audit: ledger unparsable, isolating and rebuilding ${ledgerPath}: ${String(error)}`)
-          renameSync(ledgerPath, `${ledgerPath}.corrupt-${String(Date.now())}`)
+          // Absent = first fork ever, rebuild silently; anything else is a
+          // damaged ledger and gets isolated under its own name.
+          if (!isMissingLedger(error)) {
+            console.error(`fork-audit: ledger unparsable, isolating and rebuilding ${ledgerPath}: ${String(error)}`)
+            await rename(ledgerPath, `${ledgerPath}.corrupt-${String(Date.now())}`)
+          }
         }
+        const entries: Record<string, ForkLedgerEntry> =
+          typeof ledger.entries === 'object' && ledger.entries !== null ? ledger.entries : {}
+        entries[childId] = {
+          forkedAt: Date.now(),
+          parentSession,
+          source: 'host',
+          entry: request.entry ?? inferForkEntry() ?? 'unknown',
+          ...request.client === undefined ? {} : { client: request.client },
+          ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+          recordedAt: Date.now(),
+        }
+        await mkdir(dirname(ledgerPath), { recursive: true })
+        const tempPath = `${ledgerPath}.tmp-${String(process.pid)}`
+        await writeFile(tempPath, `${JSON.stringify({ version: 1, entries: capForkLedgerEntries(entries) }, null, 1)}\n`, 'utf8')
+        await rename(tempPath, ledgerPath)
+      } catch (error) {
+        console.error(`fork-audit: failed to record fork ledger entry for ${childId}: ${String(error)}`)
       }
-      const entries: Record<string, ForkLedgerEntry> =
-        typeof ledger.entries === 'object' && ledger.entries !== null ? ledger.entries : {}
-      entries[childId] = {
-        forkedAt: Date.now(),
-        parentSession,
-        source: 'host',
-        entry: request.entry ?? inferForkEntry() ?? 'unknown',
-        ...request.client === undefined ? {} : { client: request.client },
-        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
-        recordedAt: Date.now(),
-      }
-      mkdirSync(dirname(ledgerPath), { recursive: true })
-      const tempPath = `${ledgerPath}.tmp-${String(process.pid)}`
-      writeFileSync(tempPath, `${JSON.stringify({ version: 1, entries }, null, 1)}\n`, 'utf8')
-      renameSync(tempPath, ledgerPath)
-    } catch (error) {
-      console.error(`fork-audit: failed to record fork ledger entry for ${childId}: ${String(error)}`)
-    }
+    })
+    // The chain never rejects (the body above swallows and logs), so chaining
+    // onto it keeps later forks ordered instead of skipping them.
+    forkLedgerWriteChain = operation
+    return operation
   }
 
   /**
@@ -534,7 +609,16 @@ export class SessionCommandController {
         }
         throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) })
       }
-      return { accepted: true }
+      // session-send-park-visibility-1201: the fresh-admission receipt runs
+      // the gate's own sync projection read before the driver's preStep can
+      // park — an unsettled ask card means this message waits in the durable
+      // inbox, so the sender sees `parked` instead of a bare `accepted`.
+      // Per-admission, never stored; absent field = the historical receipt
+      // byte for byte. The settling reply never reaches this path (`answer()`
+      // steers directly), so a reply receipt can never be mislabelled.
+      return unsettledQuestion(this.ctx, agent)
+        ? { accepted: true, parked: 'user-question' }
+        : { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
   }
@@ -642,7 +726,10 @@ export class SessionCommandController {
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
-    if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
+    // steer is a superset (steer-superset-1130): an idle Agent wakes through
+    // agent.steer(), so only a next-step row — already in the injection
+    // position of the live turn — stays rejected.
+    if (request.action.kind === 'steer' && target !== 'next-turn') {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
     switch (request.action.kind) {

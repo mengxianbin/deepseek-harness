@@ -1,10 +1,14 @@
 /**
  * Same-moment consistency probe: the watchdog's `skip state=X` line and the
- * collector's `judgment.state` must agree for the same moment
- * (restart-lamp-building-init-1129, 施工3). The watchdog judges BUILDING
- * first; the collector used to answer INIT for the same instant whenever the
- * baseline manifest was missing — this probe pins the two state machines
- * against each other mechanically instead of by memory.
+ * collector's judgment must agree for the same moment
+ * (restart-lamp-building-init-1129, 施工3; per-face update
+ * prod-version-mgmt-1211 P1). The watchdog judges BUILDING first; the
+ * collector used to answer INIT for the same instant whenever the baseline
+ * manifest was missing — this probe pins the two state machines against each
+ * other mechanically instead of by memory. Since the 7→5 per-face judgment
+ * the watchdog stays face-blind (its skip keys on the start marker), so the
+ * pair matches when EITHER axis of the collector holds the skipped state —
+ * a client-only build answers BUILDING on the client axis alone.
  *
  * One invocation = one round. Run it repeatedly (≥3 rounds, spaced wider
  * than the collector's 60s cadence) and paste the readings.
@@ -12,10 +16,11 @@
  * Verdicts:
  * - `LIVE-EQUAL` / `MISMATCH` — a build is in flight (start marker present)
  *   and the tail skip line is fresh: the live state file must say the same
- *   state as the watchdog. Mismatch exits 1.
+ *   state as the watchdog on at least one axis. Mismatch exits 1.
  * - `SAME-MOMENT-EQUAL` — no live build; the tail skip belongs to an ended
  *   build, so the pair is taken historically: the collect-journal entry whose
- *   `collectedAt` sits nearest the skip instant must carry the same state.
+ *   `collectedAt` sits nearest the skip instant must carry the same state on
+ *   at least one axis.
  * - `KNOWN-PRE-FIX` — that historical pair disagrees but was collected
  *   before `--since`: the divergence this task exists to fix, kept visible
  *   as evidence rather than as a failure.
@@ -46,10 +51,12 @@ interface SkipLine {
   readonly state: string
 }
 
-/** One collect-journal line: what the collector judged at `collectedAt`. */
+/** One collect-journal line: what the collector judged at `collectedAt`.
+ * `client` is absent on pre-1211 lines (the old single-state format). */
 interface CollectLine {
   readonly collectedAtMs: number
   readonly state: string
+  readonly client: string | undefined
 }
 
 function readTail(path: string, bytes = 256 * 1024): string {
@@ -75,12 +82,13 @@ function parseSkips(journalText: string): readonly SkipLine[] {
 function parseCollects(logText: string): readonly CollectLine[] {
   const out: CollectLine[] = []
   for (const line of logText.split('\n')) {
-    const match = / ok state=(\w+) tree=.* collectedAt=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/.exec(line)
+    const match = / ok state=(\w+)(?: client=(\w+))? tree=.* collectedAt=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/.exec(line)
     if (match === null) continue
     const state = match[1]
-    const collectedAt = match[2]
+    const client = match[2]
+    const collectedAt = match[3]
     const collectedAtMs = collectedAt === undefined ? Number.NaN : Date.parse(collectedAt)
-    if (state !== undefined && Number.isFinite(collectedAtMs)) out.push({ collectedAtMs, state })
+    if (state !== undefined && Number.isFinite(collectedAtMs)) out.push({ collectedAtMs, state, client })
   }
   return out
 }
@@ -110,9 +118,10 @@ function main(): number {
   const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
     collectedAt?: unknown
     repositoryRoot?: unknown
-    judgment?: { state?: unknown }
+    judgment?: { host?: { state?: unknown }; client?: { state?: unknown } }
   }
-  const judgmentState = typeof state.judgment?.state === 'string' ? state.judgment.state : 'UNPARSEABLE'
+  const hostState = typeof state.judgment?.host?.state === 'string' ? state.judgment.host.state : 'UNPARSEABLE'
+  const clientState = typeof state.judgment?.client?.state === 'string' ? state.judgment.client.state : 'UNPARSEABLE'
   const repositoryRoot = typeof state.repositoryRoot === 'string' ? state.repositoryRoot : ''
   const collectedAt = typeof state.collectedAt === 'string' ? state.collectedAt : 'unknown'
 
@@ -126,7 +135,7 @@ function main(): number {
 
   const nowMs = Date.now()
   console.log(`[round ${new Date().toISOString()}] tree=${repositoryRoot}`)
-  console.log(`  state file : collectedAt=${collectedAt} judgment.state=${judgmentState}`)
+  console.log(`  state file : collectedAt=${collectedAt} host=${hostState} client=${clientState}`)
   console.log(`  marker     : ${markerPresent ? 'present (build in flight)' : 'absent (no build in flight)'}`)
   if (tailSkip === undefined) {
     console.log('  verdict    : NO-PAIR (no skip state= line in the journal tail)')
@@ -137,11 +146,13 @@ function main(): number {
 
   const fresh = markerPresent && nowMs - tailSkip.atMs <= FRESH_SKIP_MS
   if (fresh) {
-    if (judgmentState === tailSkip.state) {
+    // Either axis may hold the skipped state (per-face BUILDING: a client-only
+    // build answers BUILDING on the client axis while the host axis judges on).
+    if (hostState === tailSkip.state || clientState === tailSkip.state) {
       console.log('  verdict    : LIVE-EQUAL (watchdog and collector agree while the build runs)')
       return 0
     }
-    console.log(`  verdict    : MISMATCH (live: watchdog says ${tailSkip.state}, collector says ${judgmentState})`)
+    console.log(`  verdict    : MISMATCH (live: watchdog says ${tailSkip.state}, collector says host=${hostState} client=${clientState})`)
     return 1
   }
 
@@ -155,21 +166,21 @@ function main(): number {
   for (const old of context) {
     const oldPair = nearest(collects, old.atMs)
     if (oldPair !== undefined) {
-      const mark = oldPair.state === old.state ? 'equal' : 'DIVERGED'
-      console.log(`  context    : ${new Date(old.atMs).toISOString()} skip=${old.state} vs collectedAt=${new Date(oldPair.collectedAtMs).toISOString()} collect=${oldPair.state} (${mark})`)
+      const mark = oldPair.state === old.state || oldPair.client === old.state ? 'equal' : 'DIVERGED'
+      console.log(`  context    : ${new Date(old.atMs).toISOString()} skip=${old.state} vs collectedAt=${new Date(oldPair.collectedAtMs).toISOString()} collect=${oldPair.state}${oldPair.client === undefined ? '' : `/${oldPair.client}`} (${mark})`)
     }
   }
-  if (pair.state === tailSkip.state) {
-    console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}`)
+  if (pair.state === tailSkip.state || pair.client === tailSkip.state) {
+    console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}${pair.client === undefined ? '' : `/${pair.client}`}`)
     console.log('  verdict    : SAME-MOMENT-EQUAL (historical pair for the ended build agrees)')
     return 0
   }
   if (pair.collectedAtMs >= sinceMs) {
-    console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}`)
+    console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}${pair.client === undefined ? '' : `/${pair.client}`}`)
     console.log(`  verdict    : MISMATCH (same-moment pair disagrees after --since ${new Date(sinceMs).toISOString()})`)
     return 1
   }
-  console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}`)
+  console.log(`  pair       : skip@${skipAt}=${tailSkip.state} vs collectedAt=${pairAt}=${pair.state}${pair.client === undefined ? '' : `/${pair.client}`}`)
   console.log(`  verdict    : KNOWN-PRE-FIX (pair collected before --since ${new Date(sinceMs).toISOString()}; the divergence this task fixes)`)
   return 0
 }

@@ -191,6 +191,7 @@ describe('client build environment', () => {
       DSH_CLIENT_EXTRA: 'preserved',
       DSH_CLIENT_GIT_DIRTY: 'true',
       DSH_CLIENT_VERSION: 'spoofed',
+      DSH_CLIENT_VERSION_LABEL: 'm999999.000000-deadbeef',
     })).toEqual({
       DSH_CLIENT_BRANCH: branch,
       DSH_CLIENT_COMMIT_HASH: COMMIT_HASH.slice(0, 7),
@@ -228,6 +229,7 @@ describe('client build environment', () => {
     expect(repositoryGitDirty(fixtureRoot)).toBe(true)
     expect(repositoryClientBuildEnvironment(fixtureRoot, {
       DSH_CLIENT_COMMIT_HASH: COMMIT_HASH,
+      DSH_CLIENT_VERSION_LABEL: 'm999999.000000-deadbeef',
     })).toEqual({
       DSH_CLIENT_BRANCH: branch,
       DSH_CLIENT_COMMIT_HASH: COMMIT_HASH.slice(0, 7),
@@ -242,7 +244,10 @@ describe('client build environment', () => {
     expect(repositoryGitDirty(fixtureRoot)).toBe(false)
     write(join(fixtureRoot, 'submodule/tracked.txt'), 'modified submodule\n')
     expect(repositoryGitDirty(fixtureRoot)).toBe(true)
-  })
+    // Explicit clock: this leg runs ~15 git spawns across two fixtures
+    // (measured 13s+ per attempt on the shared machine), so the default 5s
+    // is load-bound, not logic-bound — assertions unchanged.
+  }, 30_000)
 
   it('omits dirty metadata when repository metadata is unavailable', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'dsh-client-build-no-git-'))
@@ -289,6 +294,28 @@ describe('client build environment', () => {
     expect(clientBuildEnvironmentDefines(environment)).toEqual({ 'process.env': '{}', ...values })
     // Node faces keep their runtime `process.env` and fix only the public values.
     expect(clientBuildValueDefines(environment)).toEqual(values)
+  })
+
+  it('inlines the effective-version seat from the build environment and hides it when unset (E案生效版本)', () => {
+    // The stamp runner injects the frozen label into the build's own child
+    // environment; the generic public-value scan turns it into the exact key
+    // the page reads (`process.env.DSH_CLIENT_VERSION_LABEL`).
+    const environment = { DSH_CLIENT_VERSION_LABEL: 'm261212.111902-36f0aff2' }
+    expect(clientBuildEnvironmentDefines(environment)).toEqual({
+      'process.env': '{}',
+      'process.env.DSH_CLIENT_VERSION_LABEL': '"m261212.111902-36f0aff2"',
+    })
+    expect(clientBuildValueDefines(environment)).toEqual({
+      'process.env.DSH_CLIENT_VERSION_LABEL': '"m261212.111902-36f0aff2"',
+    })
+    // Unset (dev servers, tests, an unlabeled build): no key at all — the
+    // page's empty-object fallback reads undefined and hides the seat.
+    expect(clientBuildEnvironmentDefines({})).toEqual({ 'process.env': '{}' })
+    // A shell-inherited value never reaches the build process: the build
+    // environment builder strips every public key the repository owns.
+    const parent = { PATH: '/bin', DSH_CLIENT_VERSION_LABEL: 'm999999.000000-deadbeef' }
+    expect(clientBuildProcessEnvironment(parent, { DSH_CLIENT_COMMIT_HASH: COMMIT_HASH.slice(0, 7) }))
+      .toEqual({ PATH: '/bin', DSH_CLIENT_COMMIT_HASH: COMMIT_HASH.slice(0, 7) })
   })
 
   it('feeds the same build-process value to dynamic tsdown bundles, their Node faces, and the Vite shell', async () => {

@@ -6,20 +6,18 @@
  * seal confirmation an unsealed Session raises: its status line in human
  * wording, the 30-day auto-delete countdown copy, and the optional
  * force-archive reason field (empty submits; the server normalizes it).
+ * Since archive-seal-criteria-1205 the confirmation also renders the rule
+ * tool's expected/actual table whenever the seal-check payload carries one
+ * (falling back to the single status line when it does not) and the reason
+ * field grows with its content instead of clipping at one line.
  * The same entries restore an archived row; the notice a successful archive
  * raises and the diagnostics for Host rejections live in the injected
  * callbacks, not here.
  *
- * archive-managed-rowbtn-1129 adds the managed档 control beside them: the
- * row-seated twin of the plugin's override leg — a 24px icon whose 归档托管
- * menu picks the档 (Plan B, preview-locked), registered order 90 (left of
- * the archive button's 100) because the card was an entry the ruling found
- * nobody could locate. Since archive-managed-rowbtn-iconmenu-1130 (the
- * l1-read-resilience ruling) the face is also resilient: it seeds from the
- * per-Session memory, keeps that known value through a failed read, retries
- * on a backoff until the service answers again, revalidates an aging face
- * when the menu opens, and spends the unreadable face only on a service
- * failure with nothing ever remembered.
+ * The archive managed档 row button retired with session-row-redesign-1202
+ * §七 face②: the档位 is being收编 into the freeze tiers, so the row keeps
+ * the archive verb alone (§九④ 托管字形 ⚙ 已收编 into dsh-web's tri-state
+ * button).
  */
 import { useEffect, useRef, useState } from 'react'
 import type { SessionActivity, SessionActivityItem } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -29,21 +27,14 @@ import type {} from '@deepseek-ai/dsh-jobs/view'
 import type {} from '@deepseek-ai/dsh-schedule/client'
 import type {} from '@deepseek-ai/dsh-subagent/client'
 import {
-  Button, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
-  IconLoadingOutlineRegular, IconRefreshOutlineRegular, IconUnarchiveOutlineRegular,
-  IconWarningTriangleOutlineRegular, Menu, Modal, Tooltip,
+  Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular,
+  Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  ArchiveManagedInjected, ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
+  ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionRowActionProps,
 } from '../contract/slots.ts'
-import {
-  MANAGED_REFRESH_MIN_AGE_MS, managedRetryDelay, peekManagedState,
-  requestManagedState, setManagedState, typeDefaultMode,
-  type ManagedMode, type ManagedState, type ManagedWriteMode,
-} from './managed.ts'
-import { isStaleSeal, type SessionSealInfo } from './seal.ts'
+import { isStaleSeal, type SealCriterion, type SessionSealInfo } from './seal.ts'
 import css from '../rows/Rows.module.css'
 import browserCss from '../rows/WorkspaceBrowser.module.css'
 
@@ -70,235 +61,6 @@ export function ArchiveSessionRowButton({
         {archived ? <IconUnarchiveOutlineRegular size={14} /> : <IconArchiveOutlineRegular size={14} />}
       </button>
     </Tooltip>
-  )
-}
-
-/**
- * The managed档 face a row button renders: the answer has not landed yet,
- * it landed (the effective mode plus where it came from — from memory on a
- * remount, l1), or nothing was EVER read and the service failed — the last
- * one is fail-closed, never a guessed default. A failure over a remembered
- * answer does not reach this union: the known `ready` face simply stays
- * (未知不吞已知), which is what keeps the unreadable face to the one case it
- * is for.
- */
-type ManagedFace =
-  | { status: 'pending' }
-  | { status: 'ready'; state: ManagedState }
-  | { status: 'unreadable' }
-
-/**
- * Hover button (order 90): the archive managed档 control, seated immediately
- * LEFT of the archive button (order 100) — the placement ruling of
- * archive-managed-rowbtn-1129, which moved it here out of the settings
- * archive card because the card was an entry nobody could find.
- *
- * Plan B (icon + dropdown, preview-locked): the resting row carries a 24px
- * glyph only — archive-check while 托管, archive-off while 非托管, a loading
- * arc while the answer is in flight, a warning triangle when the service
- * cannot be read — and every word it would have said lives in the hover
- * tooltip (which carries the 归档托管 prefix the bare glyph cannot) and in
- * the menu a click opens: title 归档托管, both modes current-first with a
- * checkmark on the one in force, a separator, then 恢复会话类型默认 writing
- * `mode: 'default'`, and a footer naming the session-type default and what
- * each档 means. Fail-closed survives the reshaping: a pending or unreadable
- * face greys the glyph, opens no menu, and writes nothing — never a guessed
- * default. An archived row drops the control with the archive verb's own
- * access seat gating it: the档 only governs live sessions.
- * @param props - owner share, the access Hook, and the locale seat.
- * @returns the icon button with its menu, or nothing for an archived or refused Session.
- */
-export function ArchiveManagedRowButton({
-  sessionId, useArchived, useSessionAccess, t,
-}: SessionRowActionProps<ArchiveManagedInjected>) {
-  const archived = useArchived(set => set.has(sessionId))
-  const allowed = useSessionAccess(sessionId, 'workspace/archiveSession')
-  // Seed from memory (l1): a row that once got an answer paints it at once —
-  // a loading arc over a known value would be the failure erasing it.
-  const [face, setFace] = useState<ManagedFace>(() => {
-    const known = peekManagedState(sessionId)
-    return known === null ? { status: 'pending' } : { status: 'ready', state: known }
-  })
-  const [writeFailed, setWriteFailed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [open, setOpen] = useState(false)
-  // When this row last asked the service: it gates the menu-open revalidation
-  // and starts at zero per Session, so a cache-seeded face still asks on the
-  // first open.
-  const lastAttemptAt = useRef(0)
-  useEffect(() => {
-    if (!allowed || archived) return
-    let cancelled = false
-    let attempt = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    // Re-seed on a session/permission change: memory first, a pending arc
-    // only where there is nothing to paint (未知不吞已知 — a known face is
-    // never replaced by a loading one, let alone a failure).
-    const known = peekManagedState(sessionId)
-    setFace(known === null ? { status: 'pending' } : { status: 'ready', state: known })
-    // A re-read closes any open menu first: the list may not outlive the
-    // answer that feeds its checkmark and its footer.
-    setOpen(false)
-    lastAttemptAt.current = 0
-    const read = async (): Promise<void> => {
-      const answer = await requestManagedState(sessionId)
-      lastAttemptAt.current = Date.now()
-      if (cancelled) return
-      if (answer !== null) {
-        setFace({ status: 'ready', state: answer })
-        return // The service answers: the row stops asking.
-      }
-      // A definite failure keeps what the row already knows and asks again
-      // on the backoff — only a failure with nothing ever remembered lands
-      // on the unreadable face (l1). The retry is what heals it without an
-      // F5 once the service comes back.
-      const still = peekManagedState(sessionId)
-      setFace(still === null ? { status: 'unreadable' } : { status: 'ready', state: still })
-      attempt += 1
-      timer = setTimeout(() => { void read() }, managedRetryDelay(attempt))
-    }
-    void read()
-    return () => { cancelled = true; if (timer !== undefined) clearTimeout(timer) }
-  }, [sessionId, allowed, archived])
-  /**
-   * The menu-open revalidation (l1): a face inside the freshness window
-   * reads nothing — the shipped contract — an aging one asks once more, and
-   * a refusal keeps the known face exactly where it was (never a flip to
-   * unreadable, never a silent guess).
-   */
-  const revalidate = (): void => {
-    if (Date.now() - lastAttemptAt.current < MANAGED_REFRESH_MIN_AGE_MS) return
-    lastAttemptAt.current = Date.now()
-    void requestManagedState(sessionId).then((answer) => {
-      if (answer !== null) setFace({ status: 'ready', state: answer })
-    })
-  }
-  if (archived || !allowed) return null
-  // `state` is the settled answer only: the pending and unreadable faces both
-  // read as null, which is what keeps a guess out of the menu.
-  const state: ManagedState | null = face.status === 'ready' ? face.state : null
-  const modeWord = (mode: ManagedMode): string => t(mode === 'managed' ? 'actions.managed.on' : 'actions.managed.off')
-  // The button's accessible name: the effective档 — with the `（默认）` suffix
-  // while the session-type default is what is in force — prefixed by the
-  // function, so the glyph names its own feature without a word on the row.
-  // It never becomes the failure text: the glyph keeps the truth, the hover
-  // tooltip reports the refusal.
-  const name = state !== null
-    ? t('actions.managed.hint', {
-      mode: `${modeWord(state.mode)}${state.source === 'default' ? t('actions.managed.default') : ''}`,
-    })
-    : t(face.status === 'pending' ? 'actions.managed.loading' : 'actions.managed.unknown')
-  const hint = writeFailed ? t('actions.managed.writeFailed') : name
-  const unavailable = state === null || busy
-  // Fail-closed gate for the whole menu: an answer that has not landed (or
-  // could not) opens nothing and writes nothing.
-  const menuOpen = open && state !== null && !busy
-  /** Write one chosen leg; a refused write keeps the last true glyph and moves to the hint. */
-  const apply = (mode: ManagedWriteMode): void => {
-    if (state === null || busy) return
-    setBusy(true)
-    setManagedState(sessionId, mode).then((answer) => {
-      setBusy(false)
-      // A refused write keeps the glyph that is still true (the override did
-      // not move) and raises the failure on the hint; only a settled write
-      // refreshes the face.
-      if (answer === null) setWriteFailed(true)
-      else {
-        setFace({ status: 'ready', state: answer })
-        setWriteFailed(false)
-      }
-    }).catch(() => {
-      // Unreachable by contract (the call never rejects) but settled either
-      // way: a reject must not strand the row busy or silent.
-      setBusy(false)
-      setWriteFailed(true)
-    })
-  }
-  // What a reset would return to (`managed.ts`'s derivation, display-only);
-  // also the `（默认）` marker on the menu item that IS the type default.
-  const typeDefault = state !== null ? typeDefaultMode(state) : undefined
-  const managedItem: MenuEntry = {
-    id: 'managed',
-    label: `${modeWord('managed')}${typeDefault === 'managed' ? t('actions.managed.default') : ''}`,
-    icon: <IconArchiveCheckOutlineRegular />,
-  }
-  const nonManagedItem: MenuEntry = {
-    id: 'non-managed',
-    label: `${modeWord('non-managed')}${typeDefault === 'non-managed' ? t('actions.managed.default') : ''}`,
-    icon: <IconArchiveOffOutlineRegular />,
-  }
-  // Current档 first — the preview's reading order puts the checkmarked row
-  // on top, whatever mode is in force.
-  const items: MenuEntry[] = [
-    { type: 'label', id: 'managed-title', text: t('actions.managed.menuTitle') },
-    ...(state !== null && state.mode === 'non-managed'
-      ? [nonManagedItem, managedItem]
-      : [managedItem, nonManagedItem]),
-    { type: 'separator', id: 'managed-separator' },
-    { id: 'default', label: t('actions.managed.menuRestore'), icon: <IconRefreshOutlineRegular /> },
-  ]
-  // The footer answers "what would reset give me" (dropped, never guessed,
-  // when the row carried no session type) and "what does each档 mean".
-  const footer: MenuEntry[] = []
-  if (state !== null && typeDefault !== undefined && state.sessionType !== undefined) {
-    footer.push({
-      type: 'label',
-      id: 'managed-default',
-      text: t('actions.managed.menuDefault', { mode: modeWord(typeDefault), type: state.sessionType }),
-    })
-  }
-  footer.push({
-    type: 'label',
-    id: 'managed-semantics',
-    text: t('actions.managed.menuSemantics', { on: modeWord('managed'), off: modeWord('non-managed') }),
-  })
-  return (
-    <Menu
-      open={menuOpen}
-      onClose={() => { setOpen(false) }}
-      items={items}
-      selectedIds={state !== null ? [state.mode] : []}
-      onSelect={(id) => {
-        // Menu rows do not close themselves — the owner does it (the
-        // ViewOptionsMenu pattern), before the write it may fire.
-        setOpen(false)
-        if (id === 'managed' || id === 'non-managed' || id === 'default') apply(id)
-      }}
-      footer={footer}
-      align="end"
-      dense
-      portal
-      anchor={(
-        <Tooltip label={hint} side="bottom" align="end" delayMs={500} portal>
-          <button
-            type="button"
-            className={css.iconButton}
-            aria-label={name}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            data-unavailable={unavailable || undefined}
-            aria-disabled={unavailable || undefined}
-            // The strip pins on this attribute while the list is portaled
-            // away (Rows.module.css): pointer and focus both leave the row,
-            // and a hidden anchor would collapse the menu's positioning.
-            data-managed-menu-open={menuOpen || undefined}
-            onClick={() => {
-              if (unavailable) return
-              // Opening (not closing) an aging face revalidates once (l1);
-              // a fresh one reads nothing, as the shipped contract has it.
-              if (!open) revalidate()
-              setOpen(v => !v)
-            }}
-          >
-            {face.status === 'pending' && <IconLoadingOutlineRegular size={14} />}
-            {face.status === 'unreadable' && <IconWarningTriangleOutlineRegular size={14} />}
-            {state !== null && (state.mode === 'managed'
-              ? <IconArchiveCheckOutlineRegular size={14} />
-              : <IconArchiveOffOutlineRegular size={14} />)}
-          </button>
-        </Tooltip>
-      )}
-    />
   )
 }
 
@@ -338,11 +100,17 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
   const [archiving, setArchiving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const reasonRef = useRef<HTMLTextAreaElement | null>(null)
   // FORK archive-seal-gate-ui-1028: a red seal verdict runs the seal copy and
   // the optional reason field; a stale verdict (raised through the refusal
   // path) keeps the plain stop-and-archive copy and adds only its status line.
   const seal = request.seal
+  const criteria = seal?.criteria
   const forced = seal !== undefined && !isStaleSeal(seal)
+  // The reason field grows to its content (archive-seal-criteria-1205): the
+  // force reason outgrew one line long before it outgrew the dialog, and a
+  // clipped field hides exactly the text the operator is reviewing.
+  useEffect(() => { growReasonField(reasonRef.current) }, [reason])
   const close = () => {
     if (archiving) return
     onSettle()
@@ -364,11 +132,16 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       setError(failure instanceof Error ? failure.message : String(failure))
     })
   }
+  // The criteria table outgrew the window long before it outgrew the card
+  // (2026-12-06 receipt): the content column owns the scroll, so the header and
+  // the footer's actions stay reachable while the table runs past the screen.
   return (
     <Modal
       open
       onClose={close}
       closeLabel={t('close')}
+      className={browserCss.sealDialog ?? ''}
+      contentClassName={browserCss.sealBody ?? ''}
       title={forced ? t('archive.seal.title') : t('archive.confirm.title')}
       description={forced
         ? t('archive.seal.desc', { title: request.displayTitle })
@@ -387,10 +160,16 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
         </>
       )}
     >
-      {seal !== undefined && <div className={browserCss.sealStatus}>{sealStatusLine(seal, t)}</div>}
+      {seal !== undefined && criteria === undefined && (
+        <div className={browserCss.sealStatus}>{sealStatusLine(seal, t)}</div>
+      )}
+      {seal !== undefined && criteria !== undefined && (
+        <SealCriteriaPanel seal={seal} criteria={criteria} t={t} />
+      )}
       {forced && (
-        <input
-          className={`${browserCss.renameInput} ${browserCss.sealReason}`}
+        <textarea
+          ref={reasonRef}
+          className={`${browserCss.renameInput} ${browserCss.sealReason} ${browserCss.sealReasonBox}`}
           value={reason}
           aria-label={t('archive.seal.reason')}
           placeholder={t('archive.seal.reason')}
@@ -434,6 +213,406 @@ function sealStatusLine(seal: SessionSealInfo, t: SessionArchiveConfirmProps['t'
     case 'no-endorsement': return t('archive.seal.status.no-endorsement')
     default: return t('archive.seal.status.unsealed')
   }
+}
+
+/**
+ * Keep the reason field exactly as tall as its content (auto-grow): measure
+ * with the height released, then pin the scroll height, so typed text is never
+ * clipped by a fixed-height field. A field that has not been laid out yet
+ * (jsdom, `display: none`) reports 0 and is left alone.
+ * @param field - the reason textarea, or null before it mounts.
+ */
+function growReasonField(field: HTMLTextAreaElement | null): void {
+  if (field === null || field.scrollHeight === 0) return
+  field.style.height = 'auto'
+  field.style.height = `${field.scrollHeight}px`
+}
+
+/** The state glyph each criterion row marks itself with (no words, no copy). */
+function stateGlyph(state: SealCriterion['state']): string {
+  if (state === 'pass') return '✓'
+  if (state === 'fail') return '✕'
+  return state === 'unreadable' ? '?' : '—'
+}
+
+/** The state tag's localized wording. */
+function stateLabel(state: SealCriterion['state'], t: SessionArchiveConfirmProps['t']): string {
+  if (state === 'pass') return t('archive.seal.criteria.pass')
+  if (state === 'fail') return t('archive.seal.criteria.fail')
+  return state === 'unreadable'
+    ? t('archive.seal.criteria.unreadable')
+    : t('archive.seal.criteria.na')
+}
+
+/**
+ * Whether a dimension blocks the archive and therefore shows its readings
+ * without asking: a failure and an unreadable (fail-closed) reading both
+ * interrupt the archive, a pass and a not-applicable one do not.
+ * @param state - the dimension's outcome.
+ * @returns true for the two blocking states.
+ */
+function blocksArchive(state: SealCriterion['state']): boolean {
+  return state === 'fail' || state === 'unreadable'
+}
+
+/** The total program's session-level questions, in the order the panel lists them. */
+const SESSION_QUESTIONS = ['s1', 's2', 's3', 's4']
+
+/** One line's six questions, in the order the panel lists them (never skipped). */
+const LINE_QUESTIONS = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']
+
+/** One line's readings, keyed by the line the reader anchored them to. */
+type SealLineGroup = { lineRef: string; items: readonly SealCriterion[] }
+
+/** How many items of a state the tally line counts. */
+function tallyOf(items: readonly SealCriterion[]): {
+  total: number
+  passed: number
+  failed: number
+  unreadable: number
+} {
+  const passed = items.filter(item => item.state === 'pass').length
+  const failed = items.filter(item => item.state === 'fail').length
+  const unreadable = items.filter(item => item.state === 'unreadable').length
+  return { total: items.length, passed, failed, unreadable }
+}
+
+/**
+ * One block's tally, counting the questions the payload never reported as
+ * unreadable slots: the header then says "6 items / 1 unreadable" for five
+ * readings, which is exactly the gap an operator is counting for.
+ * @param items - the block's readings.
+ * @param missing - how many of the block's fixed questions arrived as nothing.
+ * @returns the tally the header prints.
+ */
+function blockTally(
+  items: readonly SealCriterion[],
+  missing: number,
+): {
+  total: number
+  passed: number
+  failed: number
+  unreadable: number
+} {
+  const base = tallyOf(items)
+  return { ...base, total: base.total + missing, unreadable: base.unreadable + missing }
+}
+
+/**
+ * Rank one reading for its block's fixed order: a question of the program keeps
+ * its place, anything else (a token the client does not know, or no `question`
+ * at all) keeps the payload's order after them — sorted last, never dropped, so
+ * an unexpected extra row is visible instead of vanishing.
+ * @param criterion - one reading.
+ * @param order - the fixed question order for this block.
+ * @returns the sort rank.
+ */
+function questionRank(criterion: SealCriterion, order: readonly string[]): number {
+  if (criterion.question === undefined) return order.length
+  const index = order.indexOf(criterion.question)
+  return index === -1 ? order.length : index
+}
+
+/**
+ * Split a structured table (one that carries `layer`) into its two-level
+ * program: the session-constant block, and one group per anchored line in
+ * payload order. Rows without a line anchor read as the block's own line.
+ * @param criteria - the parsed table.
+ * @returns the session rows and the line groups.
+ */
+function splitByLayer(criteria: readonly SealCriterion[]): {
+  session: readonly SealCriterion[]
+  lines: readonly SealLineGroup[]
+} {
+  const session: SealCriterion[] = []
+  const buckets = new Map<string, SealCriterion[]>()
+  for (const criterion of criteria) {
+    const lineAnchored = criterion.layer === 'line'
+      || (criterion.layer === undefined && criterion.lineRef !== undefined)
+    if (!lineAnchored) {
+      session.push(criterion)
+      continue
+    }
+    const key = criterion.lineRef ?? ''
+    const bucket = buckets.get(key)
+    if (bucket === undefined) buckets.set(key, [criterion])
+    else bucket.push(criterion)
+  }
+  return { session, lines: [...buckets].map(([lineRef, items]) => ({ lineRef, items })) }
+}
+
+/**
+ * Sort one block into the fixed question order and name the questions the
+ * payload did not report. A missing question renders as its own row rather
+ * than disappearing — an omitted question is precisely the "under-counted"
+ * reading the operator cannot spot otherwise.
+ * @param items - the block's readings.
+ * @param order - the fixed question order for this block.
+ * @returns the ordered readings and the question tokens with no reading.
+ */
+function orderBlock(
+  items: readonly SealCriterion[],
+  order: readonly string[],
+): { ordered: readonly SealCriterion[]; missing: readonly string[] } {
+  const ordered = [...items].sort((left, right) => questionRank(left, order) - questionRank(right, order))
+  const present = new Set(ordered.map(item => item.question))
+  return { ordered, missing: order.filter(token => !present.has(token)) }
+}
+
+/**
+ * One line's verdict, recomputed from its readings the same way the server's
+ * binary AND does: any failure fails, else any fail-closed unreadable reads as
+ * unreadable, else it passes (or is not applicable).
+ * @param items - the line's readings.
+ * @returns the state the line header marks.
+ */
+function lineVerdict(items: readonly SealCriterion[]): SealCriterion['state'] {
+  if (items.some(item => item.state === 'fail')) return 'fail'
+  if (items.some(item => item.state === 'unreadable')) return 'unreadable'
+  return items.some(item => item.state === 'pass') ? 'pass' : 'na'
+}
+
+/**
+ * The seal confirmation's criteria block (archive-seal-criteria-1205): the
+ * machine verdict line (the server's `verdict · detail` token plus the tally)
+ * over the rule tool's readings. A table that carries `layer` is the two-level
+ * program of archive-handoff-gate-brief-1205 §⑦ and renders grouped — session
+ * constants as one block, one block per anchored line with its six questions —
+ * so the operator can count the dimensions and spot an over- or under-count; a
+ * table without `layer` (the seal tool's own five-dim shape) keeps the flat
+ * single-level list. Every reading's wording arrives with the payload — this
+ * renders slots, never copy of its own.
+ * @param seal - the verdict behind the confirmation (carries the token).
+ * @param criteria - the server's dimension table.
+ * @param t - the locale seat.
+ * @returns the block shown above the dialog body.
+ */
+function SealCriteriaPanel({ seal, criteria, t }: {
+  seal: SessionSealInfo
+  criteria: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const tally = tallyOf(criteria)
+  const na = tally.total - tally.passed - tally.failed - tally.unreadable
+  const grouped = criteria.some(criterion => criterion.layer !== undefined)
+  const { session, lines } = grouped ? splitByLayer(criteria) : { session: criteria, lines: [] }
+  return (
+    <div className={browserCss.sealCriteria}>
+      <div className={browserCss.sealVerdict}>
+        <span className={browserCss.sealVerdictChip}>
+          {seal.detail === undefined ? seal.verdict : `${seal.verdict} · ${seal.detail}`}
+        </span>
+        <span className={browserCss.sealTally}>
+          {t('archive.seal.criteria.tally', tally)}
+          {na > 0 ? ` · ${t('archive.seal.criteria.tallyNa', { na })}` : ''}
+        </span>
+      </div>
+      <div className={browserCss.sealPanel} role="group" aria-label={t('archive.seal.criteria.panelLabel')}>
+        {!grouped && criteria.map((criterion, index) => (
+          <SealCriterionRow key={`${criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+        ))}
+        {grouped && session.length > 0 && (
+          <SealSessionBlock items={session} t={t} />
+        )}
+        {grouped && lines.map((group, index) => (
+          <SealLineBlock
+            key={`${group.lineRef}-${String(index)}`}
+            lineRef={group.lineRef}
+            items={group.items}
+            t={t}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The session-constant block (S1–S4, judged for task and non-task sessions
+ * alike): one labeled section whose rows fold one by one.
+ * @param items - the session-level readings.
+ * @param t - the locale seat.
+ * @returns the block's section.
+ */
+function SealSessionBlock({ items, t }: {
+  items: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const label = t('archive.seal.criteria.sessionGroup')
+  const { ordered, missing } = orderBlock(items, SESSION_QUESTIONS)
+  return (
+    <div className={browserCss.sealSection}>
+      <div className={browserCss.sealSectionHead}>
+        <span className={browserCss.sealSectionLabel}>{label}</span>
+        <span className={browserCss.sealGroupTally}>
+          {t('archive.seal.criteria.groupTally', blockTally(ordered, missing.length))}
+        </span>
+      </div>
+      <div role="group" aria-label={label}>
+        {ordered.map((criterion, index) => (
+          <SealCriterionRow key={`${criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+        ))}
+        {missing.map(token => <SealMissingRow key={token} question={token} t={t} />)}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One anchored line: the line header (taskRef + the line's verdict + the
+ * block's tally) folds the whole line, and inside it each of the six questions
+ * folds on its own — the two-level folding the B 版 keeps. The line opens by
+ * default whenever it carries a blocking reading or a question the payload
+ * never reported (an absent question is a reading the operator must see).
+ * @param lineRef - the taskRef the reader anchored the line to.
+ * @param items - the line's readings.
+ * @param t - the locale seat.
+ * @returns the line's section.
+ */
+function SealLineBlock({ lineRef, items, t }: {
+  lineRef: string
+  items: readonly SealCriterion[]
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const { ordered, missing } = orderBlock(items, LINE_QUESTIONS)
+  const blocking = ordered.some(criterion => blocksArchive(criterion.state)) || missing.length > 0
+  const [open, setOpen] = useState(false)
+  const expanded = blocking || open
+  const state = lineVerdict(ordered)
+  const stateClass = state === 'fail'
+    ? browserCss.sealCriterionFail
+    : state === 'unreadable'
+      ? browserCss.sealCriterionUnreadable
+      : state === 'na' ? browserCss.sealCriterionNa : browserCss.sealCriterionPass
+  return (
+    <div className={`${browserCss.sealSection} ${browserCss.sealLine} ${expanded ? browserCss.sealLineOpen : ''}`}>
+      <button
+        type="button"
+        className={browserCss.sealLineHead}
+        aria-expanded={expanded}
+        onClick={() => { setOpen(value => !value) }}
+      >
+        <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph(state)}</span>
+        <span className={browserCss.sealLineRef}>{lineRef === '' ? '—' : lineRef}</span>
+        <span className={`${browserCss.sealStateTag} ${stateClass}`}>{stateLabel(state, t)}</span>
+        <span className={browserCss.sealGroupTally}>
+          {t('archive.seal.criteria.groupTally', blockTally(ordered, missing.length))}
+        </span>
+        <span className={browserCss.sealFold}>
+          {expanded ? `${t('archive.seal.criteria.collapse')} ▴` : `${t('archive.seal.criteria.expand')} ▾`}
+        </span>
+      </button>
+      {expanded && (
+        <div role="group" aria-label={lineRef === '' ? undefined : lineRef}>
+          {ordered.map((criterion, index) => (
+            <SealCriterionRow key={`${criterion.question ?? criterion.id}-${String(index)}`} criterion={criterion} t={t} />
+          ))}
+          {missing.map(token => <SealMissingRow key={token} question={token} t={t} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A question of the program the payload did not report: shown as its own
+ * unreadable row instead of being skipped, because a silently omitted question
+ * is exactly what an "under-counted" table would look like.
+ * @param question - the question token with no reading.
+ * @param t - the locale seat.
+ * @returns the placeholder row.
+ */
+function SealMissingRow({ question, t }: {
+  question: string
+  t: SessionArchiveConfirmProps['t']
+}) {
+  return (
+    <div className={`${browserCss.sealCriterion} ${browserCss.sealCriterionUnreadable} ${browserCss.sealCriterionOpen}`}>
+      <div className={browserCss.sealCriterionHead}>
+        <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph('unreadable')}</span>
+        <span className={browserCss.sealCriterionName}>{t('archive.seal.criteria.missingQuestion')}</span>
+        <span className={browserCss.sealQuestionToken}>{question}</span>
+        <span className={browserCss.sealStateTag}>{stateLabel('unreadable', t)}</span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One dimension of the table: a blocking state (fail, or the fail-closed
+ * unreadable) is open by default — it is what stops the archive — while a
+ * passing or not-applicable state collapses to its one line and opens on a row
+ * click: the B 版 layout the preview pins.
+ * @param criterion - one row of the server's table.
+ * @param t - the locale seat.
+ * @returns the dimension row.
+ */
+function SealCriterionRow({ criterion, t }: {
+  criterion: SealCriterion
+  t: SessionArchiveConfirmProps['t']
+}) {
+  const blocking = blocksArchive(criterion.state)
+  const [open, setOpen] = useState(false)
+  const expanded = blocking || open
+  const stateClass = criterion.state === 'fail'
+    ? browserCss.sealCriterionFail
+    : criterion.state === 'unreadable'
+      ? browserCss.sealCriterionUnreadable
+      : criterion.state === 'na' ? browserCss.sealCriterionNa : browserCss.sealCriterionPass
+  const head = (
+    <>
+      <span className={browserCss.sealMark} aria-hidden="true">{stateGlyph(criterion.state)}</span>
+      <span className={browserCss.sealCriterionName}>{criterion.name}</span>
+      <span className={browserCss.sealStateTag}>{stateLabel(criterion.state, t)}</span>
+      {!blocking && (
+        <span className={browserCss.sealFold}>
+          {expanded
+            ? `${t('archive.seal.criteria.collapse')} ▴`
+            : `${t('archive.seal.criteria.expected')}/${t('archive.seal.criteria.actual')} · ${t('archive.seal.criteria.expand')} ▾`}
+        </span>
+      )}
+    </>
+  )
+  return (
+    <div className={`${browserCss.sealCriterion} ${stateClass} ${expanded ? browserCss.sealCriterionOpen : ''}`}>
+      {blocking ? (
+        <div className={browserCss.sealCriterionHead}>{head}</div>
+      ) : (
+        <button
+          type="button"
+          className={browserCss.sealCriterionHead}
+          aria-expanded={expanded}
+          onClick={() => { setOpen(value => !value) }}
+        >
+          {head}
+        </button>
+      )}
+      {expanded && (
+        <>
+          {criterion.sources !== undefined && (
+            <div className={browserCss.sealSources}>
+              <span className={browserCss.sealK}>{t('archive.seal.criteria.sources')}</span>
+              <span className={browserCss.sealChipRow}>
+                {criterion.sources.length === 0
+                  ? <span className={`${browserCss.sealChip} ${browserCss.sealChipWarn}`}>{t('archive.seal.criteria.noSources')}</span>
+                  : criterion.sources.map(source => (
+                    <span key={source} className={browserCss.sealChip}>{source}</span>
+                  ))}
+              </span>
+            </div>
+          )}
+          <div className={browserCss.sealKv}>
+            <span className={browserCss.sealK}>{t('archive.seal.criteria.expected')}</span>
+            <span className={browserCss.sealV}>{criterion.expected}</span>
+          </div>
+          <div className={browserCss.sealKv}>
+            <span className={browserCss.sealK}>{t('archive.seal.criteria.actual')}</span>
+            <span className={`${browserCss.sealV} ${blocking ? browserCss.sealVNow : ''}`}>{criterion.actual}</span>
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 /**

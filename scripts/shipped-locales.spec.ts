@@ -29,14 +29,17 @@ it.each(['\u200b', '\ufeff'])('rejects an invisible translation character', (cha
   expect(hasInvisibleLocaleCharacters('normal text')).toBe(false)
 })
 
-it('matches Desktop dictionaries, resolution and installer resources to the shipped catalog', () => {
+it('keeps the Desktop dictionaries, resolution and installer resources covering the shipped catalog', () => {
+  // Only `en`/`zh` ship (2026-12-05 ruling); the six retired languages stay
+  // in the tree as inert data, so this checks coverage instead of equality.
   const dictionaries = Object.keys(desktop).filter(name => /^[a-z]{2}$/u.test(name)).sort()
-  expect(dictionaries).toEqual([...SHIPPED_LOCALE_IDS].sort())
+  expect(dictionaries).toEqual(expect.arrayContaining([...SHIPPED_LOCALE_IDS]))
   for (const id of SHIPPED_LOCALE_IDS) {
     expect(desktop.resolveDesktopLocale(id).id).toBe(id === 'zh' ? 'zh-CN' : id)
     expect(desktop.resolveDesktopStartupLocale(null, [id]).id).toBe(id === 'zh' ? 'zh-CN' : id)
   }
-  expect(readInstallerLocales().map(locale => locale.id.split('_')[0]).sort()).toEqual(dictionaries)
+  expect(readInstallerLocales().map(locale => locale.id.split('_')[0]))
+    .toEqual(expect.arrayContaining([...SHIPPED_LOCALE_IDS]))
 })
 
 it('rejects invisible characters in the Desktop locale source', () => {

@@ -69,7 +69,7 @@ it('uses the real electron-builder language identifiers and English fallback', (
   }
   const locales = readInstallerLocales()
   expect(locales[0]?.id).toBe('en_US')
-  expect(locales.map(locale => locale.id.split('_')[0]).sort()).toEqual([...SHIPPED_LOCALE_IDS].sort())
+  expect(locales.map(locale => locale.id.split('_')[0])).toEqual(expect.arrayContaining([...SHIPPED_LOCALE_IDS]))
   createAddLangsMacro({ macro: (_name, lines) => {
     expect(lines.map(line => /MUI_LANGUAGE "([^" ]+)"/u.exec(line)?.[1]?.toUpperCase()))
       .toEqual(locales.map(locale => locale.nsisLanguage))

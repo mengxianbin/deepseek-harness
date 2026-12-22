@@ -3,7 +3,8 @@
  * the HOST half is now stateless: it observes judgments and SHOUTS, nothing
  * else. What this spec pins:
  *
- * - a build-owing judgment (`INIT`, or `NEED_BUILD` with the own face moved)
+ * - a build-owing judgment (`NEED_BUILD['init']` — the old `INIT` — or
+ *   `NEED_BUILD` with the own face moved, or any client-face `NEED_BUILD`)
  *   produces exactly one payload-free token overwrite + one `[host] kick`
  *   journal line;
  * - linked-only drift, and every non-owing state, stays silent (the watchdog's
@@ -31,23 +32,41 @@ import {
   type AutoBuildKick,
 } from '../src/auto-build-dispatch.ts'
 import type { RestartSignalFacts, RestartSignalJudgment } from '../src/restart-signal.ts'
-import type { RestartSignalState } from '../src/restart.ts'
+import type { RestartSignalReason, RestartSignalState } from '../src/restart.ts'
+
+/** One axis's input on the wire (prod-version-mgmt-1211 P1: five states × two axes). */
+type AxisInput = { readonly state: RestartSignalState; readonly reasons?: readonly RestartSignalReason[] }
+
+/** One wire-shaped judgment: two axes (the stream carries both) plus the facts seat. */
+function wire(host: AxisInput, client: AxisInput = { state: 'OK' }, facts?: RestartSignalFacts): RestartSignalJudgment {
+  return {
+    host: { ...host, detail: 'fixture' },
+    client: { ...client, detail: 'fixture' },
+    detail: 'fixture',
+    ...(facts === undefined ? {} : { facts }),
+  }
+}
 
 function facts(host: string, config = 'cfg', ownFaceMoved?: boolean): RestartSignalFacts {
   return { currentHostFace: host, configStamp: config, ...(ownFaceMoved === undefined ? {} : { ownFaceMoved }) }
 }
 
 function judgment(state: RestartSignalState, face?: string): RestartSignalJudgment {
-  return { state, detail: 'fixture', ...(face === undefined ? {} : { facts: facts(face) }) }
+  return wire({ state }, { state: 'OK' }, face === undefined ? undefined : facts(face))
 }
 
 /** Production-shaped linked-only drift: own face agrees with its baseline. */
 function linkedDriftJudgment(face: string): RestartSignalJudgment {
-  return { state: 'NEED_BUILD', detail: 'fixture', facts: facts(face, 'cfg', false) }
+  return wire({ state: 'NEED_BUILD' }, { state: 'OK' }, facts(face, 'cfg', false))
 }
 
+/** The old INIT state: the host axis's NEED_BUILD['init'] (both axes speak it). */
 function initJudgment(): RestartSignalJudgment {
-  return { state: 'INIT', detail: 'fixture', facts: { currentHostFace: undefined, configStamp: 'cfg' } }
+  return wire(
+    { state: 'NEED_BUILD', reasons: ['init'] },
+    { state: 'NEED_BUILD', reasons: ['init'] },
+    { currentHostFace: undefined, configStamp: 'cfg' },
+  )
 }
 
 /** One notifier over a scriptable subscription and an observable kick sink.
@@ -102,7 +121,7 @@ describe('auto-build host notifier: kick semantics (④)', () => {
     expect(h.warn).not.toHaveBeenCalled()
   })
 
-  it('shouts on INIT (bootstrap owed)', () => {
+  it('shouts on the host bootstrap seat — NEED_BUILD[init] keeps the INIT token (the old INIT state)', () => {
     const h = harness()
     h.emit(initJudgment())
     expect(h.kick).toHaveBeenCalledTimes(1)
@@ -116,7 +135,16 @@ describe('auto-build host notifier: kick semantics (④)', () => {
     expect(h.journal).not.toHaveBeenCalled()
   })
 
-  it.each(['BUILDING', 'BUILD_FAILED', 'NEED_RESTART', 'CLIENT_UPDATED', 'OK'] as const)(
+  it('shouts on a client-face build gap too (client-only-build-gap-1114 A案)', () => {
+    const h = harness()
+    h.emit(wire({ state: 'OK' }, { state: 'NEED_BUILD', reasons: ['source'] }))
+    expect(h.kick).toHaveBeenCalledTimes(1)
+    expect(h.kick.mock.calls[0]?.[0]).toMatchObject({ from: 'host', state: 'NEED_BUILD' })
+    expect(h.journal.mock.calls[0]?.[0]).toBe('kick state=NEED_BUILD')
+    expect(h.warn).not.toHaveBeenCalled()
+  })
+
+  it.each(['BUILDING', 'BUILD_FAILED', 'NEED_ACTIVATE', 'OK'] as const)(
     'stays silent on %s — no second opinion on outcomes the watchdog tick re-judges',
     (state) => {
       const h = harness()

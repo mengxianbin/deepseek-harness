@@ -128,7 +128,10 @@ export interface SessionStatus {
   readonly completionInterrupted?: true
   /**
    * Live background jobs this Session owns; present exactly while the count is
-   * positive (a roster the row watches supplies it; no watch, no number).
+   * positive. A framed roster settles it (an empty framed roster clears it); an
+   * unframed roster gap — the row's watch released on unmount, a dead
+   * generation — keeps the last framed count, so a remounted row repaints it
+   * before the reopened stream's first frame lands.
    */
   readonly activeJobCount?: number
   /**
@@ -513,6 +516,16 @@ export class UiSession extends Service {
    */
   private readonly lastStatusAt = new Map<SessionId, number>()
   private readonly unreadStops = new Map<SessionId, SessionCompletionOutcome>()
+  /**
+   * What the durable `lastTurnOutcome` said at the moment each remembered
+   * stop was recorded (statusdot-falsered-1214). A stop marked failed while
+   * the projection still showed something else is refutable: when the clean
+   * durable end lands afterwards, the projection is the fresher fact and the
+   * stale red goes with it. A stop marked failed with the projection already
+   * clean stays red — that is the live verdict (点名不改态 / 崩溃中断) the
+   * 2026-11-01 rank order protects.
+   */
+  private readonly stopDurableKind = new Map<SessionId, string | undefined>()
   private readonly observedFailures = new Set<SessionId>()
   /**
    * Stops remembered before the catalog baseline (幽灵停记): the frame leg
@@ -539,11 +552,16 @@ export class UiSession extends Service {
   /**
    * Sessions whose pinned jobs vanished without a settlement after an outage —
    * the 停机打断 half of the aggregate red (green = turn + subagents + jobs all
-   * clean). Cleared when the Session runs again (a rerun is the legal channel,
-   * same as `unreadStops`) and when the row leaves the catalog. In-memory by
-   * design: the roster that proves the kill lives only while this page does.
+   * clean). The value holds the convicted job ids so a fresh framed roster
+   * carrying one back retracts exactly that verdict (job再现即清,
+   * statusdot-falsered-1214): a deterministic job id re-registering after the
+   * Host restart falsifies「killed with the Host」for that job, while a
+   * co-convicted job still missing keeps the red. Cleared when the Session
+   * runs again (a rerun is the legal channel, same as `unreadStops`) and when
+   * the row leaves the catalog. In-memory by design: the roster that proves
+   * the kill lives only while this page does.
    */
-  private readonly interruptedJobs = new Set<SessionId>()
+  private readonly interruptedJobs = new Map<SessionId, Set<JobView['id']>>()
   /**
    * Row-held roster watches per Session (reference-counted through
    * {@link UiSession.watchSessionJobs}): a roster gap only reads as a killed
@@ -551,6 +569,19 @@ export class UiSession extends Service {
    * released stream is an unknown, not a verdict.
    */
   private readonly rowJobWatches = new Map<SessionId, number>()
+  /**
+   * Last framed live-job count per Session — the count a framed roster proved,
+   * held until another frame settles it. An unframed roster absence proves
+   * nothing: the row's watch releases on unmount (a sidebar collapse unmounts
+   * every row, so `rowsDropped` clears the roster and its framed mark) and a
+   * dead generation leaves the same gap, so the last framed count stands
+   * instead of folding to zero. A row remounting on sidebar re-expand paints
+   * its spinner from this map before the reopened stream's first frame lands;
+   * the next framed roster (empty or not) overwrites it authoritatively.
+   * Retired with the row's other per-Session facts when the Session leaves the
+   * catalog.
+   */
+  private readonly activeJobCounts = new Map<SessionId, number>()
   /**
    * Read marks (已阅勾标): set when a row becomes the main view while showing
    * signals — the pure-observation receipt of collab step3 §四's read-mark
@@ -736,12 +767,13 @@ export class UiSession extends Service {
     if (this.jobs === jobs) return
     this.jobs = jobs
     this.disposeJobsState?.()
-    this.disposeJobsState = jobs.state.subscribe(() => { this.resolveOutageJobs(); this.publishStatus() })
+    this.disposeJobsState = jobs.state.subscribe(() => { this.resolveOutageJobs(); this.reconcileInterruptedJobs(); this.publishStatus() })
     for (const pending of [...this.pendingRowWatches]) {
       this.pendingRowWatches.delete(pending)
       if (pending.active) pending.release = jobs.watchRows(pending.sessionId)
     }
     this.resolveOutageJobs()
+    this.reconcileInterruptedJobs()
     this.publishStatus()
   }
 
@@ -815,17 +847,32 @@ export class UiSession extends Service {
   private resolveOutageJobs(): void {
     if (this.outageJobs.size === 0) return
     if (isConnectionStale(this.connectionState?.getSnapshot())) return
-    const rows = this.jobs?.state.getSnapshot().rows
-    if (rows === undefined) return
+    const snapshot = this.jobs?.state.getSnapshot()
+    if (snapshot === undefined) return
+    const rows = snapshot.rows
     for (const [id, pin] of [...this.outageJobs]) {
       if ((this.rowJobWatches.get(id) ?? 0) <= 0) continue
       const roster = rows[String(id)]
       if (roster === pin.roster) continue
+      // An absent key means "no frame has ever arrived for this session" only
+      // when no generation has delivered one either: a dead generation drops
+      // the key wholesale (statusdot-falsered-1214), and convicting a pinned
+      // job on that transitional absence lit「停机打断」red on rows whose Host
+      // held zero failure facts. Authoritative emptiness arrives framed
+      // (empty set stored as absent key + framed mark), so only a framed
+      // absence may adjudicate; everything else keeps the pin, fail-open.
+      if (roster === undefined && !snapshot.framed.has(String(id))) continue
       const remaining = new Set<JobView['id']>()
+      const missing = new Set<JobView['id']>()
       for (const jobId of pin.jobs) {
         const view = roster?.find(job => job.id === jobId)
-        if (view === undefined) this.interruptedJobs.add(id)
+        if (view === undefined) missing.add(jobId)
         else if (view.status === 'running' || view.status === 'stopping') remaining.add(jobId)
+      }
+      if (missing.size > 0) {
+        const convicted = this.interruptedJobs.get(id) ?? new Set<JobView['id']>()
+        for (const jobId of missing) convicted.add(jobId)
+        this.interruptedJobs.set(id, convicted)
       }
       // A frame whose roster key is gone proves the same thing as one that
       // dropped every pinned job (the loop above found no view for any of
@@ -833,6 +880,32 @@ export class UiSession extends Service {
       // the stored roster type honest: `rows[...]` reads `… | undefined`.
       if (roster === undefined || remaining.size === 0) this.outageJobs.delete(id)
       else this.outageJobs.set(id, { roster, jobs: remaining })
+    }
+  }
+
+  /**
+   * Retract a 停机打断 verdict whose job shows up alive in a fresh framed
+   * roster (job再现即清, statusdot-falsered-1214): a deterministic job id
+   * re-registering after the Host restart falsifies「killed with the Host」for
+   * that job, so the aggregate red must not outlive its own evidence. Only a
+   * framed roster adjudicates — a transitional absence proves nothing in
+   * either direction — and only the reappeared ids retract; a co-convicted
+   * job still missing keeps the verdict. Fail-open by construction: this only
+   * ever removes red, never adds it.
+   */
+  private reconcileInterruptedJobs(): void {
+    if (this.interruptedJobs.size === 0) return
+    const snapshot = this.jobs?.state.getSnapshot()
+    if (snapshot === undefined) return
+    for (const [id, convicted] of [...this.interruptedJobs]) {
+      const key = String(id)
+      if (!snapshot.framed.has(key)) continue
+      const roster = snapshot.rows[key]
+      if (roster === undefined) continue
+      for (const jobId of [...convicted]) {
+        if (roster.some(job => job.id === jobId)) convicted.delete(jobId)
+      }
+      if (convicted.size === 0) this.interruptedJobs.delete(id)
     }
   }
 
@@ -1123,6 +1196,10 @@ export class UiSession extends Service {
       // clearer, so the acknowledgment it used to suppress now lights there too.
       if (stopped) {
         this.unreadStops.set(sessionId, failed ? 'failed' : 'completed')
+        this.stopDurableKind.set(
+          sessionId,
+          this.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.lastTurnOutcome?.kind,
+        )
         if (phantom) this.phantomStops.add(sessionId)
       }
     }
@@ -1267,6 +1344,14 @@ export class UiSession extends Service {
         this.pendingReadMarks.delete(id)
         this.knownMainIds.delete(id)
       }
+      // The held job count iterates its own keys: a Session can leave the
+      // catalog carrying only this fact (its row unmounted long ago, so no
+      // other per-Session map still names it), and a stale count must not
+      // repaint if the same id ever returns.
+      for (const id of this.activeJobCounts.keys()) {
+        if (present.has(id)) continue
+        this.activeJobCounts.delete(id)
+      }
     }
     // The pending snapshot only rebuilds here, so a list-folded attention
     // change must refold it before the snapshot publish below — the amber row
@@ -1358,7 +1443,28 @@ export class UiSession extends Service {
         || durableKind === 'aborted'
         ? undefined
         : 'completed' as const
-      const outcome = remembered ?? durableFailed ?? receiptOutcome ?? durableClean
+      // 假红否证 (statusdot-falsered-1214): the in-memory stop wins while it
+      // holds because it is the fresher fact — but only until the durable
+      // projection says otherwise *later*. A remembered `failed` whose
+      // projection was not yet clean when the stop was recorded, and which
+      // the Host has since folded to a clean `completed`, is a stale leg-①
+      // mark (the stop read a list row the current turn's `turn/end` had not
+      // landed in yet); the durable end is now the fresher fact, so the red
+      // goes with it. The 2026-11-01 rank order is untouched: a stop recorded
+      // while the projection already read clean keeps its live verdict
+      // (点名不改态, tested at the durable-green rank assertion), and crash
+      // red survives outright — an error / interrupted / aborted end or an
+      // open turn on a stopped row never folds to `completed`, so
+      // `durableFailed` and `diedMidTurn` keep their red, and a receipt
+      // exception still wins through `receiptOutcome` below.
+      const refuted = remembered === 'failed'
+        && durableKind === 'completed'
+        && this.stopDurableKind.get(id) !== 'completed'
+      if (refuted) {
+        this.unreadStops.delete(id)
+        this.stopDurableKind.delete(id)
+      }
+      const outcome = (refuted ? undefined : remembered) ?? durableFailed ?? receiptOutcome ?? durableClean
       // 整体聚合 (session-status-icon-redesign-1118 §三): green promises
       // "nothing here left to look at", so it may only stand while every
       // subagent child also ended clean — an open turn or a failed /
@@ -1396,10 +1502,24 @@ export class UiSession extends Service {
           || (aggregateRed && childInterrupted))
         ? true as const
         : undefined
-      const roster = this.jobs?.state.getSnapshot().rows[String(id)]
-      const activeJobCount = roster === undefined
-        ? 0
-        : roster.filter(job => countsAsActiveOwnJob(job, id)).length
+      const snapshot = this.jobs?.state.getSnapshot()
+      const roster = snapshot?.rows[String(id)]
+      // Only a framed roster settles the count. An unframed absence is a gap —
+      // the row's watch released with its unmount (a sidebar collapse unmounts
+      // every row, so `rowsDropped` clears the roster and its framed mark) or a
+      // generation died between frames — and proves nothing, so the last framed
+      // count stands instead of folding to zero. A row remounting on sidebar
+      // re-expand therefore paints its spinner at once instead of falling back
+      // to the green completion dot for one roster round-trip; the next framed
+      // roster (empty or not) overwrites the held count authoritatively.
+      if (roster !== undefined || snapshot?.framed.has(String(id)) === true) {
+        const counted = roster === undefined
+          ? 0
+          : roster.filter(job => countsAsActiveOwnJob(job, id)).length
+        if (counted > 0) this.activeJobCounts.set(id, counted)
+        else this.activeJobCounts.delete(id)
+      }
+      const activeJobCount = this.activeJobCounts.get(id) ?? 0
       // A completed goal owes nothing: it stays on the books but must not keep
       // the wake-up mark lit (same phase line the GoalBar, the input runMode,
       // and the host `/goal` hint draw — see GoalBar's complete gate).

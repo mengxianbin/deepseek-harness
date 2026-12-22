@@ -208,7 +208,7 @@ export const InputBar = memo(function InputBar({
   const [draftFocused, setDraftFocused] = useState(false)
   const foldDraft = !empty && !draftFocused && !workspaceTrigger && variant !== 'hero'
   const steeringAvailable = subagent === null || subagent.address.mode === 'continuable'
-  const canSteerQueue = !locked && !machineBusy && !commandMenuOpen && empty && running && steeringAvailable
+  const canSteerQueue = !locked && !machineBusy && !commandMenuOpen && empty && steeringAvailable
     && input.queue.length > 0
 
   useEffect(() => {

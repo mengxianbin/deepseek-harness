@@ -48,7 +48,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import {
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
-  type ArchiveManagedInjected, type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
+  type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
   type WorkspaceActionRequest, type SessionIdInjected, type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
@@ -56,7 +56,7 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './sh
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
-import { ArchiveManagedRowButton, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
+import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import {
   archiveOverrideRequest, isGreenSeal, isStaleSeal, postArchiveOverride, requestSealCheck, STALE_SEAL,
   type SessionSealInfo,
@@ -64,18 +64,19 @@ import {
 import type { SessionSealState } from '@deepseek-ai/dsh-api-session-controller/types'
 import { derive } from './session-actions/derived.ts'
 import { registerSessionMenus } from './session-actions/context-menus.tsx'
-// FORK archive-seal-light-1101: the row lamps' C1 store (one handle created
-// here in apply, shared through the browser's inject face — no module-level handle).
-// mergeHostSeals rides along for the 灯门对账 read (archive-seal-falsered-1116 段3).
-import { createSealLightStore, mergeHostSeals } from './session-actions/seal-light.ts'
-import { PinSessionRowButton } from './session-actions/PinSession.tsx'
+// FORK archive-seal-light-1101 → session-row-redesign-1202: the rows' C1
+// store (one handle created here in apply, shared through the browser's
+// inject face — no module-level handle). mergeHostSeals rides along for the
+// 灯门对账 read (archive-seal-falsered-1116 段3).
+import { createArchivableStore, mergeHostSeals } from './session-actions/seal-light.ts'
 import { SessionRenameDialog } from './session-actions/RenameSession.tsx'
 import { RowActionToast } from './session-actions/RowActionToast.tsx'
 import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
-import { frozenSnapshot, previewSnapshot, subscribeFrozen, subscribePreview } from './session-actions/fsm-freeze.ts'
+import { bindFreezeSummary, frozenSnapshot, previewSnapshot, subscribeFrozen, subscribePreview } from './session-actions/fsm-freeze.ts'
+import { bindAttentionSummary } from './session-actions/attention-tier.ts'
 import { syncFreezeBlocks } from './session-actions/freeze-block.ts'
-import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
+import { en, zh, type WorkspaceKey } from './locales.ts'
 
 export type { StartSessionOptions, UiWorkspace } from './navigation.ts'
 export type {
@@ -179,10 +180,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
-  // FORK archive-seal-light-1101: the archive-seal row lamps' store — the
-  // browser reads its verdict snapshot through the injected `sealLight` hook
-  // and threads its `sealRows` observer to the rows that mount lamps.
-  const sealLight = createSealLightStore()
+  // FORK archive-seal-light-1101 → session-row-redesign-1202: the archivable
+  // verdict store — the browser reads its snapshot through the injected
+  // `archivable` hook and threads its `sealRows` observer to the mounted rows.
+  const archivable = createArchivableStore()
   const uiWorkspace = new UiWorkspaceService(
     ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
   )
@@ -194,7 +195,26 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         : ctx.remoteAccess.source('workspace', workspaceId, action),
     },
   })
-  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-workspace: dictionaries')
+  // §6.7.1 B2 读面 (freeze-exit-fsm-1203 分期3): the badge/tier store folds
+  // the session list's own freeze projections — one bind for the plugin's
+  // lifetime, change propagation rides the existing list push (the 30s FSM
+  // state-route poll retired = 净减一). Rows keep reading it through
+  // subscribeFrozen/frozenSnapshot; a post-wake refresh is the same
+  // one-shot `sessions.refresh()` the archived view already uses (no timer).
+  ctx.effect(() => bindFreezeSummary({
+    list: sessions.list,
+    refresh: () => sessions.refresh(),
+  }), 'ui-workspace: freeze summary source')
+  // Attention tier (ABCD) 读面 (abcd-attention-landing-1206 分期1): the row
+  // 分组章 / filter chips / browser reads fold the session list's own
+  // `attentionTier` projection — one bind for the plugin's lifetime, change
+  // propagation rides the same list push (zero timers, zero read-face
+  // fetches; the write face is the stamp route, never this fold).
+  ctx.effect(() => bindAttentionSummary({
+    list: sessions.list,
+    refresh: () => sessions.refresh(),
+  }), 'ui-workspace: attention summary source')
   // §5.1 输入预冻结（freeze-reclaim 分期5）: a frozen or preview-announced
   // Session's composer carries a block (disabled textarea + reason as the
   // placeholder) until either map releases it — local registry writes only,
@@ -249,8 +269,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const openSession: WorkspaceBrowserInjected['open'] = (sessionId) => {
     uiWorkspace.openSession(sessionId)
   }
-  // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
-  const pinnedSet = derive(workspaces.list, snapshot => new Set<SessionId>(snapshot.pinnedSessionIds))
+  // Registry-global archived set as a Set, rebuilt only when the Workspace snapshot changes.
+  // (The pinned Set retired with the pin hover button — session-row-redesign-1202 face②.)
   const archivedSet = derive(workspaces.list, snapshot => new Set<SessionId>(snapshot.archivedSessionIds))
   const markSession = (sessionId: SessionId, unread: boolean): void => {
     ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
@@ -275,8 +295,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     )
     if (!result.ok) throw new Error(result.error.message)
   }
-  const pinInjected = (): PinSessionInjected => ({
-    hooks: { pinned: pinnedSet, archived: archivedSet },
+  // session-row-redesign-1202 face②: the pin hover button retired, so this
+  // share carries only the actions — the context menu's pin/unpin seat
+  // (registerSessionMenus) — and no hooks row (nothing renders a pinned Set
+  // on the row anymore; the row order is the four-key formula, §九①).
+  const pinInjected = (): Omit<PinSessionInjected, 'hooks'> => ({
     // Pin failures surface as a notice: nothing else on the surface moves, so
     // a silent failure would read as a dead action.
     pinSession: (sessionId) => {
@@ -355,7 +378,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     const host = uiSession?.sessionStatus.getSnapshot().get(sessionId)
     const statuses = new Map<SessionId, { readonly seal?: SessionSealState }>()
     if (host !== undefined) statuses.set(sessionId, host)
-    return mergeHostSeals(sealLight.observable.getSnapshot(), statuses).get(sessionId)?.verdict === 'DONE'
+    return mergeHostSeals(archivable.observable.getSnapshot(), statuses).get(sessionId)?.verdict === 'DONE'
   }
   const archiveSealGated = (sessionId: SessionId, retried = false): void => {
     if (sessions.list.getSnapshot().byId[sessionId]?.blank === true) {
@@ -402,9 +425,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     archiveSession: (sessionId) => { archiveSealGated(sessionId) },
     unarchiveSession,
   })
-  // archive-managed-rowbtn-1129: the managed档 toggle reads the plugin's own
-  // REST (no Host hop), so its share is only the membership that hides it.
-  const archiveManagedInjected = (): ArchiveManagedInjected => ({ hooks: { archived: archivedSet } })
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession,
     (reason) => { notify({ kind: 'shortcutForkFailed', reason }) }, markSession)
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
@@ -513,6 +533,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
+  // view-options-split-1210：原「⋯ 菜单视图选项入口」（workspace.viewOptions 注册 +
+  // viewOptionsRequest 自增信号）已摘——区级 VO 改行尾常驻锚钮（Rows.tsx），总控 VO
+  // 收进工具行 ⋯ 菜单（WorkspaceBrowser.tsx ToolbarMoreMenu），行 ⋯ 菜单不再带 view
+  // options；过滤态仍只活内存（裁定③ refresh 有记忆不入仓）。
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
     // Explicit group actions keep their target; unscoped New Session inherits
@@ -544,9 +568,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     hooks: {
       workspaceActionRequest, contextMenuTarget: ctx.contextMenus.active, directoryFlow: browserFlowSource, hostInfo,
       workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog,
-      sealLight: sealLight.observable,
+      archivable: archivable.observable,
     },
-    sealRows: sealLight.sealRows,
+    sealRows: archivable.sealRows,
   })
   const pickerInjected = (directoryFlow: HostObservable<boolean>) => (): WorkspacePickerInjected => ({
     createWorkspace: input => workspaces.create(input),
@@ -585,11 +609,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     markSession,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
-    // archive-managed-rowbtn-1129: order 90 seats the managed档 toggle LEFT of
-    // the archive button (100); the list renders ascending by order.
-    yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive-managed', order: 90, locale: NS, inject: archiveManagedInjected }, ArchiveManagedRowButton)
+    // session-row-redesign-1202 §七 face②: the managed档 toggle (order 90) and
+    // the pin hover button (order 200) retired — 档位收编进冻结档位, and the
+    // pin verb keeps its context-menu seat (registerSessionMenus).
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
-    yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)
   })
   // The surfaces the actions raise live in the frame-wide layer: they must
   // outlive the row menu the action sat in.

@@ -27,7 +27,7 @@ import type {
 import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { interruptedTurnClosers, SessionLogOffset, SessionPreparation } from '@deepseek-ai/dsh-session'
-import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -36,7 +36,7 @@ import type { SessionHandle, SessionPersistence } from '@deepseek-ai/dsh-session
 import { ReactLoopAgent } from './agent.ts'
 import { deferredClaimProjectionDefinition } from './deferred-claim.ts'
 import { inboxProjectionDefinition } from './inbox.ts'
-import { DEFAULT_MAX_PARALLEL_TOOL_CALLS, DEFAULT_STARTUP_BARRIER_TIMEOUT_MS } from './constants.ts'
+import { DEFAULT_MAX_PARALLEL_TOOL_CALLS, DEFAULT_STARTUP_BARRIER_TIMEOUT_MS, RESUME_WAKE_STAGGER_MS } from './constants.ts'
 import type {} from './runtime-context.ts'
 
 /** Fiber states that cannot own or serve a new lifecycle. */
@@ -172,6 +172,51 @@ interface AgentInitializationOptions {
   readonly stored?: StoredSession | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
+  /**
+   * Whether a resume found a durable queue to reopen. Set by {@link AgentLoop.resumeWith}
+   * after crash repair judges the folded inbox; publication then schedules the
+   * resume wake on the ramp. Create paths leave it unset: a fresh session has
+   * no predecessor queue to wake.
+   */
+  readonly resumeWake?: boolean | undefined
+}
+
+/**
+ * Pending-input probe over a folded inbox state — the published Agent
+ * contract exposes the queues but not the driver's `hasPending` getter, so
+ * the resume path judges the durable fold with this mirror of it.
+ * @param state - inbox projection state folded from the durable log.
+ * @returns whether either pending list holds input a turn would claim.
+ */
+function hasPending(state: InboxState): boolean {
+  return state['next-turn'].length > 0 || state['next-step'].length > 0
+}
+
+/**
+ * Whether a persisted log ever carried a real user message — the empty-session
+ * test of `empty-session-wake-1213`. A session whose only durable input is
+ * hook context (`source.kind: 'hooks-claude-code'`) or a directory notice
+ * (`working-directory`) has never been talked to: a restart must not open a
+ * turn on its behalf (`session-c91b3732` consumed its own injected date
+ * boilerplate this way, +10.045s ≈ the resume-wake ramp). True input — hand-sent,
+ * dispatch, or schedule — always lands as `kind: 'user'` and appears in one
+ * of two places: a committed `user/message` event, or the `inserted` array
+ * of an `agent/inbox/spliced` event (a first message parked in the durable
+ * inbox before any turn claims it). One O(n) pass over the cold read.
+ * @param events - persisted session events from the resume cold read.
+ * @returns whether any event carries a `source.kind === 'user'` message.
+ */
+function hasRealUserInput(events: readonly SessionEvent[]): boolean {
+  for (const event of events) {
+    if (event.type === 'user/message') {
+      if (event.data.source.kind === 'user') return true
+    } else if (event.type === 'agent/inbox/spliced') {
+      for (const message of event.data.inserted) {
+        if (message.source.kind === 'user') return true
+      }
+    }
+  }
+  return false
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -201,7 +246,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export { DEFAULT_MAX_PARALLEL_TOOL_CALLS, DEFAULT_STARTUP_BARRIER_TIMEOUT_MS }
+export { DEFAULT_MAX_PARALLEL_TOOL_CALLS, DEFAULT_STARTUP_BARRIER_TIMEOUT_MS, RESUME_WAKE_STAGGER_MS }
 
 /**
  * One launcher-selected session identity for a configured agent. `resume`
@@ -326,6 +371,12 @@ export class AgentLoop extends Service implements AgentFactory {
   private readonly runtime: { ctx: Context }
   private modelProjectionHandle!: ProjectionHandle<ModelSelectionProjectionState>
   private inboxProjectionHandle!: ProjectionHandle<InboxState>
+  /**
+   * Absolute time (ms) before which no resume wake may fire. One AgentLoop
+   * serves a process, so this cursor is the process-wide ramp: a restart with
+   * N queued sessions opens N turns one gap apart instead of N at once.
+   */
+  private resumeWakeAt = 0
   // FORK deferredClaim (D6/E3): retained so each driver can re-seed its parked
   // claims from the durable projection at construction.
   private deferredClaimProjectionHandle!: ProjectionHandle<DeferredClaimState>
@@ -473,6 +524,30 @@ export class AgentLoop extends Service implements AgentFactory {
       disposeAgentListener()
       disposeSessionListener()
     }
+  }
+
+  /**
+   * Put one resumed session's queued turn on the process-wide ramp: every
+   * wake waits at least one gap after its own resume and at least one gap
+   * after the previous wake, so a restart cannot volley every pending session
+   * into a turn at the same instant — the reason a global cooldown exists at
+   * all. Owner disposal reclaims a pending timer; a disposed agent ignores
+   * the wake it no longer owes.
+   * @param ownerCtx - caller context that owns the resumed Agent's lifecycle.
+   * @param id - resumed session identity, carried by the effect label.
+   * @param agent - published driver whose queued input the wake would open.
+   */
+  private scheduleResumeWake(ownerCtx: Context, id: SessionId, agent: ReactLoopAgent): void {
+    const now = Date.now()
+    const due = Math.max(now + RESUME_WAKE_STAGGER_MS, this.resumeWakeAt)
+    this.resumeWakeAt = due + RESUME_WAKE_STAGGER_MS
+    const unfollow = ownerCtx.effect(() => {
+      const timer = setTimeout(() => {
+        unfollow()
+        agent.resumeWake()
+      }, due - now)
+      return () => { clearTimeout(timer) }
+    }, `agentLoop.resumeWake(${id})`)
   }
 
   /**
@@ -677,6 +752,10 @@ export class AgentLoop extends Service implements AgentFactory {
           agent.setStartupBarrier(loopCtx.agents.startupBarrier(id))
           ready = true
           callerSignal?.removeEventListener('abort', onCallerAbort)
+          // The queue crash repair left behind owes its turn now that the
+          // publication owns the driver. The ramp — never this call — decides
+          // when that turn opens, so a restart cannot open them all at once.
+          if (options.resumeWake === true) this.scheduleResumeWake(ownerCtx, id, agent)
           return { agent, dispose }
         } catch (error: unknown) {
           // Failed initialization must not release queued input into a new turn.
@@ -827,6 +906,9 @@ export class AgentLoop extends Service implements AgentFactory {
       let handle: SessionHandle | undefined
       let stored: StoredSession | undefined
       let preparation: SessionPreparation | undefined
+      // Empty-session verdict over the cold read (leg B of empty-session-wake-1213):
+      // computed where `persisted` is in scope, consumed by the wake gate below.
+      let hadRealInput = false
       try {
         try {
           // Taking write ownership FIRST excludes a concurrent resume of the
@@ -844,7 +926,11 @@ export class AgentLoop extends Service implements AgentFactory {
           const coldRead = await handle.read(0, undefined, { signal: fused })
           fused.throwIfAborted()
           const persisted = coldRead.events
-          const closers = interruptedTurnClosers(persisted)
+          hadRealInput = hasRealUserInput(persisted)
+          // closedAt = this resume's append wall clock: the closer's `time`
+          // stays the last real event, the reason records when the durable
+          // write actually happened (repair-close-time-1213).
+          const closers = interruptedTurnClosers(persisted, Date.now())
           if (closers.length > 0) await handle.append(closers)
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(id, {
             seed: [...persisted, ...closers],
@@ -857,6 +943,22 @@ export class AgentLoop extends Service implements AgentFactory {
         } finally {
           await unfollowOwner()
         }
+        // Crash repair is in (the interrupted turn received its synthetic
+        // closers) and the repaired log is folded above: judge, still before
+        // initialization, whether the queue it carries owes a turn. The queue
+        // survives the restart but no wake does — the latch lives in the old
+        // driver's phase — so without this the repaired turn's successor
+        // waits for the next message to arrive and send one.
+        // An EMPTY session owes no turn even with a non-empty queue: its only
+        // pending input is hook context (`empty-session-wake-1213` leg B), and
+        // opening a turn on restart would run the model over an injected
+        // date boilerplate with zero human input (session-c91b3732). Gate on both —
+        // pending AND real history; a first dispatched message parked in the
+        // durable inbox counts as real (its `kind:'user'` splice is in the log),
+        // so the mother task's wake behaviour for genuinely-queued input is
+        // unchanged. Empty → no timer, byte-for-byte the pre-mother behaviour.
+        const resumeWake = hadRealInput
+          && hasPending(this.inboxProjectionHandle.readerFor(preparation.session)())
         ownerCtx.fiber.assertActive()
         if (!this.ownership.isActive()) throw new Error('agent loop is not active')
         const owned = stored
@@ -868,6 +970,7 @@ export class AgentLoop extends Service implements AgentFactory {
           setup: options.setup,
           signal: options.signal,
           source: 'resume',
+          resumeWake,
         })
       } finally {
         preparation?.[Symbol.dispose]()

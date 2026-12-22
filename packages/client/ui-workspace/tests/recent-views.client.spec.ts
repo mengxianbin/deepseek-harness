@@ -207,6 +207,95 @@ describe('recently viewed Sessions', () => {
   })
 })
 
+describe('startup warm', () => {
+  it('warms the most recently active Sessions once, in activity order', () => {
+    const ids = Array.from({ length: 12 }, (_, index) => sid(`s${index}`))
+    const b = bench(ids)
+    ids.forEach((id, index) => { b.update(id, { updatedAt: index }) })
+    b.recent.show(sid('s0'))
+    b.recent.warmStartup()
+    expect(b.retained()).toEqual([
+      sid('s11'), sid('s10'), sid('s9'), sid('s8'), sid('s7'), sid('s6'), sid('s5'), sid('s4'),
+    ])
+    // A repeated request and a later list never seed again: the newest arrival stays cold until the main view
+    // leaves a Session for it.
+    b.recent.warmStartup()
+    const state = b.list.getSnapshot()
+    const fresh = sid('fresh')
+    b.list.set({ ...state, ids: [fresh, ...state.ids], byId: { ...state.byId, [fresh]: row(fresh, { updatedAt: 99 }) } })
+    expect(b.retain).toHaveBeenCalledTimes(8)
+    expect(b.retained()).not.toContain(fresh)
+  })
+
+  it('keeps the current, blank, and archived Sessions out of the warm seed', () => {
+    const ids = [sid('current'), sid('blank'), sid('archived'), sid('kept')]
+    const b = bench(ids)
+    b.update(sid('current'), { updatedAt: 40 })
+    b.update(sid('blank'), { blank: true, updatedAt: 30 })
+    b.update(sid('archived'), { updatedAt: 20 })
+    b.update(sid('kept'), { updatedAt: 10 })
+    b.workspaces.set({ ...b.workspaces.getSnapshot(), archivedSessionIds: [sid('archived')] })
+    b.recent.show(sid('current'))
+    b.recent.warmStartup()
+    expect(b.retained()).toEqual([sid('kept')])
+  })
+
+  it('never re-warms a Session the main view already left', () => {
+    const ids = [sid('warm-a'), sid('warm-b'), sid('warm-c')]
+    const b = bench(ids)
+    ids.forEach((id, index) => { b.update(id, { updatedAt: ids.length - index }) })
+    b.recent.show(sid('warm-a'))
+    b.recent.show(sid('warm-b'))
+    b.recent.warmStartup()
+    // `warm-a` is already held as a recent view, so only the cold `warm-c` joins it.
+    expect(b.retained().toSorted()).toEqual([sid('warm-a'), sid('warm-c')])
+    expect(b.retain).toHaveBeenCalledTimes(2)
+  })
+
+  it('caps the warm seed at the current limit', () => {
+    const ids = Array.from({ length: 6 }, (_, index) => sid(`c${index}`))
+    const b = bench(ids, 2)
+    ids.forEach((id, index) => { b.update(id, { updatedAt: index }) })
+    b.recent.show(sid('c0'))
+    b.recent.warmStartup()
+    expect(b.retained()).toEqual([sid('c5'), sid('c4')])
+    b.recentViewLimit.set(undefined)
+    expect(b.retained()).toHaveLength(2)
+  })
+
+  it('waits for the main view and for the Host list before it seeds', () => {
+    const b = bench([sid('shown'), sid('later')], 10)
+    b.list.set({ ...b.list.getSnapshot(), ids: [], byId: {} })
+    b.recent.show(sid('shown'))
+    b.recent.warmStartup()
+    expect(b.retain).not.toHaveBeenCalled()
+    b.list.set({
+      ...b.list.getSnapshot(),
+      ids: [sid('shown'), sid('later')],
+      byId: { [sid('shown')]: row(sid('shown')), [sid('later')]: row(sid('later'), { updatedAt: 7 }) },
+    })
+    expect(b.retained()).toEqual([sid('later')])
+  })
+
+  it('stays cold while the main view shows no Session, then seeds when it shows one', () => {
+    const b = bench([sid('idle'), sid('other')])
+    b.recent.warmStartup()
+    expect(b.retain).not.toHaveBeenCalled()
+    b.recent.show(sid('idle'))
+    expect(b.retained()).toEqual([sid('other')])
+  })
+
+  it('warms up to the fixed budget while the Host sends no limit', () => {
+    const ids = Array.from({ length: 12 }, (_, index) => sid(`n${index}`))
+    const b = bench(ids)
+    ids.forEach((id, index) => { b.update(id, { updatedAt: index }) })
+    b.recentViewLimit.set(undefined)
+    b.recent.show(sid('n0'))
+    b.recent.warmStartup()
+    expect(b.retained()).toHaveLength(8)
+  })
+})
+
 describe('recent view configuration', () => {
   it('follows a changed limit, evicting and retaining as it moves', () => {
     const ids = Array.from({ length: 5 }, (_, index) => sid(`l${index}`))

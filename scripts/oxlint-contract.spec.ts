@@ -253,9 +253,13 @@ export const longProbe = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +
       throw new Error('package.json must contain scripts and devDependencies objects')
     }
 
-    expect(packageJson.scripts['lint:contracts-ready']).toBe('tsx scripts/run-oxlint.ts .')
+    // queue-lightwait-1209 (2026-12-09): both keys now wrap the heavy-io gate
+    // so a queued direct invocation waits on the gate's small graph instead of
+    // a fully-loaded run-oxlint process; the inner oxlint command (and the
+    // Oxlint-only contract below) is byte-for-byte unchanged.
+    expect(packageJson.scripts['lint:contracts-ready']).toBe('tsx scripts/heavy-io-gate.ts "tsx scripts/run-oxlint.ts ."')
     expect(packageJson.scripts['lint:fix:contracts-ready']).toBe(
-      'tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json packages/typert/generator/tests/fixtures/type-model --fix && tsx scripts/run-oxlint.ts . --fix',
+      'tsx scripts/heavy-io-gate.ts "tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json packages/typert/generator/tests/fixtures/type-model --fix && tsx scripts/run-oxlint.ts . --fix"',
     )
     expect(packageJson.devDependencies).not.toHaveProperty('eslint')
     expect(packageJson.devDependencies).not.toHaveProperty('@typescript-eslint/parser')

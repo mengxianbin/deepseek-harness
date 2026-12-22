@@ -28,15 +28,45 @@
  *   (`restart-alert-source.json`, writer = `scripts/dsh/restart-alert-source.py`)
  *   is folded here as category entries — sources deliver, only this module
  *   reads-modifies-writes the box.
+ *   The second pull source `reaper-alert-source.json` (m-note
+ *   `scripts/worktree/worktree-reaper.py`) folds per LEG (reaper-alert-truth-1221
+ *   分腿): `kind=fail` (三轮未过) aggregates into ONE `worktree-reaper-fail`
+ *   category entry, `kind=loss` (客观清不了的树 = 常态) delivers NOTHING —
+ *   quiet per the ruling `q-reaper-loss-presentation-3` (安静不亮). A badge
+ *   cause is a fixed human name, never a path.
+ * - **红灯推送腿 (shield-push-leg-1213 件②)**: the third pull source
+ *   `shield-alert-source.json` (m-note `scripts/dsh/shield-alert-source.py`,
+ *   duty tick) carries the shield's RED episodes with their first-seen age.
+ *   The fold READS it every tick but DELIVERS only while `push.mode === 'full'`
+ *   (fail-closed): the shadow period — `mode: "shadow"`, the default — records
+ *   `records`/`pushes`/`mode` into `shield-push-shadow.json` and pushes
+ *   nothing until the T2 ruling sets the threshold (阈值未裁不开全量). 接旧链:
+ *   ONE more category entry on the same envelope + 通知位, never a new lamp.
+ * - **修复工单信封 (期3, auto-repair-impl-1201)**: the m-note repair-signal
+ *   ledger rides the SAME 15s tick as a fifth input (read through
+ *   repair-signals.ts `readRepairSignals` — the ledger keeps its single
+ *   reader; this module never parses it): one OPEN category entry per
+ *   state-class (`build-repair-repairing` / `-queued` / `-unmanaged`,
+ *   `attempts` = class count, `sessionIds` = [] so the delivery family
+ *   machinery never cross-talks with repair rows). The fold then carries the
+ *   ONE scoped exception to 改判 C/D: while the ledger holds no signal for a
+ *   cause, that open repair entry auto-files itself (`heal='auto'`,
+ *   「客观恢复自动消」, keyed to 出清转移② — a PRESENT ledger that no longer
+ *   holds the signal, never an absent one: 面消失 ≠ 面变坏). A machine-cleared
+ *   entry may re-arm when the fault recurs; an entry a human read
+ *   (`heal='manual'`) re-arms only on a NEW signal (class `firstSeen` after
+ *   the read — inbox-shield-split-1206; persistence alone never re-arms), and
+ *   no other cause class gains any auto channel.
  *
  * File-name twins (keep in sync): `session-revive-v2-state.json` with the
  * sibling task's writer (设计档 §七 接口契约) and `alert-inbox.json` with m-note
  * `scripts/dsh/duty-inventory.py` `ALERT_INBOX_PATH`.
  * @module session-controller/alert-inbox
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import type { AlertInboxReport } from './types.ts'
+import { readRepairSignals } from './repair-signals.ts'
+import type { AlertInboxReport, RepairSignalReport } from './types.ts'
 
 /** The inbox document filename under the DSH home (twin: m-note duty-inventory.py). */
 export const ALERT_INBOX_FILE = 'alert-inbox.json'
@@ -46,6 +76,31 @@ export const REVIVE_V2_STATE_FILE = 'session-revive-v2-state.json'
 
 /** The m-note restart/death source filename (信源契约, 设计档 §七「重启/死因信源契约」). */
 export const RESTART_ALERT_SOURCE_FILE = 'restart-alert-source.json'
+
+/** The m-note worktree-reaper source filename (信源契约, reaper-retry-inbox-1207 leg ⑤). */
+export const REAPER_ALERT_SOURCE_FILE = 'reaper-alert-source.json'
+
+/** The m-note shield-red source filename (信源契约, shield-push-leg-1213 件①). */
+export const SHIELD_ALERT_SOURCE_FILE = 'shield-alert-source.json'
+
+/**
+ * The fold's own shadow-accounting filename (shield-push-leg-1213 件③影子期):
+ * the consumption reading the acceptance greps — `records` (shield facts read),
+ * `pushes` (shield entries actually delivered; 恒 0 while the switch is not
+ * `full`) and `mode` (the switch value). Written ONLY by this fold,
+ * change-only; a source never touches it.
+ */
+export const SHIELD_PUSH_SHADOW_FILE = 'shield-push-shadow.json'
+
+/** The shadow document's schema stamp (twin: m-note writer contract in the taskbook). */
+export const SHIELD_PUSH_SHADOW_SCHEMA = 'shield-push-shadow/1'
+
+/**
+ * The shield-red category key for the whole `shield-alert-source.json` document
+ * (same aggregation rule as {@link REAPER_FAIL_CAUSE}): a badge cause is a
+ * static human name (zh/en), never a repo or a path.
+ */
+export const SHIELD_RED_CAUSE = 'shield-red'
 
 /** Cooling window (§八 已定: 冷却 10 分钟) — twin of the state machine's cooldown policy. */
 export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
@@ -57,6 +112,31 @@ export const ALERT_COOLDOWN_MS = 10 * 60 * 1000
 
 /** The probe-alarm event cause (§五: 探针持续红 → 清单「可能探针自己坏了」). */
 export const PROBE_RED_CAUSE = 'probe-red-alarm'
+
+/**
+ * The worktree-reaper failure cause (reaper-retry-inbox-1207 leg ⑤ +
+ * reaper-alert-truth-1221 分腿): ONE fixed category key for the `fail` LEG of
+ * the `reaper-alert-source.json` document — the per-tree facts of that leg
+ * aggregate into a single row, because a badge cause must be a static human
+ * name (zh/en), never a path. The `loss` leg (客观清不了的树) never reaches
+ * this cause (裁定 = `q-reaper-loss-presentation-3` 安静不亮).
+ */
+export const REAPER_FAIL_CAUSE = 'worktree-reaper-fail'
+
+/**
+ * The repair-envelope causes (信封词表 build/repair 类, 期3): one open entry
+ * per ledger STATE-CLASS — the cause string carries the read-time state, so
+ * the shield row and the envelope entry for one signal always name the same
+ * state (a demoted queued signal files under `-unmanaged` on both surfaces).
+ */
+export const REPAIR_CAUSES = {
+  repairing: 'build-repair-repairing',
+  queued: 'build-repair-queued',
+  unmanaged: 'build-repair-unmanaged',
+} as const
+
+/** The repair cause set — the only causes this fold may ever auto-file. */
+const REPAIR_CAUSE_SET: ReadonlySet<string> = new Set(Object.values(REPAIR_CAUSES))
 
 /** 结论回填 (§七 行动面回路): the investigation's conclusion pointer, written by the action face. */
 export interface AlertInboxResolution {
@@ -153,6 +233,60 @@ export interface RestartAlertSourceDocument {
   readonly at?: unknown
   readonly schema?: unknown
   readonly facts?: unknown
+}
+
+/** One fact object inside the reaper-alert-source document (per normalized tree path, 信源契约). */
+export interface ReaperAlertSourceFact {
+  readonly path?: unknown
+  readonly phase?: unknown
+  /**
+   * Leg tag (reaper-alert-truth-1221 加法式升级): `"fail"` = 三轮重试腿,
+   * `"loss"` = 盲区告警腿. Legacy facts without it read tolerantly as
+   * `phase === 'loss' ? 'loss' : 'fail'`.
+   */
+  readonly kind?: unknown
+  readonly reason?: unknown
+  readonly attempts?: unknown
+  /** Epoch ms of the last failed round (same convention as the restart source). */
+  readonly lastAt?: unknown
+}
+
+/** The m-note reaper source document (`{ at, schema, facts: { <tree>: fact } }`, pull 型). */
+export interface ReaperAlertSourceDocument {
+  readonly at?: unknown
+  readonly schema?: unknown
+  readonly facts?: unknown
+}
+
+/** One fact object inside the shield-alert-source document (episode 首见龄期, 信源契约). */
+export interface ShieldAlertSourceFact {
+  /** Epoch ms of the episode's FIRST sighting — stable per episode, never "now". */
+  readonly lastAt?: unknown
+  /** The collector's first-sighting stamp (string form; `firstSeen ≠ mtime`). */
+  readonly firstSeen?: unknown
+  /** Minutes since first sighting — the 来迟了 reading (no threshold, no judgement). */
+  readonly ageMin?: unknown
+  readonly kind?: unknown
+  readonly target?: unknown
+  readonly entries?: unknown
+}
+
+/** The m-note shield source document (`{ at, schema, push, facts }`, pull 型). */
+export interface ShieldAlertSourceDocument {
+  readonly at?: unknown
+  readonly schema?: unknown
+  /** The push switch (`mode: "shadow" | "full"`, `thresholdMin` = N/A until T2). */
+  readonly push?: unknown
+  readonly facts?: unknown
+}
+
+/** The fold's shadow-accounting document (`{ at, schema, records, pushes, mode }`). */
+export interface ShieldPushShadowDocument {
+  readonly at?: number
+  readonly schema?: string
+  readonly records?: number
+  readonly pushes?: number
+  readonly mode?: string
 }
 
 /** One fold's outcome: the next document plus whether its content flipped. */
@@ -423,9 +557,13 @@ function deliverFamily(
 /**
  * Pull-型信源 fact ingestion (改判 D, 设计档 §七「重启/死因信源契约」): one OPEN
  * category entry per fact key. Re-occurrence refreshes `lastAt` (浮顶) and
- * replaces the window count; **it never flips `unread`** — the red is cleared
- * by 已读 and re-armed only by 恢复 (human hands own both directions), so a
- * recurring class a human already read stays read until they restore it.
+ * replaces the window count. **新发生自动复亮 (inbox-shield-split-1206)**: a
+ * fact occurrence (`lastAt`) landing AFTER the human's read (`endedAt`) is a
+ * NEW event — the entry re-arms (`unread=true`) on its own, matching the
+ * revive 会话类's new-event semantics; an occurrence at/before the read only
+ * refreshes the body, so a class a human already read stays read while the
+ * same event merely persists (no harassment). The red still clears through
+ * 已读 and the human 恢复 channel is untouched.
  */
 function deliverSourceFact(
   entries: readonly AlertInboxEntry[],
@@ -436,6 +574,8 @@ function deliverSourceFact(
 ): readonly AlertInboxEntry[] {
   const existing = entries.find(entry => entry.cause === cause && entry.sessionIds.length === 0)
   if (existing !== undefined) {
+    // 已读之后又有新发生 → 复亮；已读之前的同一发生持续 → 保持已读。
+    const rearm = lastAt > (existing.endedAt ?? 0)
     return entries.map(entry => (entry === existing
       ? {
         ...entry,
@@ -443,6 +583,9 @@ function deliverSourceFact(
         lastAt: Math.max(entry.lastAt, lastAt),
         // 类内计数 = 本窗读数（count24h / rle24），刷新而非累加 —— 逐次证据留各源日志。
         attempts: count,
+        ...(rearm
+          ? { unread: true, archived: false, endedAt: null, heal: null }
+          : {}),
       }
       : entry))
   }
@@ -483,6 +626,221 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
   return out
 }
 
+/** One aggregated reaper-source row per LEG (reaper-alert-truth-1221 分腿). */
+export interface ReaperLegRow {
+  readonly lastAt: number
+  readonly count: number
+  readonly kind: 'fail' | 'loss'
+}
+
+/**
+ * Aggregate the reaper source's PER-TREE facts into ONE row PER LEG
+ * (reaper-retry-inbox-1207 leg ⑤ + reaper-alert-truth-1221 分腿, tolerant
+ * reader): `count` = usable facts of that leg, `lastAt` = the newest of those.
+ * Leg resolution = `kind ?? (phase === 'loss' ? 'loss' : 'fail')` — legacy
+ * loss facts (written before `kind` existed) read as `loss`, everything else
+ * as `fail`, so an explicit `kind` always wins and an unknown value falls back
+ * to the visible (`fail`) side. A fact without a positive `lastAt` is ignored;
+ * a fact whose `path` directory no longer exists is NOT counted (已删树 fact
+ * 不计数 — the read-time兜底 of the writer-side prune回收, covering the window
+ * between two reaper runs); a fact without a `path` field counts (tolerant —
+ * 判不了不瞎猜). A document with no usable fact yields `[]`.
+ * @returns 0–2 aggregated rows (one per leg present).
+ */
+export function readReaperFacts(source: ReaperAlertSourceDocument): Array<ReaperLegRow> {
+  const raw = source.facts
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
+  const counts = { fail: 0, loss: 0 }
+  const newest = { fail: 0, loss: 0 }
+  for (const tree of Object.keys(raw)) {
+    const fact = (raw as Record<string, unknown>)[tree]
+    if (typeof fact !== 'object' || fact === null || Array.isArray(fact)) continue
+    const at = numberOr((fact as ReaperAlertSourceFact).lastAt, 0)
+    if (at <= 0) continue
+    const path = stringOr((fact as ReaperAlertSourceFact).path)
+    if (path !== undefined && !existsSync(path)) continue
+    const phase = stringOr((fact as ReaperAlertSourceFact).phase)
+    const rawKind = stringOr((fact as ReaperAlertSourceFact).kind)
+    const leg: 'fail' | 'loss' =
+      rawKind === 'loss' || (rawKind === undefined && phase === 'loss') ? 'loss' : 'fail'
+    counts[leg] += 1
+    newest[leg] = Math.max(newest[leg], at)
+  }
+  const rows: ReaperLegRow[] = []
+  if (counts.fail > 0) rows.push({ lastAt: newest.fail, count: counts.fail, kind: 'fail' })
+  if (counts.loss > 0) rows.push({ lastAt: newest.loss, count: counts.loss, kind: 'loss' })
+  return rows
+}
+
+/**
+ * Parse the shield source document into the fold's reading (tolerant reader):
+ * `records` = facts present, `lastAt` = the NEWEST episode first-sighting
+ * (epoch ms), `mode` = the push switch. A missing/unknown `mode` reads as
+ * `shadow`, so the delivery gate below fails CLOSED — 影子期零投递, and no
+ * malformed document can ever push (阈值未裁不开全量).
+ */
+export function readShieldFacts(source: ShieldAlertSourceDocument): {
+  records: number
+  lastAt: number
+  mode: string
+} {
+  const raw = source.facts
+  let records = 0
+  let lastAt = 0
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    for (const key of Object.keys(raw)) {
+      const fact = (raw as Record<string, unknown>)[key]
+      if (typeof fact !== 'object' || fact === null || Array.isArray(fact)) continue
+      records += 1
+      lastAt = Math.max(lastAt, numberOr((fact as ShieldAlertSourceFact).lastAt, 0))
+    }
+  }
+  const push = source.push
+  const mode = typeof push === 'object' && push !== null && !Array.isArray(push)
+    ? (stringOr((push as { mode?: unknown }).mode) ?? 'shadow')
+    : 'shadow'
+  return { records, lastAt, mode }
+}
+
+/** One repair state-class fact derived from the shield fold's per-signal rows. */
+interface RepairCauseFact {
+  readonly cause: string
+  /** Signals in this read-time state (类内计数 = 本窗读数). */
+  readonly count: number
+  /** Newest `lastSeen` across the class (0 when no row carries a parseable one). */
+  readonly lastAt: number
+  /**
+   * Newest `firstSeen` across the class (0 when no row carries a parseable
+   * one) — the new-signal mark: `> entry.endedAt` (the human's read time)
+   * means this signal appeared AFTER the read → auto-复亮 (inbox-shield-split-1206).
+   */
+  readonly firstSeen: number
+}
+
+/**
+ * Group the shield fold's rows into state-class facts (期3): the cause key is
+ * the READ-time state — the demotion already happened in the repair fold, so
+ * the envelope and the shield row for one signal always name the same state.
+ * A row without a parseable `lastSeen` contributes its count with `lastAt` 0
+ * (the writer stamps it; 0 only ever means unparseable). Same for `firstSeen`.
+ */
+function readRepairCauses(report: RepairSignalReport): RepairCauseFact[] {
+  const byCause = new Map<string, RepairCauseFact>()
+  for (const row of report.entries) {
+    const cause = REPAIR_CAUSES[row.state]
+    const lastAt = row.lastSeen ?? 0
+    const firstSeen = row.firstSeen ?? 0
+    const existing = byCause.get(cause)
+    byCause.set(cause, existing === undefined
+      ? { cause, count: 1, lastAt, firstSeen }
+      : {
+        cause,
+        count: existing.count + 1,
+        lastAt: Math.max(existing.lastAt, lastAt),
+        firstSeen: Math.max(existing.firstSeen, firstSeen),
+      })
+  }
+  return [...byCause.values()].sort((left, right) => left.cause.localeCompare(right.cause))
+}
+
+/** Refresh an existing entry's body in place (stable bytes while nothing flips). */
+function refreshRepairBody(entry: AlertInboxEntry, fact: RepairCauseFact, now: number): AlertInboxEntry {
+  return {
+    ...entry,
+    startedAt: Math.min(entry.startedAt, fact.lastAt > 0 ? fact.lastAt : now),
+    lastAt: Math.max(entry.lastAt, fact.lastAt),
+    // 类内计数 = 本窗读数, refresh not accumulate (same rule as source facts).
+    attempts: fact.count,
+  }
+}
+
+/** Create the state-class's first entry — born delivered + unread (like source facts). */
+function makeRepairEntry(entries: readonly AlertInboxEntry[], fact: RepairCauseFact, now: number): AlertInboxEntry {
+  const at = fact.lastAt > 0 ? fact.lastAt : now
+  return {
+    id: uniqueId(entries, at, fact.cause),
+    cause: fact.cause,
+    startedAt: at,
+    lastAt: at,
+    endedAt: null,
+    deliveredAt: now,
+    // Empty on purpose: a repair envelope entry is a condition row, not a
+    // session family — the delivery machinery must never cross into it.
+    sessionIds: [],
+    attempts: fact.count,
+    tokens: 0,
+    heal: null,
+    investigationSessionId: null,
+    unread: true,
+    archived: false,
+    escalated: false,
+    resolution: null,
+  }
+}
+
+/** One live class opens or refreshes its single entry (one entry per cause, ever). */
+function upsertRepairCause(
+  entries: readonly AlertInboxEntry[],
+  fact: RepairCauseFact,
+  now: number,
+): readonly AlertInboxEntry[] {
+  const sameCause = entries.filter(entry => entry.cause === fact.cause)
+  const open = sameCause.filter(entry => !entry.archived)
+    .sort((left, right) => right.lastAt - left.lastAt)[0]
+  if (open !== undefined) {
+    return entries.map(entry => (entry === open ? refreshRepairBody(entry, fact, now) : entry))
+  }
+  const closed = [...sameCause].sort((left, right) => right.lastAt - left.lastAt)[0]
+  if (closed !== undefined) {
+    // The scoped exception's other direction (改判 C/D 例外, 期3): an entry the
+    // MACHINE filed (`heal='auto'`) re-arms when the fault recurs — unchanged.
+    if (closed.heal === 'auto') {
+      return entries.map(entry => (entry === closed
+        ? { ...refreshRepairBody(entry, fact, now), unread: true, archived: false, endedAt: null, heal: null }
+        : entry))
+    }
+    // 新信号自动复亮 (inbox-shield-split-1206): an entry a HUMAN read
+    // (`heal='manual'`) re-arms IFF the class's newest `firstSeen` lands after
+    // the read (`endedAt`) — a NEW signal appeared after 已读. A signal that
+    // existed before the read and merely persists (`firstSeen <= endedAt`)
+    // only refreshes the body — stays filed, no harassment. `firstSeen` 0
+    // (unparseable) never revives (conservative: never fake newness).
+    if (fact.firstSeen > (closed.endedAt ?? 0)) {
+      return entries.map(entry => (entry === closed
+        ? { ...refreshRepairBody(entry, fact, now), unread: true, archived: false, endedAt: null, heal: null }
+        : entry))
+    }
+    return entries.map(entry => (entry === closed ? refreshRepairBody(entry, fact, now) : entry))
+  }
+  return [...entries, makeRepairEntry(entries, fact, now)]
+}
+
+/**
+ * Fold the repair-signal report into envelope entries (期3): every live
+ * state-class carries ONE open category entry (触发), its count and last-hit
+ * refresh in place (携带), and a state-class the ledger PRESENTLY no longer
+ * holds auto-files its open entry (出清 / 客观恢复自动消 — the scoped 改判 C/D
+ * exception in the module head, keyed to 出清转移②). Input `undefined` (ledger
+ * not wired) skips entirely: absence is 面消失, never a clear.
+ */
+function deliverRepairSignals(
+  entries: readonly AlertInboxEntry[],
+  report: RepairSignalReport | undefined,
+  now: number,
+): readonly AlertInboxEntry[] {
+  if (report === undefined) return entries
+  const facts = readRepairCauses(report)
+  const live = new Set(facts.map(fact => fact.cause))
+  // ① 出清: file the open entries whose signal is gone — once (archived
+  //    entries are skipped, so the next tick is byte-stable).
+  let next: readonly AlertInboxEntry[] = entries.map(entry => (entry.archived || !REPAIR_CAUSE_SET.has(entry.cause) || live.has(entry.cause)
+    ? entry
+    : { ...entry, unread: false, archived: true, endedAt: now, heal: 'auto' as const }))
+  // ② 触发/携带: each live class opens or refreshes its entry.
+  for (const fact of facts) next = upsertRepairCause(next, fact, now)
+  return next
+}
+
 /**
  * Pure fold of one state export against the current document.
  * @param state - the parsed `session-revive-v2-state.json`, or `undefined` when
@@ -491,6 +849,15 @@ function readSourceFacts(source: RestartAlertSourceDocument): Array<[string, { l
  * @param now - fold clock (injectable for tests).
  * @param source - the parsed `restart-alert-source.json` (pull 型信源, 改判 D),
  *   or `undefined` when absent — quiet, never broken.
+ * @param repairSignals - the shield fold's repair-signal report (期3 第五输入,
+ *   read from `<dsh-home>/repair-signal-ledger.json` by repair-signals.ts), or
+ *   `undefined` when the ledger is not wired — then the envelope skips the
+ *   repair plane entirely (absence = 面消失, never a clear).
+ * @param reaperSource - the parsed `reaper-alert-source.json` (m-note
+ *   worktree-reaper; reaper-retry-inbox-1207 leg ⑤ + reaper-alert-truth-1221
+ *   分腿), or `undefined` when absent — quiet, never broken; its `fail` leg
+ *   delivers ONE aggregated {@link REAPER_FAIL_CAUSE} category entry while its
+ *   `loss` leg delivers nothing (裁定 = `q-reaper-loss-presentation-3` 安静不亮).
  * @returns the next document, or `undefined` when no input exists (the
  *   plane is not attached — quiet, never broken).
  */
@@ -499,8 +866,18 @@ export function foldAlertInbox(
   base: AlertInboxDocument | undefined,
   now: number,
   source?: RestartAlertSourceDocument,
+  repairSignals?: RepairSignalReport,
+  reaperSource?: ReaperAlertSourceDocument,
+  shieldSource?: ShieldAlertSourceDocument,
 ): AlertInboxFoldResult | undefined {
-  if (state === undefined && base === undefined && source === undefined) return undefined
+  if (
+    state === undefined
+    && base === undefined
+    && source === undefined
+    && repairSignals === undefined
+    && reaperSource === undefined
+    && shieldSource === undefined
+  ) return undefined
   let entries: readonly AlertInboxEntry[] = base?.entries ?? []
   let seen: Record<string, SeenFact> = { ...(base?.seen ?? {}) }
 
@@ -563,8 +940,44 @@ export function foldAlertInbox(
     }
   }
 
-  // 超时升级 **retired (改判 C)**: no entry ever flips on its own; the red
-  // clears through 已读 only and re-arms through 恢复.
+  // --- 第二信源 (reaper-retry-inbox-1207 leg ⑤): the m-note worktree-reaper's
+  // per-tree facts aggregate to ONE row PER LEG and ride the SAME deliverSourceFact
+  // path (one open entry per cause; the re-arm rule stays in its own ticket).
+  // 分腿呈现 (reaper-alert-truth-1221, 裁定 = q-reaper-loss-presentation-3
+  // 「安静不亮」): kind=loss (客观清不了的树 = 常态) delivers NOTHING — only the
+  // 三轮真失败 leg (kind=fail) can produce `worktree-reaper-fail`, so the badge
+  // label「三轮未过」stays truthful.
+  if (reaperSource !== undefined) {
+    for (const leg of readReaperFacts(reaperSource)) {
+      if (leg.kind === 'loss') continue
+      entries = deliverSourceFact(entries, REAPER_FAIL_CAUSE, leg.lastAt, leg.count, now)
+    }
+  }
+
+  // --- 第三信源 (shield-push-leg-1213 件②): the m-note shield-red source —
+  // the facts are READ every tick, but delivery is gated on the push switch:
+  // `mode === 'full'` only (fail-closed — missing/unknown mode reads shadow).
+  // 影子期 therefore delivers NOTHING: the shadow state file carries the
+  // `records`/`pushes` reading and the push count stays 0 until the T2 ruling
+  // flips the switch (阈值未裁不开全量; 接旧链 — one more category entry on the
+  // SAME envelope/通知位, never a new lamp).
+  if (shieldSource !== undefined) {
+    const shield = readShieldFacts(shieldSource)
+    if (shield.mode === 'full' && shield.records > 0) {
+      entries = deliverSourceFact(entries, SHIELD_RED_CAUSE, shield.lastAt, shield.records, now)
+    }
+  }
+
+  // --- 修复工单信封 (期3): ledger-backed state-class entries with the scoped
+  // 客观恢复自动消 (module head). A PRESENT ledger without the signal clears;
+  // an absent one never does.
+  entries = deliverRepairSignals(entries, repairSignals, now)
+
+  // 超时升级 **retired (改判 C)**: no entry ever flips on its own for mere
+  // age — the red clears through 已读 and the human 恢复 channel is untouched.
+  // New-event auto-复亮 (inbox-shield-split-1206) is the one automatic way
+  // back in: a NEW revive attempt, a NEW source-fact occurrence after the
+  // read, or a NEW repair signal (`firstSeen` after the read).
 
   const changed = canonicalPayload({ seen, entries }) !== canonicalPayload(base ?? EMPTY_DOC)
   const doc: AlertInboxDocument = {
@@ -632,8 +1045,24 @@ function isRestartSourceDoc(value: unknown): value is RestartAlertSourceDocument
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Shape guard for the worktree-reaper source document (pull 型信源, same quiet discipline). */
+function isReaperSourceDoc(value: unknown): value is ReaperAlertSourceDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Shape guard for the shield-red source document (pull 型信源, same quiet discipline). */
+function isShieldSourceDoc(value: unknown): value is ShieldAlertSourceDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Shape guard for the fold's own shadow document (change-only reader). */
+function isShieldPushShadowDoc(value: unknown): value is ShieldPushShadowDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * One sweep tick: read both documents, fold, write `alert-inbox.json` only on a
+ * One sweep tick: read the input documents (state export, restart source,
+ * reaper source, repair ledger), fold, write `alert-inbox.json` only on a
  * content flip (temp + rename, revive-health writer style), publish the counts.
  * @param now - fold clock (injectable for tests).
  * @returns the badge/duty counts, or `undefined` when the plane is not
@@ -677,8 +1106,33 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
   } catch {
     source = undefined
   }
+  // 第二信源 (reaper-retry-inbox-1207 leg ⑤): `<dsh-home>/reaper-alert-source.json`
+  // — absent or malformed reads as quiet absence, the same discipline as the
+  // restart source (面消失 ≠ 面变坏), never a throw.
+  let reaperSource: ReaperAlertSourceDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dshHomePath(REAPER_ALERT_SOURCE_FILE), 'utf8'))
+    if (isReaperSourceDoc(parsed)) reaperSource = parsed
+  } catch {
+    reaperSource = undefined
+  }
+  // 第三信源 (shield-push-leg-1213 件②): `<dsh-home>/shield-alert-source.json`
+  // — absent or malformed reads as quiet absence, the same discipline as the
+  // restart/reaper sources (面消失 ≠ 面变坏), never a throw. The document's
+  // `push.mode` is the 全量开关 (default `shadow`); this fold only ever reads it.
+  let shieldSource: ShieldAlertSourceDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dshHomePath(SHIELD_ALERT_SOURCE_FILE), 'utf8'))
+    if (isShieldSourceDoc(parsed)) shieldSource = parsed
+  } catch {
+    shieldSource = undefined
+  }
+  // 修复工单信面 (期3): the SAME tick's repair-signal fold — the ledger keeps
+  // its single reader (repair-signals.ts) and its quiet detach; an unwired
+  // ledger skips the repair plane (面消失 ≠ 面变坏, never an auto-clear).
+  const repairSignals = readRepairSignals(now)
 
-  const result = foldAlertInbox(state, base, now, source)
+  const result = foldAlertInbox(state, base, now, source, repairSignals, reaperSource, shieldSource)
   if (result === undefined) return undefined
   if (result.changed) {
     try {
@@ -690,7 +1144,62 @@ export function syncAlertInbox(now = Date.now()): AlertInboxReport | undefined {
       // consistent with it); the badge keeps the fold's truth for this tick.
     }
   }
+  // 影子期状态 (shield-push-leg-1213 件③): this fold's OWN consumption
+  // reading — `records` = shield facts read, `pushes` = shield entries actually
+  // delivered (恒 0 while the switch is not `full`), `mode` = the switch value.
+  // Change-only on the payload (`at` excluded, inbox canonical-compare style),
+  // so a live red episode does not rewrite it every tick; absent source = no
+  // file at all (面消失 ≠ 面变坏), and a source never writes this document.
+  if (shieldSource !== undefined) {
+    const shield = readShieldFacts(shieldSource)
+    const pushes = result.doc.entries.filter(
+      entry => entry.cause === SHIELD_RED_CAUSE && entry.deliveredAt !== null,
+    ).length
+    writeShieldShadow(dshHomePath(SHIELD_PUSH_SHADOW_FILE), shield, pushes, now)
+  }
   return reportOf(result.doc, now)
+}
+
+/**
+ * Write `<dsh-home>/shield-push-shadow.json` (the fold's shadow reading),
+ * temp + rename, ONLY when the payload flipped — an unchanged shadow costs no
+ * write. A failed write is quiet: the reading is evidence for the acceptance,
+ * never a duty breaker.
+ */
+function writeShieldShadow(
+  path: string,
+  reading: { records: number; lastAt: number; mode: string },
+  pushes: number,
+  now: number,
+): void {
+  let previous: ShieldPushShadowDocument | undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (isShieldPushShadowDoc(parsed)) previous = parsed
+  } catch {
+    previous = undefined
+  }
+  if (
+    previous !== undefined
+    && previous.schema === SHIELD_PUSH_SHADOW_SCHEMA
+    && previous.records === reading.records
+    && previous.pushes === pushes
+    && previous.mode === reading.mode
+  ) return
+  try {
+    const temp = `${path}.tmp`
+    const doc: ShieldPushShadowDocument = {
+      at: now,
+      schema: SHIELD_PUSH_SHADOW_SCHEMA,
+      records: reading.records,
+      pushes,
+      mode: reading.mode,
+    }
+    writeFileSync(temp, `${JSON.stringify(doc)}\n`, 'utf8')
+    renameSync(temp, path)
+  } catch {
+    // quiet — evidence only, never a duty breaker
+  }
 }
 
 /**
@@ -755,7 +1264,9 @@ export function acknowledgeAlert(
 /**
  * 人工【恢复】channel (改判 A/C): the entry returns to the unread column with
  * its body intact (结论不能删 — a backfilled `resolution` rides along). The
- * ONLY way back into the red after 已读: no fold path re-arms `unread`.
+ * ONLY **human** way back into the red after 已读 (fold paths re-arm only on
+ * NEW events — revive attempt / source-fact occurrence / repair signal after
+ * the read, inbox-shield-split-1206 — never on mere persistence).
  * @param entryId - family id (`fam-…`).
  * @param inboxPath - document location (injectable for tests); defaults to the DSH-home single source.
  * @param now - clock (injectable for tests).

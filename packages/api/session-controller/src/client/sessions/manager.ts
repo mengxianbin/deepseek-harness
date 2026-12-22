@@ -778,16 +778,38 @@ export class SessionManager {
     const seq = SessionSeq(frame.seq)
     for (const change of frame.changes) store.apply(change.key, change.val, seq)
     this.notifier.markDirty()
+    const grew = frame.changes.some(
+      change => change.key === 'subagentCatalog' && isFilledCatalog(change.val),
+    )
+    this.widenForRowScope(grew)
+  }
+
+  /**
+   * Widen the list row scope to subagent rows and pull them right now
+   * (`statusdot-busy-stable-1207` leg ④) when a projection cut just carried a
+   * non-empty `subagentCatalog`. The catalog is the parent's roster of children
+   * this thin listing never delivered, and the row's busy count reads exactly
+   * those child rows — waiting for an unrelated refresh leaves the row green
+   * while its children work. The widening is one-shot (`applyListScope` only
+   * ever widens), so the extra pull happens once per page generation.
+   * @param grew - whether the cut just applied carried a non-empty roster.
+   */
+  private widenForRowScope(grew: boolean): void {
+    if (!grew || this.listScope.subagents) return
+    if (!this.applyListScope({ includeSubagents: true })) return
+    void this.refreshList().catch(() => undefined)
   }
 
   private replaceControlBaseline(baseline: SessionControlBaseline): void {
-
+    let grew = false
     for (const [sessionId, block] of Object.entries(baseline.projections)) {
       const store = this.projectionStore(sessionId as SessionId)
       const asOfSeq = sessionSeqCursor(block.asOfSeq)
       store.seed({ ...block, asOfSeq })
+      grew = grew || isFilledCatalog(block.values.subagentCatalog)
     }
     this.notifier.markDirty()
+    this.widenForRowScope(grew)
   }
 
   /**
@@ -1015,4 +1037,9 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
 /** Temporary source-plane bridge while the Host contract and client project build independently. */
 function workspaceAttachSessionId(error: RemoteFailure): SessionId | undefined {
   return error.code === 'session/workspace-attach-failed' ? error.details.sessionId : undefined
+}
+
+/** @returns whether a projection value is a non-empty `subagentCatalog` roster. */
+function isFilledCatalog(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0
 }

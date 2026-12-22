@@ -9,15 +9,17 @@
  * `sidebar.workspaces.session.row.action` list. Session and Workspace
  * hover cards are suppressed while their menu is open.
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  HoverCard, IconArchiveOutlineRegular, IconCheckOutlineRegular,
+  HoverCard, IconArchiveOutlineRegular,
+  IconFlatListOutlineRegular,
   IconFolderCloseRegular, IconFolderOpenRegular,
-  IconNewChatOutlineRegular, IconPinFillRegular,
+  IconNewChatOutlineRegular,
   IconSleepOutlineRegular,
-  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, relativeTime, StateDot, Tooltip,
+  IconSlidersTwoOutlineRegular,
+  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, MarqueeText, Menu, relativeTime, StateDot, Tooltip,
   useHoverMarquee, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
@@ -25,13 +27,14 @@ import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
-  SealLightSnapshot, SealRowObserver, SessionDragType, WorkspaceBrowserProps,
+  ArchivableSnapshot, SealRowObserver, SessionDragType, WorkspaceBrowserProps,
 } from '../contract/slots.ts'
 import { formatAgeSec } from '../format-age.ts'
-import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
-import { useFrozenSession, usePreview, wakeFrozen } from '../session-actions/fsm-freeze.ts'
+import { ATTENTION_TIERS } from '../tree.ts'
+import type { AttentionTier, GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
+import { useFrozenSession, wakeFrozen } from '../session-actions/fsm-freeze.ts'
 import type { FrozenSessionView } from '../session-actions/fsm-freeze.ts'
-import { SealLight } from './SealLight.tsx'
+import { stampAttentionTier, useAttentionTier } from '../session-actions/attention-tier.ts'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -144,18 +147,17 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
 
 /**
  * The group's total visible session count, riding the title's line just left
- * of the attention pair (session-count-badge-1122). A plain grey fact, not an
- * attention signal: red and yellow stay reserved for 待裁决/待回话, so the
- * total takes the secondary label grey and drops a weight level (500 under
- * the pair's 600) while sharing its 12px size. The dot reuses the attention
- * pair's dot geometry (css.attentionDot, 7px round; currentColor inherits the
- * grey) rather than a second circle definition, and the number is tabular so
- * the row never jitters as sessions come and go. Zero shows: an empty group's
- * zero is information — the opposite of the attention pair's hide-at-zero.
- * The count is read from GroupNode.sessionCount as given; the tree's
- * sessionVisible already applies the per-workspace / unarchived / non-subagent
- * filters, so this row never recounts. The accessible name (role="img") spells
- * the count from the existing sessions.count plural keys — no new key.
+ * of the stopped count (session-count-badge-1122; dot → flat-list glyph by
+ * header-count-1213). A plain grey fact, not an attention signal: red/yellow
+ * left the header entirely, so the total keeps the secondary label grey, the
+ * weight-500 / 12px size, and now leads with the list glyph instead of the 7px
+ * dot (that geometry retired with the attention pair). The number is tabular
+ * so the row never jitters as sessions come and go. Zero shows: an empty
+ * group's zero is information. The count is read from GroupNode.sessionCount
+ * as given; the tree's sessionVisible already applies the per-workspace /
+ * unarchived / non-subagent filters, so this row never recounts. The
+ * accessible name (role="img") spells the count from the existing
+ * sessions.count plural keys — no new key.
  */
 function SessionCount({ count, t }: { count: number; t: RowTranslate }) {
   return (
@@ -164,47 +166,151 @@ function SessionCount({ count, t }: { count: number; t: RowTranslate }) {
       role="img"
       aria-label={t(count === 1 ? 'sessions.count.one' : 'sessions.count.other', { n: count })}
     >
-      <span className={css.attentionDot} aria-hidden="true" />
+      <IconFlatListOutlineRegular size={14} />
       {count}
     </span>
   )
 }
 
 /**
- * Group-header attention counts (queue-zone-1113, 2026-11-13 ruling): the
- * cross-workspace counts that used to live in the removed global segment's
- * count bar now ride the group header — red = queued tier p1 rows (unread
- * failed stops awaiting a ruling), yellow = queued tier p0 rows (awaiting the
- * user's reply). Red always leads. Both counts ride the solid state dot in
- * their tier colour, set a notch under the workspace title's size but on the
- * title's line — a full-size pair outgrew a lowercase name — with a wider
- * inset keeping the pair apart from the name, and a plain space between the
- * two counts; the accessible name (role="img")
- * spells out both tier words, so the tiers stay distinguishable without
- * colour. Hidden entirely while no member is queued (N+M = 0), and a zero
- * colour inside a non-empty pair renders no part at all.
+ * The group's stopped count (header-count-1213, 2026-12-13 全灰裁定): the
+ * second plain-grey statistic beside the total — 已停轮 = every visible member
+ * at rest (completed / failed / idle / awaiting reply alike), i.e. one whose
+ * main turn is stopped and that no live subagent or background job keeps busy
+ * (busy 修正 2026-12-16: such a row draws the spinner, so counting it here
+ * made the header outnumber the rows that read as stopped), so running =
+ * total − stopped and never renders its own number.
+ * Statistics carry no colour: the row lights keep the attention anchors
+ * (统计本身吸引注意力没用，问题本身有注意力锚点就够了); colour returns only if a
+ * count ever gains a warning threshold. The glyph is a circled pause — the
+ * universal media pause key — because a bare double bar reads as "11" at 12px.
+ * Accessible name and hover title come from ONE key (消歧判据 1：一个数字只有
+ * 一种读法), spelling the full-set definition and explicitly denying the
+ * "count of yellow lamps" misreading. Zero shows, like the total.
+ * @param props.count - the group's stopped member count (GroupNode.stoppedCount).
+ * @param props.t - the browser root's locale seat.
+ * @returns the count element.
  */
-function AttentionBadges({ red, yellow, t }: { red: number; yellow: number; t: RowTranslate }) {
-  if (red + yellow === 0) return null
+function StoppedCount({ count, t }: { count: number; t: RowTranslate }) {
+  const label = t('group.stopped', { n: count })
   return (
-    <span className={css.attentionBadges} role="img" aria-label={t('group.attention', { red, yellow })}>
-      {red > 0 && (
-        <span className={css.attentionCount} data-attention="failed">
-          <span className={css.attentionDot} aria-hidden="true" />
-          {red}
-        </span>
-      )}
-      {red > 0 && yellow > 0 && (
-        <span className={css.attentionSeparator} aria-hidden="true">{'\u00A0'}</span>
-      )}
-      {yellow > 0 && (
-        <span className={css.attentionCount} data-attention="pending">
-          <span className={css.attentionDot} aria-hidden="true" />
-          {yellow}
-        </span>
-      )}
+    <span className={css.stoppedCount} role="img" aria-label={label} title={label}>
+      <StoppedGlyph />
+      {count}
     </span>
   )
+}
+
+/**
+ * Circle-bounded double bar (媒体暂停键共识字形), drawn inline so the 1.3px
+ * ring and the bars keep the approved preview geometry at 14px — the sprite's
+ * bare pause outline is exactly the "11" shape this glyph exists to
+ * disambiguate. currentColor keeps it on the same grey as the number.
+ * @returns the glyph svg (aria-hidden; the label rows carry the meaning).
+ */
+function StoppedGlyph() {
+  return (
+    <svg
+      className={css.stoppedGlyph}
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6.1" />
+      <line x1="6.7" y1="5.7" x2="6.7" y2="10.3" strokeWidth="1.5" />
+      <line x1="9.3" y1="5.7" x2="9.3" y2="10.3" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
+/**
+ * The trailing 分组章 (abcd-attention-landing-1206 分期3): the bright ABCD
+ * attention-tier chip that pairs with the dark tri-state 档位钮 behind the
+ * trailing slot — the row's resident 恒双 (1202 §十一#2: 常驻、无空槽、无条件位;
+ * this chip is harness-owned and always renders for a non-blank row, the
+ * 档位钮 rides the slot it sits beside). Reads the session-side projection
+ * through the read-only fold (裁定① 视图层只读), fail-open `C`, zero timers.
+ * 绿禁: no green face — 状态绿 stays on the row-head dot only (1202 §十一 色值).
+ * 迭代 (abcd-tier-ui-1209, 用户 2026-12-09 实机反馈): the章 is a BUTTON — click
+ * opens the four-tier menu and stamps through {@link stampAttentionTier} (the
+ * Host's single writer); its click never bubbles into the row's open. While
+ * the pointer rests on it (`data-attention-chip`) the row's own hover stays
+ * suppressed — the JS interception selectors and the CSS `:has` rules both
+ * carry it alongside the 档位钮.
+ * @param props.sessionId - the row's Session id.
+ * @param props.t - the browser root's locale seat.
+ * @param props.onMenuOpenChange - lifts the menu's open state so the row's hover card stays disabled while it is up.
+ * @returns the chip element.
+ */
+function AttentionTierChip({ sessionId, t, onMenuOpenChange }: {
+  sessionId: string
+  t: RowTranslate
+  onMenuOpenChange: (open: boolean) => void
+}) {
+  const tier = useAttentionTier(sessionId)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const setMenu = (open: boolean): void => {
+    setMenuOpen(open)
+    onMenuOpenChange(open)
+  }
+  return (
+    <Menu
+      open={menuOpen}
+      onClose={() => { setMenu(false) }}
+      items={ATTENTION_TIERS.map(value => ({ id: `row-tier-${value}`, label: value }))}
+      selectedIds={[`row-tier-${tier}`]}
+      onSelect={(id) => {
+        if (!id.startsWith('row-tier-')) return
+        setMenu(false)
+        void stampAttentionTier(sessionId, id.slice('row-tier-'.length) as AttentionTier)
+      }}
+      align="end"
+      dense
+      portal
+      anchor={(
+        <button
+          type="button"
+          className={clsx(
+            css.tierChip,
+            tier === 'A' && css.tierA,
+            tier === 'B' && css.tierB,
+            tier === 'C' && css.tierC,
+            tier === 'D' && css.tierD,
+          )}
+          data-tier={tier}
+          data-attention-chip=""
+          aria-label={t('row.attentionTier', { tier })}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={(event) => {
+            // 行点击不开会话：分组章的点击只开自己的四档菜单。
+            event.stopPropagation()
+            setMenu(!menuOpen)
+          }}
+        >
+          {tier}
+        </button>
+      )}
+    />
+  )
+}
+
+/**
+ * 区级 view options（view-options-split-1210）：workspace 行自己的 VO 控件的
+ * 数据座位——与总控 VO（工具行 ⋯ 菜单内）不共享入口、不共享面板状态（用户
+ * 2026-12-10 ②：「工作区行的 view options 和 工作区总控按钮行的 view options
+ * 不是同一个控件」）。
+ */
+export interface ProjectRowViewOptions {
+  /** Active attention-tier whitelist; empty = 全不选 = 不过滤. */
+  tierFilter: ReadonlySet<AttentionTier>
+  /** Toggle one tier in the whitelist (multi-select, the panel stays open). */
+  onTierToggle: (tier: AttentionTier) => void
 }
 
 /** Owner props of one Workspace header row; the access Hooks are the browser root's own standard seats. */
@@ -218,6 +324,8 @@ type ProjectRowItemProps = {
   drag?: WorkspaceRowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
+  /** 区级 VO 座位；未分组桶（无工作区）不带 → 不渲染锚钮。 */
+  viewOptions?: ProjectRowViewOptions | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>
 
@@ -267,8 +375,57 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
   return <ProjectRow {...props} actions={actions} />
 }
 
+/**
+ * 区级 view options（view-options-split-1210）：workspace 行尾常驻的独立锚钮 +
+ * 只含 A/B/C/D 过滤的小面板（Group by / Filter sessions 不进区级面板，用户
+ * 2026-12-10 ②「区级 VO：只控制 ABCD 分组，不控制别的」）。锚钮⛔ 不进该行
+ * ⋯ 菜单（①「不藏到 [...] 菜单：未 hover 显示到最右端；hover 显示到 [...]
+ * 按钮左边」——换位由 Rows.module.css 作用域 order 承载）；多选白名单口径与
+ * abcd-attention-landing-1206 分期4 相同（toggle 不关面板、全不选 = 不过滤）。
+ */
+function RowViewOptionsMenu({ viewOptions, t }: { viewOptions: ProjectRowViewOptions; t: RowTranslate }) {
+  const [open, setOpen] = useState(false)
+  const activeTiers = new Set(viewOptions.tierFilter)
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      items={ATTENTION_TIERS.map(tier => ({ id: `tier-${tier}`, label: tier }))}
+      selectedIds={ATTENTION_TIERS.filter(tier => activeTiers.has(tier)).map(tier => `tier-${tier}`)}
+      onSelect={(id) => {
+        if (!id.startsWith('tier-')) return
+        // 多选白名单：toggle 后面板保持打开，可一次勾多档。
+        viewOptions.onTierToggle(id.slice('tier-'.length) as AttentionTier)
+      }}
+      align="end"
+      dense
+      portal
+      className={css.rowViewOptions}
+      anchor={(
+        <Tooltip label={t('viewOptions.label')} side="bottom" delayMs={500} portal>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={t('viewOptions.label')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={(event) => {
+              // 行点击 = 展开/收起组：锚钮只开自己的面板。
+              event.stopPropagation()
+              setOpen(v => !v)
+            }}
+          >
+            <IconSlidersTwoOutlineRegular />
+          </button>
+        </Tooltip>
+      )}
+    />
+  )
+}
+
 function ProjectRow({
   group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
+  viewOptions,
   renderFactorySlot, useContextMenuTarget, useContextMenu,
 }: Omit<ProjectRowItemProps, 'onCreate'> & { actions: ProjectRowActions }) {
   const { getTriggerProps } = useContextMenu()
@@ -310,7 +467,7 @@ function ProjectRow({
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
         <SessionCount count={row.sessionCount} t={t} />
-        <AttentionBadges red={row.queuedRed} yellow={row.queuedYellow} t={t} />
+        <StoppedCount count={row.stoppedCount} t={t} />
       </span>
       <span className={css.rowActions}>
         {workspaceMenuTarget !== undefined && (
@@ -334,6 +491,11 @@ function ProjectRow({
           </Tooltip>
         )}
       </span>
+      {/* 区级 VO 锚钮（view-options-split-1210）：DOM 末位 = 静息态行最右端；
+          hover 态由作用域 order 让位条在右、锚钮贴 ⋯ 左（换位不藏）。 */}
+      {viewOptions !== undefined && row.workspaceId !== undefined && (
+        <RowViewOptionsMenu viewOptions={viewOptions} t={t} />
+      )}
     </div>
   )
   // The ungrouped bucket has no backing Workspace: no card to show.
@@ -682,33 +844,6 @@ export function SessionStatusDots({ statuses, frozen, t }: {
   )
 }
 
-/** Non-interactive pinned-row marker; the enclosing row remains the only action. */
-function PinnedIndicator({ t }: { t: RowTranslate }) {
-  const label = t('row.pinned')
-  return (
-    <span className={css.pinIndicator} role="img" aria-label={label} title={label}>
-      <IconPinFillRegular size={14} />
-    </span>
-  )
-}
-
-/**
- * Non-interactive 已阅 check (collab step3 §四, q4-readmark 裁定): the pure-
- * observation receipt of opening a row that showed signals. The signals stay
- * lit — 点名不改态 — and any new event drops this mark automatically; the
- * enclosing row remains the only action.
- * @param props.t - the browser root's locale seat.
- * @returns the row-end check marker.
- */
-function ReadMarkIndicator({ t }: { t: RowTranslate }) {
-  const label = t('row.readMarked')
-  return (
-    <span className={css.readMark} role="img" aria-label={label} title={label}>
-      <IconCheckOutlineRegular size={12} />
-    </span>
-  )
-}
-
 /**
  * Hover-card body: full title, the session id directly under it, display working directory, relative time, the
  * Session's own scheduled-task section, and every relevant live status. The
@@ -848,19 +983,6 @@ export function SearchResultItem({
 }
 
 /**
- * §5.1 预告横幅（freeze-reclaim 分期5）: the row's second line while a
- * preview announcement is pending — `role=status` so assistive tech
- * announces it, one line with ellipsis, caller-owned localized reason
- * (same contract as the composer block's placeholder). No preview, no
- * render: the compact one-line row contract is untouched.
- * @param props.reason - the localized announcement text (setPreview's reason).
- * @returns the banner strip, or null-less span for the row to place.
- */
-export function FreezePreviewBanner({ reason }: { reason: string }) {
-  return <span className={css.freezePreviewBanner} role="status">{reason}</span>
-}
-
-/**
  * One top-level 32px session row: leading 16px cell (status dot, or the
  * leading seat while the row's primary state is idle), title, the owning
  * group's home label, relative time or compact pending label, and the row
@@ -911,15 +1033,16 @@ export function SessionNodeItem({
   /** Roster watcher for the row's Session; absent in direct-render tests and jobs-less compositions. */
   watchSessionJobs?: RowJobWatcher | undefined
   /**
-   * FORK archive-seal-light-1101: the C1 verdict snapshot the row's
-   * archive-seal lamp paints from; absent in direct-render tests and
-   * compositions without the browser's inject face, where no lamp renders.
+   * FORK archive-seal-light-1101 → session-row-redesign-1202 face①: the C1
+   * verdict snapshot the row's archivable background paints from; absent in
+   * direct-render tests and compositions without the browser's inject face,
+   * where no background lights.
    */
-  seals?: SealLightSnapshot | undefined
+  seals?: ArchivableSnapshot | undefined
   /**
    * FORK archive-seal-light-1101: the row-side observation channel behind the
-   * lamp; absent alongside `seals`, so the row then neither renders a lamp nor
-   * joins the check's id set.
+   * archivable signal; absent alongside `seals`, so the row then neither paints
+   * a background nor joins the check's id set.
    */
   sealRows?: SealRowObserver | undefined
   t: RowTranslate
@@ -937,9 +1060,6 @@ export function SessionNodeItem({
   const primaryStatus = statuses[0]
   const showStatus = ownsLeadingCell(primaryStatus)
   const frozen = useFrozenSession(node.id)
-  // §5.1 预告横幅（freeze-reclaim 分期5）: a preview-announced row unfolds a
-  // second line with the announcement; no preview, no layout change.
-  const previewReason = usePreview(node.id)
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
@@ -961,17 +1081,55 @@ export function SessionNodeItem({
   const renameArmed = useRef(false)
   const disarmRename = useRef(() => { renameArmed.current = false }).current
   const marquee = useHoverMarquee(titleRef, { hold: menuOpen })
+  // 层次即交互 (用户 2026-12-03): the trailing 档位按钮 ([data-fsm-tri], dsh-web
+  // FsmTriStateButton) owns its hover — while the pointer rests on it the row's
+  // hover card must not dwell open ("按钮 hover 不应出现会话行 tooltip"), so the
+  // HoverCard reads this flag as `disabled` (its effect dismisses an open card
+  // immediately). A pointerover recomputes it on every subtree crossing; re-entry
+  // through row content clears it before the next enter arms the dwell.
+  // 迭代 (abcd-tier-ui-1209, 用户 2026-12-09): the bright 分组章
+  // ([data-attention-chip]) joins the same flag — hovering the章 must not
+  // trigger the row's own hover either.
+  const [triHover, setTriHover] = useState(false)
+  // The 分组章's four-tier menu is portaled off-row; while it is up the row's
+  // hover card stays suppressed too (same disabled slot as the context menu).
+  const [tierMenuOpen, setTierMenuOpen] = useState(false)
   useEffect(() => {
     if (onReveal === undefined) return
     rowRef.current?.scrollIntoView({ block: 'nearest' })
     onReveal()
   }, [onReveal])
   // Mounted rows keep their own job roster current (ref-counted at the source);
-  // unmounting drops it and any count the roster carried.
+  // unmounting releases the stream, and the status keeps the last framed job
+  // count, so a sidebar re-expand repaints the spinner before the reopened
+  // stream's first frame lands.
   useEffect(() => {
     if (watchSessionJobs === undefined) return
     return watchSessionJobs(node.id)
   }, [node.id, watchSessionJobs])
+  // The archivable signal's mounted set (session-row-redesign-1202 face①,
+  // moved out of the retired row lamp): visible non-blank non-archived
+  // rows join the check's id set for as long as they render, and a running
+  // flip reports in place. The row consumes only the resulting snapshot as its
+  // one interface signal — no verdict judgment is imported here (§七).
+  const archivableJoined = sealRows !== undefined && seals !== undefined && !row.blank && !row.archived
+  useEffect(() => {
+    // archivableJoined already implies sealRows is present (aliased narrowing).
+    if (!archivableJoined) return
+    return sealRows.watch(node.id)
+  }, [archivableJoined, node.id, sealRows])
+  useEffect(() => {
+    if (!archivableJoined) return
+    sealRows.reportRunning(node.id, row.running)
+  }, [archivableJoined, node.id, row.running, sealRows])
+  // The one interface signal this row paints its常态底色 from (§七): the C1
+  // snapshot it already receives as a prop — DONE lights the可归档淡绿, every
+  // other verdict (and a running row, whose on-screen verdict is the previous
+  // turn's reading) stays unlit. This reads the signal's field; it does NOT
+  // import the §六 four-tuple gate judgment (那是判定器, 另有会话在推进).
+  const archivableSeal = seals?.get(node.id)
+  const archivable = archivableJoined && !row.running && archivableSeal !== undefined
+    && archivableSeal.verdict === 'DONE'
   // session-list-arrow-nav-1115 (A 案): the arrows only walk focus across the
   // rendered session rows of this list — selection never follows, so no
   // session is opened or loaded here; Enter/Space below open the focused row.
@@ -1003,9 +1161,8 @@ export function SessionNodeItem({
       data-row-key={`session:${node.id}`}
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
-        row.archived && css.archived,
+        row.archived && css.archived, archivable && css.archivable,
         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
-        previewReason !== undefined && css.previewing,
       )}
       role="treeitem"
       aria-selected={selected}
@@ -1034,7 +1191,15 @@ export function SessionNodeItem({
         }
         walkFocus(event.key === 'ArrowUp' ? -1 : 1)
       } })}
-      onPointerEnter={marquee.onPointerEnter}
+      onPointerOver={(event) => {
+        setTriHover((event.target as Element | null)?.closest('[data-fsm-tri], [data-attention-chip]') !== null)
+      }}
+      onPointerEnter={(event) => {
+        // Entering the row THROUGH the 档位按钮 or 分组章 never starts the row
+        // marquee (拦在行根, HoverCard 的 dwell 同轮被 triHover disabled 掉).
+        if ((event.target as Element | null)?.closest('[data-fsm-tri], [data-attention-chip]') !== null) return
+        marquee.onPointerEnter(event)
+      }}
       onPointerLeave={marquee.onPointerLeave}
       draggable={draggable}
       onDragStart={!draggable
@@ -1117,9 +1282,6 @@ export function SessionNodeItem({
             >
               {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
             </span>
-            {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-            {row.readMarked === true && !row.archived && <ReadMarkIndicator t={t} />}
-            {row.pinned && !row.archived && <PinnedIndicator t={t} />}
           </span>
         </>
       )}
@@ -1136,23 +1298,28 @@ export function SessionNodeItem({
           {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title, blank: row.blank })}
         </span>
       </span>
-      {/* FORK archive-seal-light-1101: the archive-seal lamp hangs at the
-          row's trailing edge, AFTER the action strip and outside
-          `.rowResting` — that strip hides under a hover (and takes the
-          trailing seat inside it with it), and the lamp's detail tooltip has
-          to survive the hover to be read. Archived and blank rows render
-          neither lamp nor registration (design §六.6 归档态行不点灯), so
-          they never join the check's id set either. */}
-      {sealRows !== undefined && seals !== undefined && !row.blank && !row.archived && (
-        <SealLight
-          sessionId={node.id}
-          running={row.running}
-          seal={seals.get(node.id)}
-          sealRows={sealRows}
-          t={t}
-        />
+      {/* The trailing tri-state control (session-row-redesign-1202 face①): it
+          sits OUTSIDE `.rowResting` and `.rowActions` as the row's resident
+          fifth segment, so a hover — which swaps the resting time cell for the
+          action strip — leaves it pinned at the flex end (title flex:1 absorbs
+          the swap) instead of hiding it along with the time. Blank rows own no
+          session content at all, so the seat stays off there; archived rows
+          keep it (归档语义由它的 tooltip 承载, §二#3 — the seat content itself
+          decides quiet absence, matching the pre-redesign trailing strip). */}
+      {/* The trailing 恒双 (session-row-redesign-1202 §一 通道③ 随注改版 +
+          abcd-attention-landing-1206 分期3): the bright 分组章 sits BESIDE the
+          slot's dark 档位钮 as the row's resident pair — two always-on seats,
+          no empty slot, no conditional third control (行尾出现第三个常驻控件 =
+          打回). The chip leads so the pair reads group-first, and both stay
+          pinned at the flex end through the hover swap (title flex:1 absorbs
+          it). Blank rows own no session content, so the pair stays off there;
+          archived rows keep it (归档语义由档位钮的 tooltip 承载). */}
+      {!row.blank && (
+        <span className={css.rowTrailing}>
+          <AttentionTierChip sessionId={node.id} t={t} onMenuOpenChange={setTierMenuOpen} />
+          {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+        </span>
       )}
-      {previewReason !== undefined && <FreezePreviewBanner reason={previewReason} />}
     </div>
   )
   return (
@@ -1167,7 +1334,7 @@ export function SessionNodeItem({
       />}
       openDelayMs={800}
       grouped
-      disabled={menuOpen || drag?.active === true}
+      disabled={menuOpen || tierMenuOpen || drag?.active === true || triHover}
       copyText={row.blank || row.title === '' ? undefined : `${row.title}\n${row.id}`}
       copyLabel={t('copy')}
       copiedLabel={t('hover.copied')}

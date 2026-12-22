@@ -50,9 +50,34 @@ export interface QuestionAnswerSink {
    * Settle the Session's pending question with the sent draft.
    * @param sessionId - Session whose composer sent the draft.
    * @param text - the sent draft, verbatim.
+   * @param attachments - the draft's serialized attachments
+   *   (ask-attach-producer-1212): encoded images and file-upload receipts the
+   *   sink records ON the answer (ask-answer-attachments-1216), so the message
+   *   carrying the answer text carries them too and no ordinary message
+   *   follows this send. Absent when the draft has none.
    * @returns the submission outcome, or `null` when no pending question owns the Session (send as an ordinary message).
    */
-  answer(sessionId: SessionId, text: string): Promise<SubmitOutcome | null>
+  answer(sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<SubmitOutcome | null>
+  /**
+   * Settle the open ask a send parked behind (ask-divert-restart-1213): the
+   * Host's admission receipt proved `parked: 'user-question'` — the message
+   * entered the durable inbox but the A+ gate holds every turn until the ask
+   * settles — in the restart window where this client's card (rebuilt from
+   * the push-fed projection face) has not arrived yet, so the plain-send
+   * divert declined and the first reply would otherwise wait as a queued
+   * message no answer ever follows. The provider reads the Host's exact
+   * projection and settles that ask with this send's text; assembly and the
+   * batch contract stay identical to `answer`. Optional face: a provider
+   * without it keeps the historical parked-and-wait behavior, and the
+   * call site never blocks the admitted send on this best-effort settle.
+   * @param sessionId - Session whose send parked behind the open ask.
+   * @param text - the sent draft, verbatim.
+   * @param attachments - the sent message's non-text content parts, same
+   *   receipt-side payload rules as `answer`; absent when it has none.
+   * @returns whether the ask settled; `false` leaves the parked message in
+   *   place (the next send retries the same receipt-driven settle).
+   */
+  settleParked?(sessionId: SessionId, text: string, attachments?: readonly SubmitAttachment[]): Promise<boolean>
 }
 
 /** Command-mode credential supplied by one input-trigger source. */

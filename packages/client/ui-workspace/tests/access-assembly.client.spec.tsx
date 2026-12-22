@@ -101,7 +101,9 @@ describe('Workspace header actions under the page access snapshot', () => {
       const target = { kind: 'workspace' as const, value: { workspaceId: WORKSPACE, path: '/projects/project', displayTitle: 'Project' } }
       const deniedMenu = runtime.ctx.contextMenus.resolve(target)
       await deniedMenu.ready
-      expect(deniedMenu.source.getSnapshot()).toEqual([])
+      // view-options-split-1210：view options入口已出行 ⋯ 菜单（区级 VO 行尾常驻）——
+      // 拒权下 workspace 菜单为空（rename/delete 均无门槛外的常驻项）。
+      expect(deniedMenu.source.getSnapshot().map(item => item.id)).toEqual([])
       deniedMenu.dispose()
       expect(header.getAttribute('draggable')).toBe('false')
 

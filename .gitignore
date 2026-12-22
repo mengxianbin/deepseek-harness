@@ -52,10 +52,16 @@ native/system/test/bin/
 /dsh-start.log
 /dsh-web.log
 /dsh-restart.log
+# 崩溃报告（report-writer 落 cwd=仓根）——不 ignore 会把 worktreeDirty 打真 → auto-build 永久 dirty-refused（2026-12-22 实测拦批5重启窗；文件本体零接触留证）
+/report.*.json
 /.tmp-ask/
 /undefined/
 /.wt/
 /.wt-meta.yaml
+# Worktree 占用登记（occupancy v2，本地不提交；镜像 m-note D1 规则 = 其 .gitignore「.wt-occupancy.json*」）
+.wt-occupancy.json*
+# Worktree 初始化挂起标记（worktree.py INIT_PENDING_MARKER，install 失败待补，本地不提交；同口径第二件，回执 q-out-guifile18）
+.wt-init-pending.json*
 packages/api/workspace-files/src/client/watch-status.d.ts*
 packages/api/workspace-files/src/client/watch-status.js*
 # 本地临时与运行态（规则 = m-note content/tech/ai/dsh/temp-file-directory-rules.md，2026-11-01）
