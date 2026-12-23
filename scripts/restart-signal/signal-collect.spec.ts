@@ -331,6 +331,32 @@ describe('readLinkedBuild (per-tree account + journal witness, fail-open)', () =
     writeLinkedJournal(alien, ['42 2026-11-11T05:31:04.785Z [executor] a format this reader cannot parse'])
     expect(readLinkedBuild(alien, repo)).toEqual({ linkedBuild: 'failed', linkedBuildFailures: 2 })
   })
+
+  it('reads the gate-defer signature as DEFERRED — queued ≠ failed (autobuild-linked-leg-daily-1224 丙案)', () => {
+    const bare = stampTree()
+    const dispatch = '[2026-12-23T03:42:51.707Z] linked-build repo=repo reason=linked-drift'
+    // The defer seat: outcome=null WITH the kept alignment anchor (the exact
+    // pair linked-defer-fail-1219 preserves); `failures` may be nonzero from
+    // earlier REAL failures — the lamp must still say queued, never failed.
+    writeLinkedAccount(bare, {
+      version: 1,
+      repos: { [repo]: { failures: 3, outcome: null, lastAttemptAt: '2026-12-23T03:42:52.336Z', lastFailedHead: '861915598da90fad87e3f240b523f8ff5e44453c', stall: null } },
+    })
+    expect(readLinkedBuild(bare, repo)).toEqual({ linkedBuild: 'deferred' })
+    // 双向断言①: deferred never degrades into failed even with a count in hand.
+    expect(readLinkedBuild(bare, repo)).not.toEqual({ linkedBuild: 'failed', linkedBuildFailures: 3 })
+    // The journal witness (linked-build lines) dispatches the OTHER seats but
+    // must never promote deferred back to building — queued is the whole claim.
+    writeLinkedJournal(bare, [dispatch])
+    expect(readLinkedBuild(bare, repo)).toEqual({ linkedBuild: 'deferred' })
+    // 双向断言②: the FAILED seat still reads failed — never deferred.
+    writeLinkedAccount(bare, account(3, 'failed'))
+    expect(readLinkedBuild(bare, repo)).toEqual({ linkedBuild: 'failed', linkedBuildFailures: 3 })
+    expect(readLinkedBuild(bare, repo)).not.toEqual({ linkedBuild: 'deferred' })
+    // A null outcome WITHOUT the anchor = never dispatched → no seat (as before).
+    writeLinkedAccount(bare, account(3, null))
+    expect(readLinkedBuild(bare, repo)).toBeUndefined()
+  })
 })
 
 describe('computeJudgment (the gather chain, off the host)', () => {

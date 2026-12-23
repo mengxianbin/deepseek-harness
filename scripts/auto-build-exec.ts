@@ -94,6 +94,7 @@ import { defaultRepositoryRoot } from '../packages/client/ui-settings-general/sr
 import { captureFaceHashes } from './restart-signal/build-stamp.ts'
 import { currentToolchain, readFailedStamp, type FaceHashes } from './restart-signal/manifest.ts'
 import { recordLease } from './heavy-io-timeslice.ts'
+import { fullScanNowMs, inNightlyWindow, nightlyQueuePath } from './heavy-io-gate.ts'
 
 /** Gitignored directory holding the per-tree build markers. */
 const STAMP_DIR = '.dsh-build'
@@ -144,6 +145,32 @@ const LINKED_JOURNAL_TAIL_CHARS = 1500
  * #checksplit-band-1222).
  */
 const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts:shard && pnpm run build:check-split'
+
+/**
+ * Default linked build command (autobuild-linked-leg-daily-1224 甲案): the
+ * dsh-web stage split, in package.json order — first every workspace package
+ * except the aggregate meta-package (the `build:stage-packages` body, verbatim
+ * from dsh-web `package.json`), then the aggregate stage key (the ONLY stage
+ * whose script carries the `build-stamp.mjs` wrapper — so the manifest `time`
+ * moves LAST, after the packages it bundles were rebuilt; the stall reading
+ * at ⑥ then sees a stamping build instead of `linked-build-stall`).
+ *
+ * Why not the `pnpm run build:stage-*` KEY form (same scripts, one hop): the
+ * gate classifies the command STRING, a key carries no `--filter` literal, so
+ * it lands the `key:build:stage-packages` band — whose probe pool is violated
+ * (p95 2045MB > 1331.2, read 2026-12-24) and S2 defers it back to the nightly
+ * window. The inlined body exposes `--filter` → FULL_SCAN_WHITELIST
+ * 'filter-single' → `fullScanForm` = null (no S1 family, no S2 band opinion),
+ * and no N1/N2 backstop row matches → daytime-runnable through the ordinary
+ * queue. The old `pnpm build` whole-run key hit FULL_SCAN_FAMILIES 'build' →
+ * S3 defer outside [05:00,06:00) on every daytime attempt (2026-12-23 实录
+ * `auto-build.log:1199` + 660× `linked-skip` after the defer kept the anchor).
+ *
+ * ⛔ Keep the body byte-identical to dsh-web's `build:stage-packages` script —
+ * that package.json is the source of truth for the split; this constant only
+ * inlines it because the gate never sees through a pnpm key to its body.
+ */
+const DEFAULT_LINKED_COMMAND = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
 
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000
@@ -285,7 +312,10 @@ export interface AutoBuildExecOptions {
    * never count). A throw fails open to clean — an unreadable git must not
    * wedge the build leg; the dirty gate only ever refuses, never enables. */
   readonly worktreeDirty?: () => boolean
-  /** Linked build command (run inside the linked tree); defaults to `pnpm build`. */
+  /** Linked build command (run inside the linked tree); defaults to
+   * {@link DEFAULT_LINKED_COMMAND} — the dsh-web stage split (甲案, see the
+   * constant's doc: the whole-run `pnpm build` key was S3-deferred on every
+   * daytime attempt). */
   readonly linkedCommand?: string
   /** Stability window in ms (0 disables); default 15s. */
   readonly stableMs?: number
@@ -889,6 +919,51 @@ function linkedCommandLine(o: NormalizedExec): string {
   return `node "${tsxCli}" "${gate}" "${o.linkedCommand}"`
 }
 
+/** Does the nightly queue ledger still hold an entry for THIS command in THIS
+ * tree? One synchronous read of the append-only ledger the gate appends to and
+ * the nightly consumer drains (consumed rows are removed after the consumed
+ * mirror lands — presence here = still queued). Match is command + cwd: a
+ * stale entry queued under an OLDER command must never block the current one
+ * (it will still run its own night — the queue is append-only by design,
+ * #nightly-consume-gap-1219). Any read/parse problem counts as STILL QUEUED
+ * (fail-closed against a duplicate append): the false-"held" side only delays
+ * the retry until the window opens, which re-enables dispatch by itself.
+ * @param command - The exact gated command line (o.linkedCommand).
+ * @param repo - The linked tree the entry's cwd names.
+ * @param env - Environment supplying the ledger seat (DSH_FULLSCAN_QUEUE seam).
+ * @returns true when a matching live entry exists (or the ledger is unreadable).
+ */
+function nightlyQueueHolds(command: string, repo: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const raw = readFileSync(nightlyQueuePath(env), 'utf8')
+    const target = normalizeRepository(repo)
+    for (const line of raw.split('\n')) {
+      if (line.trim() === '') continue
+      try {
+        const row = JSON.parse(line) as { command?: unknown; cwd?: unknown }
+        if (row.command === command && typeof row.cwd === 'string' && normalizeRepository(row.cwd) === target) return true
+      } catch { /* a torn line is not a live entry */ }
+    }
+    return false
+  } catch {
+    return true // missing/unreadable ledger = still queued (never a duplicate append)
+  }
+}
+
+/** defer-retry readiness (autobuild-linked-leg-daily-1224 乙案): a defer seat may
+ * re-dispatch when the nightly window is open (the gate admits instead of
+ * appending a queue row) or when its queued entry is gone (consumed). Clock
+ * reads through the gate's own fixture seam (`DSH_FULLSCAN_NOW_MS`) so the
+ * window predicate has ONE implementation on both sides.
+ * @param o - Normalized exec options (linkedCommand = the queued command).
+ * @param repo - The linked tree.
+ * @returns true when dispatching now cannot append a duplicate entry.
+ */
+function deferRetryReady(o: NormalizedExec, repo: string): boolean {
+  if (inNightlyWindow(fullScanNowMs(process.env))) return true
+  return !nightlyQueueHolds(o.linkedCommand, repo, process.env)
+}
+
 async function runLinkedLeg(o: NormalizedExec): Promise<number> {
   let cohort: readonly unknown[]
   try {
@@ -960,23 +1035,45 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       continue
     }
     if (typeof seat.lastFailedHead === 'string' && seat.lastFailedHead === head) {
-      // Source unchanged since the last failure: ZERO tolerance — no spawn, no
-      // gate queue, lastAttemptAt does NOT advance. Failures over the give-up
-      // threshold book the `连败待人工` seat (un-parked by a source change).
-      const failuresNow = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
-      const wantGiveUp = failuresNow > LINKED_GIVEUP_AT_FAILURES
-      const wantAlignClear = seat.align !== undefined && seat.align !== null
-      if ((wantGiveUp && seat.giveUp !== true) || wantAlignClear) {
-        await mutateLinkedState(o.stampDirectory, (target) => {
-          if (wantGiveUp) target.giveUp = true
-          if (wantAlignClear) target.align = null
-        }, repo)
-        if (wantGiveUp && seat.giveUp !== true) {
-          o.journal(`linked-give-up repo=${repo} failures=${failuresNow} (source unchanged; parked until the source changes)`)
+      // defer-retry unlock (autobuild-linked-leg-daily-1224 乙案): `outcome=null`
+      // behind a KEPT `lastFailedHead` IS the gate-defer signature — the exact
+      // field pair linked-defer-fail-1219 deliberately preserves (clearing the
+      // anchor would re-append a DUPLICATE entry to the append-only nightly
+      // queue). The source-unchanged skip may NOT swallow that seat, or the
+      // tree waits forever even after the queue entry is consumed (the 2026-12-23
+      // 实录: 660× `linked-skip`, one dispatch never reached the gate). Re-dispatch
+      // is safe exactly when the queued entry for THIS command in THIS tree is
+      // GONE (consumed — matched by command+cwd, so a stale entry of an OLDER
+      // command never blocks the current one) or the nightly window is open (the
+      // gate then admits instead of appending). Otherwise the entry is still
+      // queued: wait — lastAttemptAt still does not advance.
+      if (seat.outcome === null) {
+        if (!deferRetryReady(o, repo)) {
+          o.journal(`linked-skip deferred-pending repo=${repo} head=${head} (still queued for the nightly window; waits for queue consumption or the [05:00,06:00) window)`)
+          continue
         }
+        // Queued entry gone / window open → fall through to the dispatch below:
+        // the give-up bookkeeping never applies to a defer seat (defer ≠ 连败),
+        // pre-claim re-books every alignment seat it needs.
+      } else {
+        // Source unchanged since the last failure: ZERO tolerance — no spawn, no
+        // gate queue, lastAttemptAt does NOT advance. Failures over the give-up
+        // threshold book the `连败待人工` seat (un-parked by a source change).
+        const failuresNow = typeof seat.failures === 'number' && Number.isFinite(seat.failures) ? seat.failures : 0
+        const wantGiveUp = failuresNow > LINKED_GIVEUP_AT_FAILURES
+        const wantAlignClear = seat.align !== undefined && seat.align !== null
+        if ((wantGiveUp && seat.giveUp !== true) || wantAlignClear) {
+          await mutateLinkedState(o.stampDirectory, (target) => {
+            if (wantGiveUp) target.giveUp = true
+            if (wantAlignClear) target.align = null
+          }, repo)
+          if (wantGiveUp && seat.giveUp !== true) {
+            o.journal(`linked-give-up repo=${repo} failures=${failuresNow} (source unchanged; parked until the source changes)`)
+          }
+        }
+        o.journal(`linked-skip source-unchanged repo=${repo} head=${head}`)
+        continue
       }
-      o.journal(`linked-skip source-unchanged repo=${repo} head=${head}`)
-      continue
     }
     // HEAD moved = the content to build changed → un-park the give-up / align
     // seats right away (the cooldown above keeps its cadence unchanged; the
@@ -1020,7 +1117,10 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
       // permanent false "building", and the watchdog's fire hook only opens on
       // `failed`). `lastFailedHead` keeps the pre-claim's HEAD: dispatch is
       // content-change driven (align-1201) and a re-kick would append a DUPLICATE
-      // queue entry (the gate's queue is append-only). Exit code: this leg's
+      // queue entry (the gate's queue is append-only) — the defer-retry unlock
+      // above re-dispatches this seat only once that entry is consumed or the
+      // window opens (autobuild-linked-leg-daily-1224 乙案), so the anchor stays
+      // kept without wedging the tree. Exit code: this leg's
       // exitCode stays 0 = `ran/deferred/owned elsewhere` (runAutoBuildExec
       // @returns doc) — the same benign mapping the own-leg defer takes. The
       // same two-reading test (`isGateDefer`: exit 2 ∧ marker) gates it, so a
@@ -1238,7 +1338,7 @@ export async function runAutoBuildExec(options: AutoBuildExecOptions = {}): Prom
       }
     }),
     command: options.command ?? DEFAULT_BUILD_COMMAND,
-    linkedCommand: options.linkedCommand ?? 'pnpm build',
+    linkedCommand: options.linkedCommand ?? DEFAULT_LINKED_COMMAND,
     stableMs: options.stableMs ?? envMillis(env.DSH_AUTO_BUILD_STABLE_MS, DEFAULT_STABLE_MS, 0),
     heartbeatMs: options.heartbeatMs ?? envMillis(env.DSH_AUTO_BUILD_HEARTBEAT_MS, DEFAULT_HEARTBEAT_MS, 1_000),
   }

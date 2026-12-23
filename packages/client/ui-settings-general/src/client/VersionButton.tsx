@@ -119,6 +119,10 @@ function needBuildCopy(t: PropsLocale<'settings'>['t'], axis: RestartSignalAxisV
   if (reasons.includes('unavailable')) return t('restart.signal.needBuild.unavailable')
   if (axis.linkedRepo !== undefined) {
     if (axis.linkedBuild === 'building') return t('restart.signal.needBuild.linked.building', { repo: axis.linkedRepo })
+    // deferred (autobuild-linked-leg-daily-1224 丙案): the gate QUEUED the build
+    // for the nightly window — 「已排队等夜窗」, never the failure copy (the
+    // plain line's 「持续未灭=构建失败待修」 tail was a lie in the S3-defer case).
+    if (axis.linkedBuild === 'deferred') return t('restart.signal.needBuild.linked.deferred', { repo: axis.linkedRepo })
     if (axis.linkedBuild === 'failed' && axis.linkedBuildFailures !== undefined) {
       return t('restart.signal.needBuild.linked.failed', { repo: axis.linkedRepo, n: axis.linkedBuildFailures })
     }

@@ -101,8 +101,11 @@ export interface RestartSignalAxisView {
    * data-confirmed machine build state (linked-lamp-twostate-1111): `building`
    * = the watchdog dispatched a build for that tree and no terminal journal
    * line followed; `failed` = the per-tree account records the last attempt
-   * failed. Absent when the account/journal do not confirm either — the copy
-   * falls back to the plain linked line instead of guessing (不撒谎). */
+   * failed; `deferred` = the heavy-io gate queued the build for the nightly
+   * window (autobuild-linked-leg-daily-1224 丙案 — 「已排队等夜窗」, never the
+   * failure copy). Absent when the account/journal do not confirm any of the
+   * three — the copy falls back to the plain linked line instead of guessing
+   * (不撒谎). */
   readonly linkedBuild?: LinkedBuildState
   /** Present only beside `linkedBuild: 'failed'`: the per-tree failure account
    * count the copy names. The pair is sanitized as one seat: `failed` without
@@ -122,8 +125,10 @@ export interface RestartSignalAxisView {
 /** How a configuration change wants to take effect (P2 刷新粗分). */
 export type ConfigActivationAction = 'restart' | 'refresh'
 
-/** A data-confirmed machine build state for the linked tree the lamp names. */
-export type LinkedBuildState = 'building' | 'failed'
+/** A data-confirmed machine build state for the linked tree the lamp names.
+ * `deferred` = queued for the nightly window (the gate's S3 defer), the
+ * seat that keeps 「已排队等夜窗」 apart from a real failure. */
+export type LinkedBuildState = 'building' | 'failed' | 'deferred'
 
 /**
  * The build identity the Host currently serves, read from the harness build
@@ -258,15 +263,16 @@ export interface RestartConfigLoad {
  * fail-open to `undefined`: an unknown `linkedBuild` value, or `failed`
  * without a readable non-negative integer count, drops both — the copy then
  * falls back to the plain linked line, never a half-rendered new state.
- * `building` carries no count. Single source: the wire validator
+ * `building` and `deferred` carry no count. Single source: the wire validator
  * (`resolveRestartSignal`) and the collector's state-file parser share it.
  * @param value - raw `linkedBuild` value (the pair's other seat read alongside).
  * @param failures - raw `linkedBuildFailures` value.
  * @returns the validated pair, or `undefined` when either half is unusable.
  */
 export function resolveLinkedBuildSeat(value: unknown, failures: unknown): LinkedBuildSeat | undefined {
-  if (value !== 'building' && value !== 'failed') return undefined
+  if (value !== 'building' && value !== 'failed' && value !== 'deferred') return undefined
   if (value === 'building') return { linkedBuild: 'building' }
+  if (value === 'deferred') return { linkedBuild: 'deferred' }
   if (typeof failures !== 'number' || !Number.isInteger(failures) || failures < 0 || !Number.isSafeInteger(failures)) return undefined
   return { linkedBuild: 'failed', linkedBuildFailures: failures }
 }

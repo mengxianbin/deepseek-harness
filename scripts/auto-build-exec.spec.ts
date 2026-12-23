@@ -234,6 +234,28 @@ function accountOf(root: string): Record<string, FixtureSeat> {
   return (JSON.parse(readFileSync(path, 'utf8')) as { repos?: Record<string, FixtureSeat> }).repos ?? {}
 }
 
+/** The linked-leg harness (module scope so every describe shares ONE copy —
+ * sonarjs no-identical-functions): runCaptured books the pre-claim account as
+ * seen DURING the run and moves the manifest on success. */
+function linkedHarness(
+  root: string,
+  runCode = 0,
+  options: { readonly moveManifest?: boolean; readonly stdout?: string; readonly stderr?: string } = {},
+) {
+  const moves = { moveManifest: options.moveManifest ?? true }
+  const captured: Array<{ command: string; cwd?: string; accountDuringRun?: unknown }> = []
+  const runCaptured = vi.fn(async (command: string, runOptions: SpawnOptions): Promise<CapturedRun> => {
+    const cwd = runOptions.cwd
+    const tree = typeof cwd === 'string' ? cwd : ''
+    captured.push({ command, cwd: tree, accountDuringRun: accountOf(root)[tree] })
+    if (runCode === 0 && moves.moveManifest) writeLinkedManifest(tree, LINKED_NEXT_TIME)
+    return runCode === 0
+      ? { code: 0, stdout: 'linked ok\n', stderr: '' }
+      : { code: runCode, stdout: options.stdout ?? '', stderr: options.stderr ?? 'fake linked build failed on purpose\n' }
+  })
+  return { captured, runCaptured }
+}
+
 // P1 计量隔离（heavy-io-timeslice-1220 判据②）：exec 的 finally 会写
 // timeslice 三件套，测试期一律指到临时目录——⛔ 不把合成执行期时长喂进
 // 真实 ≥7 天分布（机检③ 的原料）。
@@ -847,25 +869,6 @@ describe('auto-build exec: failout + heartbeat (⑤ ③ failout 2026-11-03)', ()
 /* ── ④ linked leg: the per-tree account moved with execution authority ───── */
 
 describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
-  function linkedHarness(
-    root: string,
-    runCode = 0,
-    options: { readonly moveManifest?: boolean; readonly stdout?: string; readonly stderr?: string } = {},
-  ) {
-    const moves = { moveManifest: options.moveManifest ?? true }
-    const captured: Array<{ command: string; cwd?: string; accountDuringRun?: unknown }> = []
-    const runCaptured = vi.fn(async (command: string, runOptions: SpawnOptions): Promise<CapturedRun> => {
-      const cwd = runOptions.cwd
-      const tree = typeof cwd === 'string' ? cwd : ''
-      captured.push({ command, cwd: tree, accountDuringRun: accountOf(root)[tree] })
-      if (runCode === 0 && moves.moveManifest) writeLinkedManifest(tree, LINKED_NEXT_TIME)
-      return runCode === 0
-        ? { code: 0, stdout: 'linked ok\n', stderr: '' }
-        : { code: runCode, stdout: options.stdout ?? '', stderr: options.stderr ?? 'fake linked build failed on purpose\n' }
-    })
-    return { captured, runCaptured }
-  }
-
   it('in-flight pre-claims `building` BEFORE the run, then records done + account ok (lamp texts verbatim)', async () => {
     const root = tempRoot('auto-build-linked-')
     const tree = linkedTree(root)
@@ -879,7 +882,9 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     await expect(h.run()).resolves.toBe(0)
     expect(runCaptured).toHaveBeenCalledTimes(1)
     expect(captured[0]?.command).toContain('heavy-io-gate.ts')
-    expect(captured[0]?.command).toContain('"pnpm build"')
+    // 甲案 default (autobuild-linked-leg-daily-1224): the dsh-web stage split —
+    // the whole-run `pnpm build` key was S3-deferred on every daytime attempt.
+    expect(captured[0]?.command).toContain('"pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate"')
     expect(captured[0]?.cwd).toBe(tree)
     // In-flight pre-claim visible DURING the run: the intermediate `building`
     // state, no failure booked yet (fire-preclaim-1207 — the watchdog hook
@@ -1246,5 +1251,125 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
     h.children[0]?.emitClose(0)
     await expect(run).resolves.toBe(0)
     expect(h.readGitHead).not.toHaveBeenCalled()
+  })
+})
+
+/* ── autobuild-linked-leg-daily-1224 乙案: defer-retry unlock ─────────────── */
+
+describe('auto-build exec: defer-retry unlock (autobuild-linked-leg-daily-1224 乙案)', () => {
+  /** The command the current default dispatches — kept verbatim beside the
+   * default-command assertion above (one string, two faces). */
+  const LINKED_DEFAULT = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
+  const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString()
+
+  /** The production defer signature: linked-defer-fail-1219 keeps `outcome=null`
+   * AND the pre-claim's `lastFailedHead` (clearing the anchor = duplicate queue
+   * entry). This is the exact shape the live account carried on 2026-12-23. */
+  function writeDeferSeat(root: string, tree: string, failures = 0): string {
+    const lastAttemptAt = hoursAgo(2)
+    mkdirSync(join(root, '.dsh-build'), { recursive: true })
+    writeFileSync(join(root, '.dsh-build', 'linked-build-state.json'), JSON.stringify({
+      version: 1,
+      repos: {
+        [tree]: { failures, outcome: null, failedAt: null, stall: null, lastAttemptAt, lastFailedHead: 'fixture-head-0' },
+      },
+    }), 'utf8')
+    return lastAttemptAt
+  }
+
+  /** Point the queue reader at a ledger holding exactly these rows (the gate's
+   * DSH_FULLSCAN_QUEUE seam — real reader, fixture seat). */
+  function writeQueue(root: string, rows: readonly { command: string; cwd: string }[]): string {
+    const path = join(root, 'nightly-queue.jsonl')
+    const body = rows.map(row => `${JSON.stringify({ ts: '2026-12-23T03:42:53.591Z', signal: 'S3', ...row })}\n`).join('')
+    writeFileSync(path, body, 'utf8')
+    return path
+  }
+
+  it('stale queue entry of an OLDER command never blocks the current one → re-dispatches (the 2026-12-23 wedge, live shape)', async () => {
+    const root = tempRoot('auto-build-deferretry-')
+    const tree = linkedTree(root)
+    const lastAttemptAt = writeDeferSeat(root, tree, 2) // failures>0: defer ≠ 连败 — no give-up
+    const queuePath = writeQueue(root, [{ command: 'pnpm build', cwd: tree }])
+    onTestFinished(() => { delete process.env.DSH_FULLSCAN_QUEUE })
+    process.env.DSH_FULLSCAN_QUEUE = queuePath
+    const { runCaptured } = linkedHarness(root, 0)
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    // The wedge is gone: dispatch reached the gate with the current command.
+    expect(runCaptured).toHaveBeenCalledTimes(1)
+    const texts = h.lines.join('\n')
+    expect(texts).toContain(`linked-build repo=${tree} reason=linked-drift`)
+    expect(texts).toContain(`linked-build-done repo=${tree}`)
+    expect(texts).not.toContain('linked-skip deferred-pending')
+    expect(texts).not.toContain('linked-skip source-unchanged')
+    expect(texts).not.toContain('linked-give-up') // a defer seat never books 连败
+    expect(accountOf(root)[tree]).toMatchObject({ outcome: 'ok', failures: 0, lastFailedHead: null, giveUp: false })
+    expect(lastAttemptAt).toEqual(expect.any(String))
+  })
+
+  it('the CURRENT command still queued → deferred-pending skip, NO spawn (never a duplicate queue append)', async () => {
+    const root = tempRoot('auto-build-deferretry-')
+    const tree = linkedTree(root)
+    const lastAttemptAt = writeDeferSeat(root, tree)
+    const queuePath = writeQueue(root, [{ command: LINKED_DEFAULT, cwd: tree }])
+    onTestFinished(() => { delete process.env.DSH_FULLSCAN_QUEUE })
+    process.env.DSH_FULLSCAN_QUEUE = queuePath
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('still queued: no dispatch allowed') },
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    const texts = h.lines.join('\n')
+    expect(texts).toContain('linked-skip deferred-pending')
+    expect(texts).not.toContain('linked-build repo=')
+    expect(accountOf(root)[tree]?.lastAttemptAt).toBe(lastAttemptAt) // zero tolerance kept
+  })
+
+  it('nightly window open → dispatches even while the entry is queued (the gate admits instead of appending)', async () => {
+    const root = tempRoot('auto-build-deferretry-')
+    const tree = linkedTree(root)
+    writeDeferSeat(root, tree)
+    const queuePath = writeQueue(root, [{ command: LINKED_DEFAULT, cwd: tree }])
+    onTestFinished(() => { delete process.env.DSH_FULLSCAN_QUEUE; delete process.env.DSH_FULLSCAN_NOW_MS })
+    process.env.DSH_FULLSCAN_QUEUE = queuePath
+    // 05:30 LOCAL = 21:30Z (CST): inNightlyWindow judges LOCAL hours, single
+    // source = heavy-io-gate's own clock seam.
+    process.env.DSH_FULLSCAN_NOW_MS = String(Date.parse('2026-12-23T21:30:00.000Z'))
+    const { runCaptured } = linkedHarness(root, 0)
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured,
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(runCaptured).toHaveBeenCalledTimes(1)
+    expect(h.lines.some(line => line.includes(`linked-build-done repo=${tree}`))).toBe(true)
+    expect(h.lines.some(line => line.includes('linked-skip deferred-pending'))).toBe(false)
+  })
+
+  it('an unreadable queue ledger counts as STILL queued (fail-closed against a duplicate append; self-heals at the window)', async () => {
+    const root = tempRoot('auto-build-deferretry-')
+    const tree = linkedTree(root)
+    writeDeferSeat(root, tree)
+    onTestFinished(() => { delete process.env.DSH_FULLSCAN_QUEUE })
+    process.env.DSH_FULLSCAN_QUEUE = join(root, 'no-such-queue.jsonl')
+    const h = harness({
+      repositoryRoot: root,
+      listCohort: async (): Promise<readonly CohortEntry[]> => cohortFor(root),
+      runCaptured: async () => { throw new Error('ledger unreadable: treated as queued, no dispatch') },
+      collect: async () => linkedOnlyJudgment(),
+    })
+    await expect(h.run()).resolves.toBe(0)
+    expect(h.lines.some(line => line.includes('linked-skip deferred-pending'))).toBe(true)
+    expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
   })
 })
