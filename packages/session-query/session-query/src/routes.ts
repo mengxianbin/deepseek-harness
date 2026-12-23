@@ -19,6 +19,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { SESSION_EXTENSIONS_KEY_MAX, SESSION_EXTENSIONS_VALUE_MAX } from '@deepseek-ai/dsh-session'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_QUERY_EXTENSIONS_FOLD_BUDGET, readExtensions } from './extensions.ts'
 
 /** Absolute registration path for the narrow listing and lookup route. */
 export const SESSION_QUERY_PATH = '/api/session.query'
@@ -72,6 +73,19 @@ export interface SessionQueryRouteFaces {
    * live wins), for the extension-meta scan. One in-memory pass, no I/O.
    */
   allHeaders(): Iterable<SessionHeader>
+  /**
+   * Establish the folded `session/extensions` snapshot for the ids a request
+   * is about to render, opening at most `budget` logs (handoff-archive-unify-1223
+   * G1). Optional: a deployment that mounts no fold answers every row from the
+   * header's create-time values, exactly the pre-G1 read. A fold that fails for
+   * one id leaves it unanswered — that row falls back the same way, and a later
+   * request retries it, so a failed fold can never widen into a wrong value.
+   * @param sessionIds - ids about to be rendered.
+   * @param budget - logs this request may open for the fold.
+   * @param signal - caller cancellation.
+   * @returns how many ids this call folded.
+   */
+  foldExtensions?(sessionIds: readonly SessionId[], budget: number, signal?: AbortSignal): Promise<number>
   /** Durably archived ids. */
   archivedSessionIds(): readonly SessionId[]
   /**
@@ -221,7 +235,14 @@ function writeJson(res: ServerResponse, status: number, payload: unknown, header
   res.end(JSON.stringify(payload))
 }
 
-/** One response row from one header plus its liveness facts. */
+/**
+ * One response row from one header plus its liveness facts.
+ *
+ * The `extensions` column is the single merge point of the read face
+ * (handoff-archive-unify-1223 G1): the memo's folded `session/extensions`
+ * snapshot when this process has one, otherwise the header's create-time
+ * values — so every mode renders the same view of the same state.
+ */
 function toRow(header: SessionHeader, archived: boolean, running: boolean): SessionQueryRow {
   return {
     id: header.id,
@@ -229,7 +250,7 @@ function toRow(header: SessionHeader, archived: boolean, running: boolean): Sess
     origin: header.origin ?? null,
     running,
     archived,
-    extensions: header.extensions ?? {},
+    extensions: readExtensions(header),
   }
 }
 
@@ -281,26 +302,56 @@ export function makeSessionQueryHandler(
         // or stat'ed. The union with `running` keeps a running-but-archived
         // session visible — online means "not archived OR executing".
         const records = await faces.listSessions(controller.signal, { excludeSessionIds: archived })
-        for (const record of records) {
-          rows.push(toRow(record.header, false, faces.isRunning(record.header.id)))
-        }
+        const onlineArchived: SessionHeader[] = []
         for (const id of archived) {
           if (!faces.isRunning(id)) continue
           const header = faces.headerById(id)
-          if (header !== undefined) rows.push(toRow(header, true, true))
+          if (header !== undefined) onlineArchived.push(header)
+        }
+        // Fold the snapshot for exactly the ids these rows render, bounded:
+        // a restart's first list pays for a slice, later requests finish the
+        // rest (unmemored ids stay candidates), and a live session this
+        // process just wrote is already in the memo — O(1), no log opened.
+        await faces.foldExtensions?.(
+          [...records.map(record => record.header.id), ...onlineArchived.map(header => header.id)],
+          SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+          controller.signal,
+        )
+        for (const record of records) {
+          rows.push(toRow(record.header, false, faces.isRunning(record.header.id)))
+        }
+        for (const header of onlineArchived) {
+          rows.push(toRow(header, true, true))
         }
       } else if (mode.kind === 'ids') {
         // By-id mode reads headers the host already holds: O(k), archived
         // included, unknown ids simply absent from `rows`.
+        const headers: SessionHeader[] = []
         for (const id of mode.ids) {
           const header = faces.headerById(id)
           if (header === undefined) continue
-          rows.push(toRow(header, archived.has(id), faces.isRunning(id)))
+          headers.push(header)
+        }
+        await faces.foldExtensions?.(
+          headers.map(header => header.id),
+          SESSION_QUERY_IDS_MAX,
+          controller.signal,
+        )
+        for (const header of headers) {
+          rows.push(toRow(header, archived.has(header.id), faces.isRunning(header.id)))
         }
       } else {
         // Extension-meta mode is one in-memory pass over the header index.
-        for (const header of faces.allHeaders()) {
-          if (header.extensions?.[mode.key] !== mode.value) continue
+        const headers = [...faces.allHeaders()]
+        await faces.foldExtensions?.(
+          headers.map(header => header.id),
+          SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+          controller.signal,
+        )
+        for (const header of headers) {
+          // The filter reads the same merged view the row renders, so a key
+          // written after create is both matchable and visible.
+          if (readExtensions(header)[mode.key] !== mode.value) continue
           rows.push(toRow(header, archived.has(header.id), faces.isRunning(header.id)))
         }
       }
@@ -352,6 +403,10 @@ export function registerSessionQueryRoute(ctx: RouteContext): () => void {
 export function resolveSessionQueryRouteFaces(ctx: RouteContext): SessionQueryRouteFaces | undefined {
   const query = ctx.get('sessionQuery') as {
     listSessions: SessionQueryRouteFaces['listSessions']
+    foldExtensions?: (
+      sessionIds: readonly SessionId[],
+      options?: { readonly budget?: number; readonly signal?: AbortSignal },
+    ) => Promise<number>
   } | undefined
   const registry = ctx.get('workspaceRegistry') as {
     readonly archivedSessionIds: readonly SessionId[]
@@ -366,6 +421,11 @@ export function resolveSessionQueryRouteFaces(ctx: RouteContext): SessionQueryRo
   const liveById = (id: SessionId): SessionHeader | undefined => sessions?.get(id)?.header
   return {
     listSessions: (signal, options) => query.listSessions(signal, options),
+    foldExtensions: async (sessionIds, budget, signal) =>
+      (await query.foldExtensions?.(
+        sessionIds,
+        { budget, ...(signal === undefined ? {} : { signal }) },
+      )) ?? 0,
     headerById: id => registry.sessionHeaders.get(id) ?? liveById(id),
     allHeaders: () => {
       const seen = new Set<SessionId>()

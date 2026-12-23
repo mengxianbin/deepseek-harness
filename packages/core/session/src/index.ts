@@ -39,7 +39,7 @@ export type { SystemSurfaceNode, SessionSurface, SurfaceFoldReplacement, Surface
 export { NonEmptyToolCallIdError, deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
-export { buildSessionHeader, needsInheritedSeedMarker, validateSessionLog } from './validation.ts'
+export { buildSessionHeader, needsInheritedSeedMarker, validateSessionExtensions, validateSessionLog } from './validation.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

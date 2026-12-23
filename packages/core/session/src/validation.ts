@@ -55,27 +55,44 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
     throw new Error('session header agentPreset must be a string')
   }
   if (record.extensions !== undefined) {
-    if (record.extensions === null || typeof record.extensions !== 'object' || Array.isArray(record.extensions)) {
-      throw new Error('session header extensions must be a record')
-    }
-    const extKeys = Object.keys(record.extensions)
-    if (extKeys.length > SESSION_EXTENSIONS_COUNT_MAX) {
-      throw new Error(`session header extensions must hold at most ${String(SESSION_EXTENSIONS_COUNT_MAX)} entries`)
-    }
-    for (const extKey of extKeys) {
-      if (extKey.length === 0 || extKey.length > SESSION_EXTENSIONS_KEY_MAX) {
-        throw new Error(`session header extensions key must be 1..${String(SESSION_EXTENSIONS_KEY_MAX)} characters`)
-      }
-      const extValue = (record.extensions as Record<string, unknown>)[extKey]
-      if (typeof extValue !== 'string') {
-        throw new Error('session header extensions values must be strings')
-      }
-      if (extValue.length > SESSION_EXTENSIONS_VALUE_MAX) {
-        throw new Error(`session header extensions value must not exceed ${String(SESSION_EXTENSIONS_VALUE_MAX)} characters`)
-      }
-    }
+    validateSessionExtensions(record.extensions)
   }
   return deepFreeze(record as unknown as SessionHeader)
+}
+
+/**
+ * Validate one caller-supplied extension area against the shape contract:
+ * a record of at most {@link SESSION_EXTENSIONS_COUNT_MAX} entries whose keys
+ * run 1..{@link SESSION_EXTENSIONS_KEY_MAX} characters and whose values are
+ * strings of at most {@link SESSION_EXTENSIONS_VALUE_MAX} characters.
+ *
+ * The single source every extensions writer runs — the header validator above
+ * and the mid-session `session/extensions` write face (handoff-archive-unify-1223
+ * G1) call this same function, so no second, looser copy of the bounds can drift.
+ * @param input - the candidate extension record; `null`, `undefined` and
+ * arrays are records' absence of shape and fail like any other non-record.
+ * @throws when the value is not a record or breaks any bound.
+ */
+export function validateSessionExtensions(input: unknown): void {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('session header extensions must be a record')
+  }
+  const extKeys = Object.keys(input)
+  if (extKeys.length > SESSION_EXTENSIONS_COUNT_MAX) {
+    throw new Error(`session header extensions must hold at most ${String(SESSION_EXTENSIONS_COUNT_MAX)} entries`)
+  }
+  for (const extKey of extKeys) {
+    if (extKey.length === 0 || extKey.length > SESSION_EXTENSIONS_KEY_MAX) {
+      throw new Error(`session header extensions key must be 1..${String(SESSION_EXTENSIONS_KEY_MAX)} characters`)
+    }
+    const extValue = (input as Record<string, unknown>)[extKey]
+    if (typeof extValue !== 'string') {
+      throw new Error('session header extensions values must be strings')
+    }
+    if (extValue.length > SESSION_EXTENSIONS_VALUE_MAX) {
+      throw new Error(`session header extensions value must not exceed ${String(SESSION_EXTENSIONS_VALUE_MAX)} characters`)
+    }
+  }
 }
 
 /**

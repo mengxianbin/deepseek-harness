@@ -22,9 +22,15 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
-import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, SessionSeq, validateSessionExtensions } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
-import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
+import {
+  hasExtensionsMemo,
+  readExtensions,
+  rememberExtensions,
+  SessionQueryError,
+  type SessionObservation,
+} from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -53,6 +59,8 @@ import type {
   SessionRenameValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SessionUpdateExtensionsRequest,
+  SessionUpdateExtensionsValue,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
   SessionRequestId,
@@ -366,6 +374,72 @@ export class SessionCommandController {
         {},
       )
     }
+  }
+
+  /**
+   * Merge extension key-values into one Session's extension area
+   * (handoff-archive-unify-1223 G1). The area's durable carrier is the
+   * `session/extensions` event appended here: every event carries the whole
+   * merged snapshot, so the newest one alone reconstructs the area, and the
+   * append is the same durable path every other session event rides. The fold
+   * result is seeded into the query service's read memo within this call, so
+   * `session.query` answers the write without opening a log.
+   *
+   * Shape validation runs the header's own validator on the patch and on the
+   * merged result — one source of bounds ({@link SESSION_EXTENSIONS_*}), no
+   * relaxation, no second copy. Deletion is not expressible: a caller can only
+   * overwrite keys.
+   * @param request - Session identity and the keys to overwrite.
+   * @returns the complete merged area and the event position that committed it.
+   * @throws {RemoteError} `session/not-found` for an unknown Session (through
+   * the shared resolve path), `session/extensions-invalid` when the patch or
+   * the merged area breaks the shape contract, and
+   * `session/extensions-unavailable` when the current area cannot be folded —
+   * merging from an incomplete view would drop keys written before a restart,
+   * so the write fails closed instead of guessing.
+   */
+  async updateExtensions(request: SessionUpdateExtensionsRequest): Promise<SessionUpdateExtensionsValue> {
+    const checkShape = (candidate: unknown): void => {
+      try {
+        validateSessionExtensions(candidate)
+      } catch (error) {
+        throw new RemoteError(
+          'session/extensions-invalid',
+          error instanceof Error ? error.message : String(error),
+          { sessionId: request.sessionId },
+        )
+      }
+    }
+    checkShape(request.extensions)
+    const agent = await this.resolveAgent(request.sessionId)
+    const session = agent.session
+    if (!hasExtensionsMemo(session.id)) {
+      // First write this process makes for the session: fold its log once so
+      // the merge starts from the complete area rather than the header's
+      // create-time values.
+      await this.ctx.sessionQuery.foldExtensions([session.id], { budget: 1 })
+      if (!hasExtensionsMemo(session.id)) {
+        throw new RemoteError(
+          'session/extensions-unavailable',
+          `session "${request.sessionId}" extension area could not be folded; refusing to merge from an incomplete view`,
+          { sessionId: request.sessionId },
+        )
+      }
+    }
+    const merged: Record<string, string> = { ...readExtensions(session.header), ...request.extensions }
+    checkShape(merged)
+    let committed: SessionEvent<'session/extensions'>
+    try {
+      committed = session.append('session/extensions', { extensions: merged }, { ignorable: true })
+    } catch (error) {
+      throw new RemoteError(
+        'gateway/internal',
+        `failed to record extension values for session "${request.sessionId}": ${String(error)}`,
+        {},
+      )
+    }
+    rememberExtensions(session.id, merged, committed.seq)
+    return { extensions: merged, seq: committed.seq }
   }
 
   /**

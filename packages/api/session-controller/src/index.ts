@@ -73,6 +73,8 @@ import type {
   SessionSearchValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SessionUpdateExtensionsRequest,
+  SessionUpdateExtensionsValue,
   SessionProjectionsRequest,
   SessionProjectionsValue,
   SessionUpdateQueueRequest,
@@ -679,6 +681,20 @@ export class SessionController extends TypertRemoteService {
   @Remote('rename')
   rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
     return this.commands.rename(request)
+  }
+
+  /**
+   * Merge extension key-values into one Session's extension area
+   * (handoff-archive-unify-1223 G1): overwrite the carried keys, leave every
+   * other key alone, commit the whole merged snapshot as a durable
+   * `session/extensions` event. In-process callers reach it as
+   * `ctx.sessionController.updateExtensions(...)`.
+   * @param request - Session identity and the keys to overwrite.
+   * @returns the complete merged area and the durable event position that committed it.
+   */
+  @Remote('updateExtensions')
+  updateExtensions(request: SessionUpdateExtensionsRequest): Promise<SessionUpdateExtensionsValue> {
+    return this.commands.updateExtensions(request)
   }
 
   /**

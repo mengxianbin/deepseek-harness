@@ -54,6 +54,8 @@
     "packages/client/ui-settings-general/tests/auto-build-journal-fanout.host.spec.ts",
     "packages/jobs/jobs-local/tests/spool.spec.ts",
     "packages/session-query/session-query/tests/routes.spec.ts",
+    "packages/session-query/session-query/tests/extensions.spec.ts",
+    "packages/session-query/session-query/tests/test-service.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/workflow/workflow-ptc/tests/setup.ts",
     "packages/settings/settings/tests/profile-composition.ts",

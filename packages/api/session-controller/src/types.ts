@@ -307,6 +307,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/queue-item-not-found': { readonly itemId: MessageId }
     'session/steer-unavailable': { readonly itemId: MessageId }
     'session/title-invalid': { readonly sessionId: SessionId }
+    /** The carried patch or the merged area breaks the shape contract; nothing was appended. */
+    'session/extensions-invalid': { readonly sessionId: SessionId }
+    /** The current area could not be folded, so a merge would drop keys; nothing was appended. */
+    'session/extensions-unavailable': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
     'subagent/not-found': {
@@ -447,6 +451,27 @@ export interface SessionRenameRequest {
 /** Normalized title and the durable event position that committed it. */
 export interface SessionRenameValue {
   readonly title: string
+  readonly seq: number
+}
+
+/**
+ * Request to merge extension key-values into one Session
+ * (handoff-archive-unify-1223 G1). Merge-only: the keys carried here are
+ * overwritten, every other key of the area is left alone, and the protocol
+ * offers no deletion — the shape contract is SessionHeader.extensions, so the
+ * protocol stays free of business vocabulary (session-ext-area-design-1217).
+ */
+export interface SessionUpdateExtensionsRequest {
+  readonly sessionId: SessionId
+  /** Keys to overwrite; the merge is applied on top of the current area. */
+  readonly extensions: Readonly<Record<string, string>>
+}
+
+/** The complete merged extension area and the durable event position that committed it. */
+export interface SessionUpdateExtensionsValue {
+  /** Whole area after the merge — header values plus every event-carried key. */
+  readonly extensions: Readonly<Record<string, string>>
+  /** Seq of the `session/extensions` event that committed the snapshot. */
   readonly seq: number
 }
 

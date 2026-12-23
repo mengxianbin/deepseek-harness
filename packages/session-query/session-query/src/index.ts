@@ -58,6 +58,13 @@ import {
 import { buildSessionEventSearchDocuments } from './documents.ts'
 import { registerSessionQueryRoute } from './routes.ts'
 import {
+  SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+  foldExtensionsFromEvents,
+  hasExtensionsMemo,
+  markExtensionsAbsent,
+  rememberExtensions,
+} from './extensions.ts'
+import {
   filterSessionEventDocuments,
   filterSessionResults,
   materializeSessionEventResultFilters,
@@ -88,6 +95,16 @@ export {
 } from './filters.ts'
 export { assertSessionHeadersCompatible } from './sources.ts'
 export type { SessionObservation, SessionObservationOptions } from './observation.ts'
+export {
+  SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+  foldExtensionsFromEvents,
+  hasExtensionsMemo,
+  markExtensionsAbsent,
+  readExtensions,
+  rememberExtensions,
+  resetExtensionsMemo,
+} from './extensions.ts'
+export type { ExtensionsFold } from './extensions.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -290,6 +307,53 @@ export abstract class SessionQueryEngine extends Service {
         ...title === undefined ? {} : { title },
       }
     }, signal)
+  }
+
+  /**
+   * Fold the durable `session/extensions` snapshot of each id into the shared
+   * read memo (handoff-archive-unify-1223 G1).
+   *
+   * Only ids the memo does not already answer for are read, and at most
+   * `budget` logs open per call: a restart's first full-list request pays for a
+   * bounded slice and later requests finish the rest, instead of one cold scan
+   * of the whole corpus. A completed scan without an event memoizes the
+   * absence (never read twice); a failed read memoizes nothing, so the row
+   * falls back to the header's create-time values and the next request
+   * retries — fail-closed toward "state missing", never toward a wrong value.
+   * @param sessionIds - ids to establish; duplicates fold once.
+   * @param options - `budget` of logs to open (default
+   * {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation.
+   * @returns how many ids this call folded.
+   */
+  async foldExtensions(
+    sessionIds: readonly SessionId[],
+    options: { readonly budget?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<number> {
+    const budget = options.budget ?? SESSION_QUERY_EXTENSIONS_FOLD_BUDGET
+    if (!Number.isSafeInteger(budget) || budget < 0) {
+      throw new SessionQueryError(
+        'session-query: extension fold budget must be a non-negative safe integer',
+        'SESSION_QUERY_INVALID_CONFIG',
+      )
+    }
+    const seen = new Set<SessionId>()
+    const candidates: SessionId[] = []
+    for (const sessionId of sessionIds) {
+      if (candidates.length >= budget) break
+      if (seen.has(sessionId)) continue
+      seen.add(sessionId)
+      if (hasExtensionsMemo(sessionId)) continue
+      candidates.push(sessionId)
+    }
+    if (candidates.length === 0) return 0
+    // One listing resolves every candidate (projectMany's own batching), so the
+    // slice costs one corpus listing rather than one per id.
+    const results = await this._corpus.projectMany(candidates, (source) => {
+      const fold = foldExtensionsFromEvents(source.events)
+      if (fold === undefined) markExtensionsAbsent(source.header.id)
+      else rememberExtensions(source.header.id, fold.extensions, fold.seq)
+    }, options.signal)
+    return results.filter(result => result.status === 'fulfilled').length
   }
 
   /**

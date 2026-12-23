@@ -9,6 +9,7 @@
     "packages/api/session-controller/tests/media-references.host.spec.ts",
     "packages/api/session-controller/tests/session-fork.host.spec.ts",
     "packages/api/session-controller/tests/session-rename.host.spec.ts",
+    "packages/api/session-controller/tests/session-update-extensions.host.spec.ts",
     "packages/api/session-controller/tests/test-remote.ts",
     "packages/api/terminal-controller/tests/retention.spec.ts",
     "packages/api/workspace-files/tests/changes.spec.ts",

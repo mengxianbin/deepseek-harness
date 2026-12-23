@@ -484,6 +484,19 @@ export interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /**
+   * Replaces the Session's caller-supplied extension key-values with the
+   * merged snapshot `extensions`: the writer folds the current view (the
+   * header's create-time values plus every earlier `session/extensions`
+   * event) with the keys the request carries, then appends the whole result —
+   * so the latest such event alone reconstructs the extension area, and a
+   * writer can only overwrite keys (deletion is not expressible). Log-only,
+   * never a surface message; readers fold it back over
+   * {@link SessionHeader.extensions}. Shape contract = SessionHeader.extensions
+   * (infrastructure owns only the shape, business layers own the keys and
+   * semantics — session-ext-area-design-1217, handoff-archive-unify-1223 G1).
+   */
+  'session/extensions': { extensions: Record<string, string> }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */
