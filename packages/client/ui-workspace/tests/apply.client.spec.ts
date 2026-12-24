@@ -776,6 +776,29 @@ describe('ui-workspace apply', () => {
       }
     })
 
+    it('a stalled seal check raises the confirmation instead of archiving (archive-timeout-confirm-1224)', async () => {
+      const { archiveSession, archive, confirm } = await gateBench(['stalled'])
+      // The seal-check route hangs until the request ceiling aborts it — the
+      // blind spot's exact shape (12-24 08:17:16 实测 = 14.7s abort → 静默直归),
+      // now answered by the upgraded confirmation with the timeout line.
+      vi.stubGlobal('fetch', vi.fn((_input: unknown, init?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => { reject(new Error('aborted by the ceiling')) })
+        })))
+      vi.useFakeTimers()
+      try {
+        archive.archiveSession(sid('stalled'))
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(archiveSession).not.toHaveBeenCalled()
+        expect(confirm.hooks.archiveRequest.getSnapshot()).toEqual({
+          sessionId: 'stalled', displayTitle: 'stalled', activity: [],
+          seal: { verdict: 'UNKNOWN', detail: 'gate-timeout' },
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('stale raises the one-line prompt; its action continues and writes the note', async () => {
       const { b, archiveSession, archive, confirm, toast } = await gateBench()
       const fetchMock = stubSealGate({
