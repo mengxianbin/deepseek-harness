@@ -250,7 +250,7 @@ describe('requestSealCheck (contract C1)', () => {
     expect(seals!.get(sid('ok'))).toEqual({ verdict: 'LEGACY' })
   })
 
-  it('aborts a stalled seal check at the request ceiling and fails open', async () => {
+  it('aborts a stalled seal check at the request ceiling and answers gate-timeout rows (archive-timeout-confirm-1224)', async () => {
     vi.useFakeTimers()
     try {
       const spy = warnSpy()
@@ -258,7 +258,7 @@ describe('requestSealCheck (contract C1)', () => {
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => { reject(new Error('aborted by the ceiling')) })
         })))
-      const pending = requestSealCheck([sid('one')])
+      const pending = requestSealCheck([sid('one'), sid('two')])
       let settled = false
       void pending.then(() => { settled = true })
       // The old 5s budget is retired (archive-stall-fix-1209): past it the
@@ -266,8 +266,15 @@ describe('requestSealCheck (contract C1)', () => {
       await vi.advanceTimersByTimeAsync(5_000)
       expect(settled).toBe(false)
       await vi.advanceTimersByTimeAsync(10_000)
-      expect(await pending).toBeNull()
-      expect(spy).toHaveBeenCalledWith('seal check rejected:', expect.any(Error))
+      // Ruling 2026-12-24 (「确认框 给出 超时提示…盲区问题就解决了」): the
+      // ceiling ANSWERS — one synthetic UNKNOWN/gate-timeout row per asked id,
+      // which the click chain turns into the confirmation instead of a quiet
+      // archive; non-timeout failures keep returning null (fail-open).
+      const seals = await pending
+      expect(seals).not.toBeNull()
+      expect(seals!.get(sid('one'))).toEqual({ verdict: 'UNKNOWN', detail: 'gate-timeout' })
+      expect(seals!.get(sid('two'))).toEqual({ verdict: 'UNKNOWN', detail: 'gate-timeout' })
+      expect(spy).toHaveBeenCalledWith('seal check timed out after 15000ms')
     } finally {
       vi.useRealTimers()
     }
@@ -332,6 +339,12 @@ describe('archiveOverrideRequest (contract C4 payload shapes)', () => {
   it('red → force with the verdict token and the trimmed reason', () => {
     expect(archiveOverrideRequest(sid('one'), { verdict: 'UNSEALED', detail: 'sentinel-pending' }, '  任务书授权强归  '))
       .toEqual({ ids: ['one'], mode: 'force', seal: 'sentinel-pending', reason: '任务书授权强归' })
+  })
+
+  it('a gate-timeout confirmation forces with the synthetic token, so the ledger audit names the timeout', () => {
+    expect(archiveOverrideRequest(sid('one'), { verdict: 'UNKNOWN', detail: 'gate-timeout' }, '  超时人工确认  '))
+      .toEqual({ ids: ['one'], mode: 'force', seal: 'gate-timeout', reason: '超时人工确认' })
+    expect(sealLedgerToken({ verdict: 'UNKNOWN', detail: 'gate-timeout' })).toBe('gate-timeout')
   })
 
   it('a blank reason stays absent — the server normalizes it to override:no-reason', () => {
