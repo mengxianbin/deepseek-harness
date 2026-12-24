@@ -543,14 +543,19 @@ function lastLinkedEvent(repositoryRoot: string, linkedRepo: string): 'dispatch'
 }
 
 /** One tree's failure account as this collector needs it: `undefined` when the
- * account file is missing, unreadable, or records neither a failed attempt nor
- * an in-flight one (`outcome ∉ {failed, building}` — fail-open: the plain
- * linked copy keeps the lamp); `failures: undefined` when the count itself is
- * malformed (blocks the `failed` copy but not `building`). */
+ * account file is missing, unreadable, or records neither a failed attempt,
+ * an in-flight one, nor a gate defer (`outcome ∉ {failed, building}` and no
+ * defer signature — fail-open: the plain linked copy keeps the lamp);
+ * `failures: undefined` when the count itself is malformed (blocks the
+ * `failed` copy but not `building`/`deferred`). The defer seat
+ * (autobuild-linked-leg-daily-1224 丙案, 复用既有字段) = `outcome:null` WITH
+ * the kept `lastFailedHead` — exactly the field pair linked-defer-fail-1219
+ * preserves on a defer; a null outcome without an anchor = never dispatched →
+ * no seat, as before. */
 function readLinkedAccount(
   repositoryRoot: string,
   linkedRepo: string,
-): { readonly failures: number | undefined; readonly outcome: string } | undefined {
+): { readonly failures: number | undefined; readonly outcome: string; readonly deferred: boolean } | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(join(repositoryRoot, STAMP_DIR, LINKED_STATE_FILE), 'utf8'))
@@ -567,11 +572,15 @@ function readLinkedAccount(
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
   const outcome: unknown = Reflect.get(entry, 'outcome')
   // `building` = the in-flight pre-claim (fire-preclaim-1207); `failed` = the
-  // terminal write. Anything else (ok/null/foreign) confirms no seat.
-  if (outcome !== 'failed' && outcome !== 'building') return undefined
+  // terminal write; `deferred` = the gate-defer signature above. Anything else
+  // (ok/null-without-anchor/foreign) confirms no seat.
+  const lastFailedHead: unknown = Reflect.get(entry, 'lastFailedHead')
+  const deferred = outcome === null && typeof lastFailedHead === 'string'
+  if (!deferred && outcome !== 'failed' && outcome !== 'building') return undefined
   const failures: unknown = Reflect.get(entry, 'failures')
   return {
     outcome,
+    deferred,
     failures: typeof failures === 'number' && Number.isInteger(failures) && failures >= 0 && Number.isSafeInteger(failures)
       ? failures
       : undefined,
@@ -586,10 +595,14 @@ function readLinkedAccount(
  * after it) → `building` — that also covers pre-fix accounts whose pre-claim
  * wrote `outcome=failed` before the run; a terminal `failed` line → `failed`
  * with the account count (journal evidence wins; the count trails by the
- * ms between the line and the account write); with no journal witness at all
- * the account alone stands — `building` reads as `building`, `failed` as
- * `failed`. Never guesses — an unconfirmed state falls back to the plain
- * linked copy.
+ * ms between the line and the account write); the gate-defer signature →
+ * `deferred` (autobuild-linked-leg-daily-1224 丙案 — checked BEFORE the journal
+ * witness: only the next dispatch's pre-claim or a terminal write can clear
+ * that signature, so no later event can contradict it, and the journal
+ * vocabulary does not recognize `-defer` lines anyway); with no journal
+ * witness at all the account alone stands — `building` reads as `building`,
+ * `failed` as `failed`. Never guesses — an unconfirmed state falls back to
+ * the plain linked copy.
  * @param repositoryRoot - Harness tree whose `.dsh-build` holds both files.
  * @param linkedRepo - The tree the lamp names (first drifted component).
  * @returns the confirmed pair, or `undefined` when nothing is confirmed.
@@ -597,6 +610,11 @@ function readLinkedAccount(
 export function readLinkedBuild(repositoryRoot: string, linkedRepo: string): LinkedBuildSeat | undefined {
   const account = readLinkedAccount(repositoryRoot, linkedRepo)
   if (account === undefined) return undefined
+  // deferred seat first: 「已排队等夜窗」 — the S3-defer scenario used to fall
+  // to the plain copy whose tail claims 「构建失败待修」 (a lie while the entry
+  // merely waits in the queue). deferred ≠ failed: the failure copy only comes
+  // from `linkedBuildFailures` below.
+  if (account.deferred) return { linkedBuild: 'deferred' }
   const event = lastLinkedEvent(repositoryRoot, linkedRepo)
   if (event === 'dispatch') return { linkedBuild: 'building' }
   if (event === 'closed') return undefined

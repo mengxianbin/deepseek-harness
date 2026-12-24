@@ -655,7 +655,7 @@ describe('Version button', () => {
   })
 
   it('keeps both new linked build copy seats machine-voiced in all shipped languages (linked-lamp-twostate-1111)', () => {
-    const keys = ['restart.signal.needBuild.linked.building', 'restart.signal.needBuild.linked.failed'] as const
+    const keys = ['restart.signal.needBuild.linked.building', 'restart.signal.needBuild.linked.failed', 'restart.signal.needBuild.linked.deferred'] as const
     for (const dict of [zh, en, ja, es, fr, de, ru, pt]) {
       for (const key of keys) {
         // The tree stays named; the failed seat also carries the count.
@@ -671,6 +671,31 @@ describe('Version button', () => {
       expect(zh[key]).not.toContain('linked 仓')
     }
     expect(zh['restart.signal.needBuild.linked.failed']).toContain('失败')
+    // deferred seat names the nightly window it waits on (autobuild-linked-leg-daily-1224 丙案).
+    expect(zh['restart.signal.needBuild.linked.deferred']).toContain('夜窗')
+  })
+
+  it('branches the DEFERRED seat to the queued-for-nightly copy, never the failure copy (autobuild-linked-leg-daily-1224 丙案)', () => {
+    const linkedRepo = 'D:/tech/dsh-web'
+    const deferred = en['restart.signal.needBuild.linked.deferred'].replace('{repo}', linkedRepo)
+    const failed = en['restart.signal.needBuild.linked.failed'].replace('{repo}', linkedRepo).replace('{n}', '9')
+    const plain = en['restart.signal.needBuild.linked'].replace('{repo}', linkedRepo)
+    // deferred 座位在场 → deferred 文案（双向断言：≠ failed 文案）。
+    const queued = restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'deferred' }, client: { state: 'OK' } })
+    expect(queued).toBe(deferred)
+    expect(queued).not.toBe(failed)
+    // failed 座位（带计数）→ failed 文案（另一向：≠ deferred 文案）。
+    const failing = restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'failed', linkedBuildFailures: 9 }, client: { state: 'OK' } })
+    expect(failing).toBe(failed)
+    expect(failing).not.toBe(deferred)
+    // 无座位 → plain（回落路径不变）。
+    expect(restartSignalCopy(base.t, { host: { state: 'NEED_BUILD', linkedRepo }, client: { state: 'OK' } })).toBe(plain)
+    // Render 面：deferred 行落在 host 轴上，且该行不含 failed 文案。
+    render(<VersionButton {...base} signal={{ host: { state: 'NEED_BUILD', linkedRepo, linkedBuild: 'deferred' }, client: { state: 'OK' } }} />)
+    const panel = openPanel()
+    const hostRow = panel.querySelector('[data-axis="host"]')?.textContent
+    expect(hostRow).toContain(deferred)
+    expect(hostRow).not.toContain(failed)
   })
 
   const LIT_CASES: readonly (readonly [string, RestartSignalView, string, string])[] = [
