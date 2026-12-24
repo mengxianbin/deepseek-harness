@@ -304,6 +304,10 @@ const BUILD_ALLOW_PATTERNS: readonly RegExp[] = [
   /^(?:\S+\/)?scripts\/build\.ts(?:\s|$)/,
   // tsx …/build.ts with any args (scripts/ and website/ both).
   /^(?:pnpm exec )?tsx \S*build\.ts(?:\s|$)/,
+  // node --experimental-transform-types …/build.ts with any args —
+  // treepeak-web-tsc-1222 b) 链入口去 tsx 化（ask q-round4-lever 按推荐
+  // 2026-12-24）：同一 build 面换 loader，freeze 豁免语义不变。
+  /^node --experimental-transform-types \S*build\.ts(?:\s|$)/,
   // pnpm|npm|yarn [flags] [run] build[:key…] — the whole segment must be the
   // build invocation (no `&&` tail: segments are already split).
   /^(?:pnpm|npm|yarn)\s+(?:--\S+\s+)*(?:run\s+)?build(?:[:\w.-]+)?(?:\s.*)?$/,

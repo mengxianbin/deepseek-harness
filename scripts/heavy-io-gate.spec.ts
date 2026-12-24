@@ -298,9 +298,11 @@ describe('heavy-io gate wiring', () => {
       // as the reverse assertion that the inner command never drifted. Two-checks
       // (spec `toBe` on the key + run-gates/ci-workflow structured reads) passed
       // for all five; `ci-workflow.ts` has no such reader (only the .spec does).
-      ['build:artifacts', 'tsx scripts/build.ts --scope artifacts'],
-      ['build:check', 'tsx scripts/build.ts --scope check'],
-      ['build:official', 'tsx scripts/build.ts --profile official'],
+      // treepeak-web-tsc-1222 b) 链入口去 tsx 化（ask q-round4-lever 按推荐 2026-12-24）：
+      // build.ts 入口面 tsx → node --experimental-transform-types（gate 外壳原样），inner 仍逐字钉。
+      ['build:artifacts', 'node --experimental-transform-types scripts/build.ts --scope artifacts'],
+      ['build:check', 'node --experimental-transform-types scripts/build.ts --scope check'],
+      ['build:official', 'node --experimental-transform-types scripts/build.ts --profile official'],
       ['build:web', 'pnpm --filter @deepseek-ai/dsh-web-frontend run build'],
       ['build:desktop', 'pnpm --filter @deepseek-ai/dsh-desktop run build'],
       // FORK dsh-local (heavy-gate-expand1-1103): these four were already gated
@@ -308,7 +310,7 @@ describe('heavy-io gate wiring', () => {
       // from fastlane-2s-1101) but never listed here, so the wiring count trailed
       // the package.json gated-key count. Listing them closes that gap with
       // assertions only — no script value changes.
-      ['build', 'tsx scripts/build.ts'],
+      ['build', 'node --experimental-transform-types scripts/build.ts'],
       ['lint', 'tsx scripts/compile-referenced-projects.ts host-contracts && npm run lint:contracts-ready'],
       ['lint:fix', 'tsx scripts/compile-referenced-projects.ts host-contracts && npm run lint:fix:contracts-ready'],
       // FORK dsh-local (queue-lightwait-1209, 2026-12-09): the two *-contracts-ready
@@ -377,7 +379,7 @@ describe('heavy-io gate wiring', () => {
 
     // The CI gate graph consumes these originals verbatim (ci-workflow/run-gates
     // contracts), so the gated entries must stay separate keys.
-    expect(packageScripts.typecheck).toBe('tsx scripts/build.ts --scope typecheck')
+    expect(packageScripts.typecheck).toBe('node --experimental-transform-types scripts/build.ts --scope typecheck')
     // heavy-test-split-1202 (2026-12-09): `test:coverage:partitioned` is now a
     // gate-wrapped key, so its original is pinned by the wiring list above
     // (reverse completeness) instead of by a bare-value assertion here; `test:gui`
