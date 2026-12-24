@@ -216,7 +216,7 @@ describe('CI workflow', () => {
     expect(hostSteps).toContain('node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -p tsconfig.host.json')
     expect(hostSteps.at(-1)).toBe('pnpm --filter @deepseek-ai/dsh-desktop run bundle')
     expect(scripts.scripts['build:lib:client']).toContain('tsc -b tsconfig.client.json')
-    expect(scripts.scripts.typecheck).toBe('tsx scripts/build.ts --scope typecheck')
+    expect(scripts.scripts.typecheck).toBe('node --experimental-transform-types scripts/build.ts --scope typecheck')
   })
 
   it('node-24-web-snapshot installs browsers over HTTPS archives while the build output downloads', () => {

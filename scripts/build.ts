@@ -12,7 +12,7 @@
  * between quanta, peak table on stdout, so no single hold reaches the floor-tier kill window.
  */
 
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
@@ -126,7 +126,12 @@ export function buildGates(
   const env = { ...environment }
   const gates: Gate[] = []
   if (scope === 'complete' || scope === 'artifacts' || scope === 'shard') {
-    gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], [], env))
+    // Serialise the native addon behind Typert (treepeak-web-tsc-1222 ①,
+    // ask q-batch3-lever 按推荐 2026-12-24): the two were chain heads that
+    // overlapped, and their transition ticks were the measured full-run peak
+    // floor (195↔363 MB tree RSS). Typert-first keeps the frame tick at the
+    // chain-only floor; host-src already needs both.
+    gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], ['host-typert'], env))
     let hostBundleLast = 'host-src'
     let clientBundleLast = 'client-src'
     for (const step of libraryBuildSteps(root, 'all')) {
@@ -165,7 +170,7 @@ export function buildGates(
         gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
       }
     }
-    gates.push(pnpmGate('web', 'Web build', ['run', 'build:web'], [clientBundleLast], env))
+    gates.push(viteWebGate(root, [clientBundleLast], env))
   }
   if (scope === 'typecheck') {
     for (const step of contractSteps(root, 'all')) gates.push(libraryGate(step, step.needs, env))
@@ -227,6 +232,43 @@ function pnpmGate(
 ): Gate {
   const [command, ...prefix] = pnpmCommand()
   return { id, label, displayCommand: `pnpm ${args.join(' ')}`, command, args: [...prefix, ...args], needs: [...needs], env }
+}
+
+/**
+ * Web build gate (treepeak-web-tsc-1222): spawn vite itself instead of the
+ * legacy `pnpm run build:web` → inner gate → `pnpm --filter` → build-stamp
+ * chain. Under the artifacts scope build-stamp is a pure passthrough
+ * (`STAMP_ACTIVE=1`; its begin/end bookkeeping belongs to this process), so
+ * that chain only stacked pnpm / tsx loader memory on the miss path — the four
+ * wrappers measured 494.8 MB of the 1836.1 MB web peak in the 2026-12-20
+ * profile. vite resolves its config from the positional root, and nothing it
+ * reads is pnpm-injected (`npm_*` entries or the `.bin` PATH): the DSH_CLIENT_*
+ * defines ride this gate's environment exactly as they rode the pnpm chain.
+ * @param root - Repository root containing `apps/web`.
+ * @param needs - Gate ids that must settle before the web build starts.
+ * @param env - Environment overlay applied to this step; a parent value mapped to `undefined` is removed.
+ * @returns The web gate running vite under this process's Node.
+ * @throws If no installed vite bin exists in the workspace.
+ */
+function viteWebGate(
+  root: string,
+  needs: readonly string[],
+  env: Record<string, string | undefined>,
+): Gate {
+  const bin = [
+    resolve(root, 'apps/web/node_modules/vite/bin/vite.js'),
+    resolve(root, 'node_modules/vite/bin/vite.js'),
+  ].find(candidate => existsSync(candidate))
+  if (bin === undefined) throw new Error('web gate: vite bin missing (apps/web/node_modules/vite or node_modules/vite); run pnpm install')
+  return {
+    id: 'web',
+    label: 'Web build',
+    displayCommand: 'vite build apps/web',
+    command: process.execPath,
+    args: [bin, 'build', resolve(root, 'apps/web')],
+    needs: [...needs],
+    env,
+  }
 }
 
 /**

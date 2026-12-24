@@ -157,16 +157,18 @@ function compilerStep(
 }
 
 // Typert reads workspace packages only from source (generate-typert.ts
-// rejects build outputs), so it needs no compiled package. It runs under tsx's
-// ESM hook rather than through `pnpm exec`, whose startup would lengthen the
-// critical path before package compilation.
+// rejects build outputs), so it needs no compiled package. It runs under
+// Node's native type transformation rather than tsx's ESM hook: the tsx
+// preflight frame was the measured full-run peak in the 2026-12-24 lease
+// retest (1077–1122 MB top), and the swap removes that overhead without
+// changing what runs (batch2, treepeak-web-tsc-1222 q1 推荐序).
 function typertStep(): LibraryStep {
   return {
     id: 'host-typert',
     label: 'Host Typert',
-    displayCommand: 'tsx scripts/generate-typert.ts',
+    displayCommand: 'node --experimental-transform-types scripts/generate-typert.ts',
     command: process.execPath,
-    args: ['--import', import.meta.resolve('tsx/esm'), fileURLToPath(new URL('generate-typert.ts', import.meta.url))],
+    args: ['--experimental-transform-types', fileURLToPath(new URL('generate-typert.ts', import.meta.url))],
     needs: [],
   }
 }
