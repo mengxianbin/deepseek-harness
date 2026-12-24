@@ -37,6 +37,14 @@ export interface HeavyIoQueueEntry {
   readonly registeredAt: string
   readonly command: string
   /**
+   * 身份票（heavyio-priority-ticket-1223）：登记时闸环境 `DSH_HEAVY_IO_STREAM`
+   * 在场（非空）即带票 —— P4 选举谓词**认票、不认命令字面**（改前
+   * `cmd.includes('build:artifacts')` 在入口改造 `58481fc2c9` 后打空：全史命中
+   * 0 条、`jump` 0 条）。缺/空 = 无票 = 普通排队；⛔ 选举只读「在场性」，
+   * 不读票值、不比对任何命令字符串。
+   */
+  readonly ticket?: string
+  /**
    * Observation only (session-row-redesign-1202 §七): the DSH session that
    * registered this waiter, copied from `DSH_SESSION_ID` at registration.
    * Absent when the variable is unset (empty counts as unset) — fail-soft,
@@ -99,13 +107,15 @@ function isQueueEntry(value: unknown): value is HeavyIoQueueEntry {
 /**
  * Register this process as one queue waiter.
  * @param directory - Queue directory (created if needed).
- * @param fields - Stream identity and the gated command for audit.
+ * @param fields - Stream identity, the gated command for audit, and the
+ *   optional identity ticket (`DSH_HEAVY_IO_STREAM` in the gate env — absent
+ *   or empty means no ticket, i.e. an ordinary waiter).
  * @returns the entry id, or undefined when registration failed (fail-open:
  *   the caller then falls back to the plain arrival race).
  */
 export async function registerQueueEntry(
   directory: string,
-  fields: { streamId: string; command: string },
+  fields: { streamId: string; command: string; ticket?: string },
 ): Promise<string | undefined> {
   try {
     await mkdir(directory, { recursive: true })
@@ -122,6 +132,9 @@ export async function registerQueueEntry(
       seq,
       registeredAt: new Date().toISOString(),
       command: fields.command,
+      // 身份票（heavyio-priority-ticket-1223）：在场即写、缺/空即省（与 sessionId
+      // 同口径，绝不产生「空票」）——选举侧只读在场性，不读票值。
+      ...(fields.ticket !== undefined && fields.ticket !== '' ? { ticket: fields.ticket } : {}),
       ...(observedSessionId !== undefined && observedSessionId !== '' ? { sessionId: observedSessionId } : {}),
     }
     await writeFile(join(directory, `${entryId}.json`), JSON.stringify(entry))
@@ -215,19 +228,25 @@ export function pickQueueHead(
 }
 
 /**
- * 欠构建产物腿的优先判定（heavy-io-timeslice-1220 §3.7，**D1=A 推翻「无优先级
- * 插队」定稿**，T2 授权 = ask 回执 `d1-priority` note「Q12 A」，2026-12-20）。
+ * 欠构建产物腿的优先判定 —— **认身份票，不认命令字面**（heavy-io-timeslice-1220
+ * §3.7 的 D1=A 原意；heavyio-priority-ticket-1223 修的是字面口径打空）。
  *
- * 口径 = 命令含 `build:artifacts`。executor 现行是**两腿合一过闸**
- * （`DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts && pnpm run build:check-split'`），
- * 所以整条欠构建构建一次性插队；分腿拆分不在本期范围（如实记，不装作只插前腿）。
- * ⛔ 不存在无留痕的优先通道：胜出方在闸侧必记 `jump` 行（判据 5，一条 grep
- * 可列出当日全部插队，沿 `#passthrough-audit-1124` 口径）。
- * @param command - The gated command of a queue entry.
- * @returns true when this entry is the欠构建产物腿优先类.
+ * 为什么改：原口径是 `command.includes('build:artifacts')`，而 executor 入口在
+ * `58481fc2c9`（2026-12-23）改成 `build:artifacts:shard` 分片腿 —— 字面全史命中
+ * **0 条**、`jump` **0 条**（对照 `acquire` 全史 3 万+ 条），优先类自 2026-12-21
+ * 上线起从未命中执行者的产物腿。⛔ 反例明令禁止再往谓词里追加 `scripts/build.ts`
+ * / `pnpm build` 之类字面打补丁（打地鼠），也禁止把优先类扩到非构建命令。
+ *
+ * 现口径 = entry 带票（闸环境 `DSH_HEAVY_IO_STREAM` 在场）即优先类。票由 executor
+ * 只对**两条构建腿**注入（`auto-build-exec.ts` 自建腿 + linked 欠建腿，各一次），
+ * 故优先类 = 执行者的欠构建构建；票值不参与判定，只看在场性（缺/空 = 无票）。
+ * ⛔ 不存在无留痕的优先通道：胜出方在闸侧必记 `jump` 行，`reason=欠构建产物腿`
+ * 与 `bypassed` 字段沿 #passthrough-audit-1124 口径**一字不改**。
+ * @param entry - One live queue entry.
+ * @returns true when this entry carries the identity ticket (优先类).
  */
-export function isPriorityArtifactsCommand(command: string): boolean {
-  return command.includes('build:artifacts')
+export function isPriorityTicketedEntry(entry: HeavyIoQueueEntry): boolean {
+  return entry.ticket !== undefined && entry.ticket !== ''
 }
 
 /** Fair-queue head plus the priority-insert account when one happened. */

@@ -104,7 +104,7 @@ import type { StagePlan, StageSpec } from './heavy-io-stage-plan.ts'
 import { freezeExemption, freezeStatePath, readFreezeState } from './heavy-io-freeze.ts'
 import {
   electHead,
-  isPriorityArtifactsCommand,
+  isPriorityTicketedEntry,
   listQueueEntries,
   markServed,
   queueDirectory,
@@ -155,6 +155,20 @@ function resolveStreamId(env: NodeJS.ProcessEnv, options: HeavyIoGateOptions): s
   const candidates = [options.streamId, env.DSH_HEAVY_IO_STREAM, env.DSH_SESSION_ID]
   const explicit = candidates.find(value => value !== undefined && value !== '')
   return explicit ?? `pid-${String(process.pid)}`
+}
+
+/**
+ * 身份票（heavyio-priority-ticket-1223）：闸环境 `DSH_HEAVY_IO_STREAM` 在场（非空）
+ * 即持票 → 队 entry 带 `ticket` → P4 选举谓词 `isPriorityTicketedEntry` 认票得优先类。
+ * 与 `resolveStreamId` 读**同一个变量、两种读法**：那边取值当流 ID（P2 票粒度），
+ * 这边只取**在场性**当优先类凭据 —— 票值本身仍不参与判定。空串 = 未设 = 无票
+ * （与「绝不产生空票」同口径）。executor 是本仓唯一注入方（自建腿 + linked 腿各一次）。
+ * @param env - Environment of this process.
+ * @returns the ticket value, or undefined when no identity ticket was injected.
+ */
+function resolveTicket(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.DSH_HEAVY_IO_STREAM
+  return raw !== undefined && raw !== '' ? raw : undefined
 }
 // 纯排队（2026-11-12 定稿）：waiters queue without a bound. The former 45 min
 // wait bound + fail-open let a waiter race a live holder (observed 2026-11-12
@@ -1699,7 +1713,7 @@ async function waitForHeavyIoLock(
   const nudgeMs = Number.isFinite(nudgeRaw) && nudgeRaw >= 0 ? nudgeRaw : DEFAULT_NUDGE_HOLD_MS
   const streamId = resolveStreamId(env, options)
   const queueDir = queueDirectory(env, directory)
-  const entryId = await registerQueueEntry(queueDir, { streamId, command })
+  const entryId = await registerQueueEntry(queueDir, { streamId, command, ticket: resolveTicket(env) })
   const nudgedHolders = new Set<number>()
   const startedAt = Date.now()
   let waitingLoggedAt = 0
@@ -1726,13 +1740,15 @@ async function waitForHeavyIoLock(
     // no entryId / unreadable queue = "always head" = the arrival race.
     // P4（heavy-io-timeslice-1220，D1=A）：欠构建产物腿在队时优先得头名，
     // 胜出方记 `jump` 留痕（判据 5：一条 grep 列出当日全部插队）。
+    // heavyio-priority-ticket-1223 起谓词**认票不认字面**：优先类 = entry 带
+    // 身份票（`DSH_HEAVY_IO_STREAM` 在场），命令字符串不参与判定。
     let isHead = true
     let jump: { bypassed: number; fairEntryId: string } | undefined
     if (entryId !== undefined) {
       const election = electHead(
         await listQueueEntries(queueDir),
         await readLastServed(queueDir),
-        entry => isPriorityArtifactsCommand(entry.command),
+        isPriorityTicketedEntry,
       )
       isHead = election.head === undefined || election.head.entryId === entryId
       jump = election.jump

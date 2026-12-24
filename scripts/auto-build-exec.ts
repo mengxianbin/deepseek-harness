@@ -145,6 +145,15 @@ const LINKED_JOURNAL_TAIL_CHARS = 1500
  */
 const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts:shard && pnpm run build:check-split'
 
+/**
+ * 身份票（heavyio-priority-ticket-1223）：executor 给**自建腿**与 **linked 腿**的
+ * spawn env 注入 `DSH_HEAVY_IO_STREAM` —— 闸据此把该腿登记成带票 entry，P4 选举
+ * 谓词认票得优先类（欠构建产物腿原意，D1=A）。两腿各注入一次 ⇒
+ * `grep -c DSH_HEAVY_IO_STREAM scripts/auto-build-exec.ts` ≥ 2。
+ * ⛔ 不往命令字面里加任何 build 字面：谓词不认字面，认票。
+ */
+const AUTO_BUILD_STREAM_TICKET = 'auto-build-exec'
+
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000
 
@@ -809,7 +818,9 @@ async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
     // it (false BUILD_FAILED). Unwritable stamp dir degrades to 'ignore'.
     stdio: capture === undefined ? 'ignore' : ['ignore', capture.stdoutFd, capture.stderrFd],
     windowsHide: true,
-    env: process.env,
+    // 身份票注入（自建腿，heavyio-priority-ticket-1223）：闸据此把本腿登记为
+    // 带票 entry → P4 选举谓词认票得优先类（跳过公平轮转的排队顺位）。
+    env: { ...process.env, DSH_HEAVY_IO_STREAM: AUTO_BUILD_STREAM_TICKET },
     cwd: o.repositoryRoot,
   }
   o.journal(`dispatch reason=${reason} cmd=${command}`)
@@ -1009,7 +1020,13 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
     o.journal(`linked-build repo=${repo} reason=linked-drift`)
     o.say(`auto-build-exec: linked-build repo=${repo}`)
 
-    const result = await o.runCaptured(linkedCommandLine(o), { cwd: repo })
+    // 身份票注入（linked 腿 = 欠建腿，heavyio-priority-ticket-1223）：与自建腿
+    // 同票，闸据此把 linked 构建也登记为带票 entry → P4 优先类（只治排队顺位，
+    // 不改 linked 腿的命令形态 / defer-skip / 灯文案 —— 那些归 1224）。
+    const result = await o.runCaptured(linkedCommandLine(o), {
+      cwd: repo,
+      env: { ...process.env, DSH_HEAVY_IO_STREAM: AUTO_BUILD_STREAM_TICKET },
+    })
     if (result.code !== 0) {
       // Gate defer (linked-defer-fail-1219): the heavy-io gate QUEUED this build
       // for the nightly window instead of running it — a benign deferral, so it is
