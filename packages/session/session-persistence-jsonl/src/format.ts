@@ -28,6 +28,7 @@ import { assertV4RowAdmission, assertReleasedV4Relationships } from '@deepseek-a
 import {
   SessionFormatUnsupportedError,
   sessionFormatVersionRefusal,
+  sliceGap,
   type SessionStorageMetadata,
 } from '@deepseek-ai/dsh-session-persistence'
 
@@ -542,5 +543,50 @@ export function scanLog(buffer: Buffer): SessionLogScan {
   if (headerEnd === -1) throw new Error('empty or header-less session log')
   const scanner = new SessionLogScanner(buffer.subarray(0, headerEnd + 1))
   scanner.write(buffer.subarray(headerEnd + 1))
+  return scanner.finish()
+}
+
+/**
+ * Upper bound for one synchronous scanner feed inside the read path
+ * (B批 = 读循环内行级让位, §四 B; zero contract — feed order unchanged).
+ */
+const SLICE_BYTE_CAP = 262144
+
+/**
+ * Feed one plaintext buffer to a scanner in byte-capped slices under the
+ * A案 trickle budget (SLICE_WORK_BUDGET_MS work / SLICE_GAP_MS real gap).
+ * The scanner writer is chunk-safe (it buffers partial lines across writes),
+ * so arbitrary slicing yields byte-identical scan results.
+ * @param scanner - log scanner consuming plaintext bytes.
+ * @param chunk - plaintext bytes (Buffer views are sliced without copying).
+ * @param signal - abort signal (checked across gaps; rejects with its reason).
+ * @returns when every byte has been fed.
+ */
+export async function writeSliced(
+  scanner: SessionLogScanner,
+  chunk: Buffer,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (let at = 0; at < chunk.length; at += SLICE_BYTE_CAP) {
+    if (signal?.aborted) throw signal.reason
+    scanner.write(chunk.subarray(at, Math.min(at + SLICE_BYTE_CAP, chunk.length)))
+    await sliceGap(signal)
+  }
+}
+
+/**
+ * Scan one plaintext log buffer with the whole operation yielded under the
+ * A案 trickle budget: header first (fed via the constructor, never sliced),
+ * then chunk-safe byte-sliced writes of the remainder. Output is identical
+ * to {@link scanLog} (same bytes fed in the same order).
+ * @param buffer - raw log bytes (header line first).
+ * @param signal - abort signal (checked across gaps).
+ * @returns the same result shape as {@link scanLog}.
+ */
+export async function scanLogSliced(buffer: Buffer, signal?: AbortSignal): Promise<SessionLogScan> {
+  const headerEnd = buffer.indexOf(0x0A)
+  if (headerEnd === -1) throw new Error('empty or header-less session log')
+  const scanner = new SessionLogScanner(buffer.subarray(0, headerEnd + 1))
+  await writeSliced(scanner, buffer.subarray(headerEnd + 1), signal)
   return scanner.finish()
 }

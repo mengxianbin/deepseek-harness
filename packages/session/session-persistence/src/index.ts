@@ -54,7 +54,10 @@ export {
   assertVersion,
   materializeAppendBatch,
   materializeCreateHeader,
+  SLICE_WORK_BUDGET_MS,
+  sliceGap,
   validateStoredEvents,
+  validateStoredEventsSliced,
 } from './storage-contract.ts'
 
 /**

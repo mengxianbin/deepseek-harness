@@ -5,6 +5,7 @@
  * @module @deepseek-ai/dsh-session-persistence/storage-contract
  */
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   adoptSessionEvent,
   KNOWN_SESSION_EVENT_TYPES,
@@ -53,6 +54,49 @@ export function assertVersion(
 }
 
 /**
+ * Refuse a stored event whose type this build does not know, plus the one
+ * retired shape hiding under a known type (shared by the sync and sliced
+ * validators).
+ */
+function assertStoredEventVocabulary(
+  meta: SessionHeader,
+  event: SessionEvent,
+  location: SessionLocation | undefined,
+): void {
+  if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable !== true) {
+    throw unsupported(
+      `session "${meta.id}" contains event type "${event.type}" (seq ${event.seq}) unknown to this harness and not marked ignorable; refusing to interpret the log — it was likely written by a newer harness`,
+      location,
+    )
+  }
+  // The one retired shape hiding under a known type: the removed delta codec's
+  // full-header "fallback" reason. Everything else retired was a whole type.
+  if (event.type === 'request/header') {
+    const data: unknown = event.data
+    if (typeof data === 'object' && data !== null
+      && (data as Record<string, unknown>)['reason'] === 'fallback') {
+      throw unsupported(
+        `session "${meta.id}" contains a request/header event (seq ${event.seq}) with the unsupported legacy reason "fallback"; refusing to interpret the log — it was written by a retired pre-release harness`,
+        location,
+      )
+    }
+  }
+}
+
+/** Adopt one event under the corruption wrapper (shared by the sync and sliced validators). */
+function adoptStoredEvent(meta: SessionHeader, event: SessionEvent): SessionEvent {
+  try {
+    return adoptSessionEvent(event)
+  } catch (error: unknown) {
+    if (error instanceof SessionFormatUnsupportedError) throw error
+    throw new SessionPersistenceCorruptionError(
+      `stored session "${meta.id}" failed validation: ${String(error)}`,
+      { cause: error },
+    )
+  }
+}
+
+/**
  * Validate one exclusively owned stored event array in place: adopt each
  * record (validating and freezing it) and refuse any event type this build
  * does not know, unless its writer marked it `ignorable: true` — silently
@@ -71,34 +115,54 @@ export function validateStoredEvents(
   events: SessionEvent[],
   location?: SessionLocation,
 ): SessionEvent[] {
+  for (const event of events) assertStoredEventVocabulary(meta, event, location)
+  for (const [index, event] of events.entries()) events[index] = adoptStoredEvent(meta, event)
+  return events
+}
+
+/** restart-frame-lag 批2 (B案) slice doctrine: one slice's work budget before a real timer gap (A案 trickle 同款 10ms/30ms). */
+export const SLICE_WORK_BUDGET_MS = 10
+
+const SLICE_GAP_MS = 30
+
+/** One real timer gap between budgeted slices; abort-aware. */
+export async function sliceGap(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  await sleep(SLICE_GAP_MS)
+}
+
+/**
+ * {@link validateStoredEvents} with line-level yielding: identical result and
+ * error vocabulary, but a real timer gap lands whenever a slice runs the work
+ * budget, so a boot-time cold read cannot pin the event loop (restart-frame-lag 批2).
+ * @param meta - the stored header the events belong to.
+ * @param events - exclusively owned decoded events; validated in place.
+ * @param location - the backend's artifact location for refusals, when one exists.
+ * @param signal - optional cancellation checked at every gap.
+ * @returns the same array, validated and frozen.
+ * @throws {SessionFormatUnsupportedError} for unknown event types.
+ * @throws {SessionPersistenceCorruptionError} for records that fail validation.
+ */
+export async function validateStoredEventsSliced(
+  meta: SessionHeader,
+  events: SessionEvent[],
+  location?: SessionLocation,
+  signal?: AbortSignal,
+): Promise<SessionEvent[]> {
+  let sliceStart = performance.now()
   for (const event of events) {
-    if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable !== true) {
-      throw unsupported(
-        `session "${meta.id}" contains event type "${event.type}" (seq ${event.seq}) unknown to this harness and not marked ignorable; refusing to interpret the log — it was likely written by a newer harness`,
-        location,
-      )
-    }
-    // The one retired shape hiding under a known type: the removed delta codec's
-    // full-header "fallback" reason. Everything else retired was a whole type.
-    if (event.type === 'request/header') {
-      const data: unknown = event.data
-      if (typeof data === 'object' && data !== null
-        && (data as Record<string, unknown>)['reason'] === 'fallback') {
-        throw unsupported(
-          `session "${meta.id}" contains a request/header event (seq ${event.seq}) with the unsupported legacy reason "fallback"; refusing to interpret the log — it was written by a retired pre-release harness`,
-          location,
-        )
-      }
+    assertStoredEventVocabulary(meta, event, location)
+    if (performance.now() - sliceStart >= SLICE_WORK_BUDGET_MS) {
+      await sliceGap(signal)
+      sliceStart = performance.now()
     }
   }
-  try {
-    for (const [index, event] of events.entries()) events[index] = adoptSessionEvent(event)
-  } catch (error: unknown) {
-    if (error instanceof SessionFormatUnsupportedError) throw error
-    throw new SessionPersistenceCorruptionError(
-      `stored session "${meta.id}" failed validation: ${String(error)}`,
-      { cause: error },
-    )
+  for (const [index, event] of events.entries()) {
+    events[index] = adoptStoredEvent(meta, event)
+    if (performance.now() - sliceStart >= SLICE_WORK_BUDGET_MS) {
+      await sliceGap(signal)
+      sliceStart = performance.now()
+    }
   }
   return events
 }
