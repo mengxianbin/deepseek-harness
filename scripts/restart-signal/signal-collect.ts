@@ -41,9 +41,11 @@ import {
   RESTART_SIGNAL_RUNTIME_SCHEMA,
   RESTART_SIGNAL_STATE_FILE,
   RESTART_SIGNAL_STATE_SCHEMA,
+  collectPipelineSeats,
   combineHostFace,
   judgeRestartSignal,
   readBuildStartCaptureTime,
+  type RestartSignalInputs,
   type RestartSignalJudgment,
 } from '../../packages/client/ui-settings-general/src/restart-signal.ts'
 import {
@@ -671,14 +673,20 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const configAction = movedParts.length > 0 ? classifyConfigParts(movedParts) : undefined
   const configLoadFailed = probeMovedConfig(movedParts)
   if (fresh.state === 'INIT') {
+    // One inputs object feeds both the judgment and the pipeline seat
+    // (version-lamp-selfconsistency-1224) — 同源 by construction.
+    const initInputs: RestartSignalInputs = {
+      runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
+      currentHostFace: undefined, currentClientFace: undefined,
+      buildRefused, buildMissed,
+    }
     return {
       collectedAt: nowIso,
       repositoryRoot,
-      judgment: attachFacts(judgeRestartSignal({
-        runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
-        currentHostFace: undefined, currentClientFace: undefined,
-        buildRefused, buildMissed,
-      }), { currentHostFace: undefined, configStamp }),
+      judgment: {
+        ...attachFacts(judgeRestartSignal(initInputs), { currentHostFace: undefined, configStamp }),
+        pipeline: collectPipelineSeats(initInputs, { collectedAt: nowIso }),
+      },
     }
   }
   // The stamp gather serves BOTH axes: a component carrying only a client-face
@@ -738,13 +746,18 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
     currentHostFace = undefined
     currentClientFace = undefined
   }
-  const judgment = attachLinkedBuild(attachFacts(judgeRestartSignal({
+  // One inputs object feeds both the judgment and the pipeline seat
+  // (version-lamp-selfconsistency-1224) — 同源 by construction: the panel's
+  // conditions read exactly the operands the lamp judged on.
+  const inputs: RestartSignalInputs = {
     runtime, fresh, configStamp, buildingFaces, buildingStartedAt, failed,
     currentHostFace, currentClientFace, ownFaceMoved, linkedRepos,
     buildRefused, buildMissed,
     ...(configLoadFailed === undefined ? {} : { configLoadFailed }),
     ...(configAction === undefined ? {} : { configAction }),
-  }), { currentHostFace, configStamp, ownFaceMoved }), repositoryRoot)
+  }
+  const judgment = attachLinkedBuild(attachFacts(judgeRestartSignal(inputs),
+    { currentHostFace, configStamp, ownFaceMoved }), repositoryRoot)
   // Display seats, attached post-judge — never judgment inputs: the served
   // build identity the browser merges against its own baked identity, the
   // version label, and the configuration-load receipt. Each leg fails soft to
@@ -754,6 +767,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
   const effectiveVersion = collectEffectiveVersion(runtime, repositoryRoot)
   const buildVersion = collectBuildVersion(fresh, repositoryRoot)
   const configLoad = buildConfigLoadSeat(configStamp, runtime, movedParts, configLoadFailed)
+  const pipeline = collectPipelineSeats(inputs, { collectedAt: nowIso })
   return {
     collectedAt: nowIso,
     repositoryRoot,
@@ -764,6 +778,7 @@ export async function computeJudgment(options: CollectRunOptions = {}): Promise<
       ...(effectiveVersion === undefined ? {} : { effectiveVersion }),
       ...(buildVersion === undefined ? {} : { buildVersion }),
       configLoad,
+      pipeline,
     },
   }
 }

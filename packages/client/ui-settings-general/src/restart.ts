@@ -220,6 +220,14 @@ export interface RestartSignalView {
    * absent when the collector could not compute it (an INIT run or an old
    * runtime capture without config parts) — the receipt row hides. */
   readonly configLoad?: RestartConfigLoad
+  /** The pipeline display seat (version-lamp-selfconsistency-1224, 乙案): both
+   * axes' judgment operands — node display values plus every condition's
+   * current truth — attached post-judge by the collector from the SAME inputs
+   * the judgment consumed (同源). Display only: no judgment reads it back, and
+   * the version numbers it sits beside stay display seats too (号不参与判定).
+   * Absent on a pre-pipeline collector or a malformed body (fail-soft — the
+   * panel then hides the whole pipeline section instead of guessing). */
+  readonly pipeline?: RestartPipeline
 }
 
 /** The two optional seats {@link resolveLinkedBuildSeat} adjudicates as one pair. */
@@ -379,6 +387,182 @@ export function resolveVersion(value: unknown): RestartVersionLabel | undefined 
   return { branch, time, hash, dirty }
 }
 
+/** One pipeline node's display values: the hash it shows plus the instant it
+ * froze (display only — 时间只给人读, never a judgment input). The panel prints
+ * the hash's first eight characters with a local `YYMMDD.HHMMSS` stamp. */
+export interface RestartPipelineNode {
+  /** The full stamp/hash behind the node (the panel truncates to 8 for display). */
+  readonly hash: string
+  /** The instant this node froze (ISO 8601); absent when the source carries none. */
+  readonly at?: string
+}
+
+/** The host pipeline's condition truths — one boolean per judge operand,
+ * evaluated independently (post-judge display data, never read back). */
+export interface RestartPipelineHostConditions {
+  readonly building: boolean
+  readonly 'fresh-missing': boolean
+  readonly 'build-failed': boolean
+  readonly 'stamps-unavailable': boolean
+  readonly 'source-moved': boolean
+  readonly 'config-moved': boolean
+  readonly 'runtime-moved': boolean
+  readonly agree: boolean
+}
+
+/** The client pipeline's SERVER-side condition truths (the browser half —
+ * `baked-mismatch` — is the page's own and never rides this wire). */
+export interface RestartPipelineClientConditions {
+  readonly building: boolean
+  readonly 'fresh-missing': boolean
+  readonly 'build-failed': boolean
+  readonly 'baseline-missing': boolean
+  readonly 'stamps-unavailable': boolean
+  readonly 'source-moved': boolean
+  readonly agree: boolean
+}
+
+/** The host axis's pipeline seat: four nodes (current / baseline / runtime /
+ * config) plus its eight conditions. A node the source could not fill (no
+ * stamp, no baseline) is absent — the panel prints `—` rather than guessing. */
+export interface RestartPipelineHost {
+  readonly nodes: {
+    readonly current?: RestartPipelineNode
+    readonly baseline?: RestartPipelineNode
+    readonly runtime?: RestartPipelineNode
+    readonly config?: RestartPipelineNode
+  }
+  readonly conditions: RestartPipelineHostConditions
+}
+
+/** The client axis's pipeline seat: the two server-side nodes (current /
+ * baseline) plus its seven conditions, and — when any in-scope repository
+ * never built a client face — the `ABSENT` repositories whose lamp impact is
+ * zero but whose status is 不可得 / 不适用 (the panel says so instead of
+ * folding them into a silent OK). The browser half's nodes (page baked-in,
+ * served release) are assembled by the page from its own identity and the
+ * `release` seat. */
+export interface RestartPipelineClient {
+  readonly nodes: {
+    readonly current?: RestartPipelineNode
+    readonly baseline?: RestartPipelineNode
+  }
+  readonly conditions: RestartPipelineClientConditions
+  /** Repositories whose manifest carries `clientFaceHash=null` (folded
+   * `ABSENT` on both sides of the comparison). Non-empty rides; an empty set
+   * is omitted so the panel's ABSENT block only appears where it is true. */
+  readonly absent?: readonly string[]
+}
+
+/** Both axes' pipeline display seat (version-lamp-selfconsistency-1224). */
+export interface RestartPipeline {
+  readonly host: RestartPipelineHost
+  readonly client: RestartPipelineClient
+}
+
+/** The host axis's exact condition vocabulary (wire contract — a missing or
+ * extra key fails the whole seat, fail-soft to no pipeline at all). */
+const PIPELINE_HOST_CONDITIONS = [
+  'building', 'fresh-missing', 'build-failed', 'stamps-unavailable',
+  'source-moved', 'config-moved', 'runtime-moved', 'agree',
+] as const
+
+/** The client axis's exact condition vocabulary (server half only). */
+const PIPELINE_CLIENT_CONDITIONS = [
+  'building', 'fresh-missing', 'build-failed', 'baseline-missing',
+  'stamps-unavailable', 'source-moved', 'agree',
+] as const
+
+/** Shape-check one axis's condition map: an object carrying EXACTLY the axis's
+ * vocabulary, every value a boolean. Anything else = `undefined` (fail-soft).
+ * The exact-vocabulary check is what makes the record-to-interface claims at
+ * the call sites below honest (each axis names every key it expects). */
+function resolvePipelineConditions(
+  value: unknown,
+  vocabulary: readonly string[],
+): Readonly<Record<string, boolean>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (Object.keys(record).length !== vocabulary.length) return undefined
+  const conditions: Record<string, boolean> = {}
+  for (const key of vocabulary) {
+    const entry = record[key]
+    if (typeof entry !== 'boolean') return undefined
+    conditions[key] = entry
+  }
+  return conditions
+}
+
+/** Shape-check one axis's node map: an object whose keys are all in `allowed`
+ * and whose values are nodes (non-empty hash string, optional readable time).
+ * A missing node is legal (the source had nothing to show); a broken one fails
+ * the whole seat (structure bad = the pipeline hides, never a half-render). */
+function resolvePipelineNodes(
+  value: unknown,
+  allowed: readonly string[],
+): Record<string, RestartPipelineNode> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const nodes: Record<string, RestartPipelineNode> = {}
+  for (const [key, entry] of Object.entries(record)) {
+    if (!allowed.includes(key)) return undefined
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
+    const node = entry as Record<string, unknown>
+    const hash = node.hash
+    if (typeof hash !== 'string' || hash === '') return undefined
+    const at = node.at
+    if (at !== undefined && (typeof at !== 'string' || !Number.isFinite(Date.parse(at)))) return undefined
+    nodes[key] = { hash, ...(at === undefined ? {} : { at }) }
+  }
+  return nodes
+}
+
+/** Shape-check the pipeline display seat; `undefined` = absent or malformed
+ * (fail-soft — the panel hides the section, the judgment itself stands).
+ * Single source: the wire validator (`resolveRestartSignal`) and the
+ * collector's state-file parser share it, so the two readers cannot drift. */
+export function resolvePipelineSeat(value: unknown): RestartPipeline | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const host = record.host
+  if (typeof host !== 'object' || host === null || Array.isArray(host)) return undefined
+  const hostRecord = host as Record<string, unknown>
+  const hostNodes = resolvePipelineNodes(hostRecord.nodes, ['current', 'baseline', 'runtime', 'config'])
+  const hostConditions = resolvePipelineConditions(hostRecord.conditions, PIPELINE_HOST_CONDITIONS)
+  if (hostNodes === undefined || hostConditions === undefined) return undefined
+  const client = record.client
+  if (typeof client !== 'object' || client === null || Array.isArray(client)) return undefined
+  const clientRecord = client as Record<string, unknown>
+  const clientNodes = resolvePipelineNodes(clientRecord.nodes, ['current', 'baseline'])
+  const clientConditions = resolvePipelineConditions(clientRecord.conditions, PIPELINE_CLIENT_CONDITIONS)
+  if (clientNodes === undefined || clientConditions === undefined) return undefined
+  // Absent repositories: validate into a typed list (the panel never sees an
+  // `any[]`); an empty list is omitted so the ABSENT block only appears true.
+  let absentRepos: readonly string[] | undefined
+  const absent = clientRecord.absent
+  if (absent !== undefined) {
+    if (!Array.isArray(absent)) return undefined
+    const repos: string[] = []
+    for (const repo of absent as readonly unknown[]) {
+      if (typeof repo !== 'string' || repo === '') return undefined
+      repos.push(repo)
+    }
+    if (repos.length > 0) absentRepos = repos
+  }
+  return {
+    // The vocabulary check above pinned every key of each fixed-key interface.
+    host: {
+      nodes: hostNodes,
+      conditions: hostConditions as unknown as RestartPipelineHostConditions,
+    },
+    client: {
+      nodes: clientNodes,
+      conditions: clientConditions as unknown as RestartPipelineClientConditions,
+      ...(absentRepos === undefined ? {} : { absent: absentRepos }),
+    },
+  }
+}
+
 /**
  * Validate a recheck response; an absent or malformed body leaves the
  * previous badge state in place instead of failing the page.
@@ -402,6 +586,10 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
   const buildVersion: unknown = Reflect.get(value, 'buildVersion')
   // Configuration-load receipt (P3): fail-soft to absent, same leg as release.
   const configLoad = resolveConfigLoadSeat(Reflect.get(value, 'configLoad'))
+  // Pipeline display seat (version-lamp-selfconsistency-1224): fail-soft to
+  // absent — an old collector simply carries no pipeline and the panel hides
+  // the section; a malformed one hides it too (never a half-rendered flow).
+  const pipeline = resolvePipelineSeat(Reflect.get(value, 'pipeline'))
   return {
     host,
     client,
@@ -410,6 +598,7 @@ export function resolveRestartSignal(value: unknown): RestartSignalView | undefi
     ...(typeof effectiveVersion === 'string' && effectiveVersion !== '' ? { effectiveVersion } : {}),
     ...(typeof buildVersion === 'string' && buildVersion !== '' ? { buildVersion } : {}),
     ...(configLoad === undefined ? {} : { configLoad }),
+    ...(pipeline === undefined ? {} : { pipeline }),
   }
 }
 

@@ -102,6 +102,9 @@ function judgmentBody(judgment: RestartSignalJudgment): Record<string, unknown> 
     ...(judgment.buildVersion === undefined ? {} : { buildVersion: judgment.buildVersion }),
     // P3 配置加载回执: pass-through only, fail-soft to absent.
     ...(judgment.configLoad === undefined ? {} : { configLoad: judgment.configLoad }),
+    // Pipeline display seat (version-lamp-selfconsistency-1224): pass-through
+    // only, fail-soft to absent — an absent seat reaches the browser as absent.
+    ...(judgment.pipeline === undefined ? {} : { pipeline: judgment.pipeline }),
   }
 }
 
