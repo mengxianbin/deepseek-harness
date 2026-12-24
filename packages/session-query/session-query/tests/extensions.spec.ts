@@ -8,6 +8,12 @@
  * `?meta.<key>` filter that selects it. A memo miss (a fold that was never
  * asked for, refused, or ran out of budget) answers from the header's
  * create-time values only, which is the pre-G1 read: stale, never invented.
+ *
+ * The meta filter folds only the online set (not archived, plus a
+ * running-but-archived session): archived-dead rows decide from the header —
+ * exact for create-once keys (`taskRef`, session-ext-area-design-1217) — while
+ * ids/list keep folding every row they render for keys written after create
+ * (session-query-fold-timeout-1224).
  */
 
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -205,10 +211,14 @@ async function rows(
 /** Faces over fixture headers that record every fold request the handler makes. */
 function makeFaces(options: {
   readonly headers: readonly SessionHeader[]
+  readonly archived?: readonly string[]
+  readonly running?: readonly string[]
   readonly fold?: (sessionIds: readonly SessionId[], budget: number) => Promise<number>
 }): { faces: SessionQueryRouteFaces; budgets: number[] } {
   const budgets: number[] = []
   const byId = new Map(options.headers.map(value => [value.id, value]))
+  const archived = (options.archived ?? []).map(value => brandString<SessionId>(value))
+  const running = new Set((options.running ?? []).map(value => brandString<SessionId>(value)))
   const faces: SessionQueryRouteFaces = {
     listSessions: (_signal, opts) => Promise.resolve(
       options.headers
@@ -217,8 +227,8 @@ function makeFaces(options: {
     ),
     headerById: id => byId.get(id),
     allHeaders: () => options.headers.values(),
-    archivedSessionIds: () => [],
-    isRunning: () => false,
+    archivedSessionIds: () => archived,
+    isRunning: id => running.has(id),
     foldExtensions: async (sessionIds, budget) => {
       budgets.push(budget)
       return await options.fold?.(sessionIds, budget) ?? 0
@@ -252,6 +262,52 @@ describe('narrow route extension column', () => {
 
     expect(matched.rows.map(row => row.id)).toEqual([id])
     expect(missed.rows).toEqual([])
+  })
+
+  it('meta mode folds only the online set — archived-dead rows decide from the header', async () => {
+    const seen: SessionId[][] = []
+    const { faces } = makeFaces({
+      headers: [
+        header('meta-online', { taskRef: 'tasks.md#anchor' }),
+        header('meta-archived', { taskRef: 'tasks.md#anchor' }),
+        header('meta-running-archived', { taskRef: 'tasks.md#anchor' }),
+        header('meta-other', { taskRef: 'tasks.md#other' }),
+      ],
+      archived: ['meta-archived', 'meta-running-archived'],
+      running: ['meta-running-archived'],
+      fold: async (sessionIds) => { seen.push([...sessionIds]); return sessionIds.length },
+    })
+
+    const { rows: answer } = await rows(
+      faces,
+      `/api/session.query?meta.taskRef=${encodeURIComponent('tasks.md#anchor')}`,
+    )
+
+    // Every bound row still matches — the archived-dead row from its header
+    // alone — while the fold received only the online set (the default
+    // mode's exclusion), never the archived corpus (session-query-fold-timeout-1224).
+    expect(answer.map(row => row.id)).toEqual(['meta-online', 'meta-archived', 'meta-running-archived'])
+    expect(seen).toEqual([[
+      brandString<SessionId>('meta-online'),
+      brandString<SessionId>('meta-running-archived'),
+      brandString<SessionId>('meta-other'),
+    ]])
+  })
+
+  it('ids mode still folds archived ids — the post-create-key read path', async () => {
+    const seen: SessionId[][] = []
+    const { faces } = makeFaces({
+      headers: [header('session-ids-archived', { taskRef: 'tasks.md#anchor' })],
+      archived: ['session-ids-archived'],
+      fold: async (sessionIds) => { seen.push([...sessionIds]); return sessionIds.length },
+    })
+
+    const { status } = await rows(faces, '/api/session.query?ids=session-ids-archived')
+
+    // A non-`session-` id is refused by the whitelist before the fold runs,
+    // so a red here points at the pattern, not at the fold contract.
+    expect(status).toBe(200)
+    expect(seen).toEqual([[brandString<SessionId>('session-ids-archived')]])
   })
 
   it('folds exactly the ids it renders, inside the list budget', async () => {

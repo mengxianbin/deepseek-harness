@@ -343,14 +343,28 @@ export function makeSessionQueryHandler(
       } else {
         // Extension-meta mode is one in-memory pass over the header index.
         const headers = [...faces.allHeaders()]
+        // Fold exactly the online set the default mode folds (not archived,
+        // plus a running-but-archived session that can still write). Archived
+        // rows answer from the header's create-time values: `taskRef` is
+        // create-once with no backfill path (session-ext-area-design-1217),
+        // so its header value never goes stale, and every consumer of a key
+        // written after create (handoffState) reads through the ids mode,
+        // which still folds each id it renders. Folding the whole corpus here
+        // instead materialized every archived log per request — budget 16 ⇒
+        // ~50 requests to converge at 5–30s each — and blew the dispatch
+        // gate's 5s budget (session-query-fold-timeout-1224).
         await faces.foldExtensions?.(
-          headers.map(header => header.id),
+          headers
+            .filter(header => !archived.has(header.id) || faces.isRunning(header.id))
+            .map(header => header.id),
           SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
           controller.signal,
         )
         for (const header of headers) {
-          // The filter reads the same merged view the row renders, so a key
-          // written after create is both matchable and visible.
+          // Online rows: the filter reads the same merged view the row
+          // renders, so a key written after create is both matchable and
+          // visible. Archived rows filter on header values — exact for
+          // create-once keys; see the fold note above.
           if (readExtensions(header)[mode.key] !== mode.value) continue
           rows.push(toRow(header, archived.has(header.id), faces.isRunning(header.id)))
         }
