@@ -24,7 +24,8 @@ import {
   SessionPersistence, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
   SessionAlreadyExistsError, SessionPersistenceNotFoundError,
-  assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
+  assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, sliceGap,
+  SLICE_WORK_BUDGET_MS, validateStoredEventsSliced,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
@@ -39,7 +40,8 @@ import { SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-sessi
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
-  parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
+  parseGenerationLogFilename, projectDir, scanLogSliced, sessionDir, SessionLogScanner, toHeaderLine,
+  writeSliced,
   type JsonlCompression,
 } from './format.ts'
 import {
@@ -193,8 +195,16 @@ function freezeStoredEvent(event: SessionEvent): void {
 }
 
 /** Establish immutable sharing for one decoded event graph and report that state. */
-function freezeStoredEvents(events: SessionEvent[]): FrozenStoredEvents {
-  for (const event of events) freezeStoredEvent(event)
+async function freezeStoredEvents(events: SessionEvent[], signal?: AbortSignal): Promise<FrozenStoredEvents> {
+  let sinceGap = performance.now()
+  for (const event of events) {
+    if (signal?.aborted) throw signal.reason
+    freezeStoredEvent(event)
+    if (performance.now() - sinceGap >= SLICE_WORK_BUDGET_MS) {
+      await sliceGap(signal)
+      sinceGap = performance.now()
+    }
+  }
   Object.freeze(events)
   return { eventState: 'shared-frozen', events }
 }
@@ -851,12 +861,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     const meta = this.currentHeader(prepared.artifact.header)
     assertStoredId(id, meta)
     const events = prepared.artifact.events as SessionEvent[]
-    validateStoredEvents(meta, events, { kind: 'jsonl', path: selected.sourcePath })
+    await validateStoredEventsSliced(meta, events, { kind: 'jsonl', path: selected.sourcePath }, signal)
     const stored: PreparedStoredLog = {
       status: 'prepared',
       validateRelatedSources,
       meta,
-      ...freezeStoredEvents(events),
+      ...(await freezeStoredEvents(events, signal)),
       tornTruncateTo: undefined,
       recoveredTail: [],
       inheritedEventCount: SessionLogOffset(prepared.artifact.inheritedEventCount),
@@ -955,7 +965,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         parsed = await this.readZstdPrefix(buffer, signal)
       } else {
         signal?.throwIfAborted()
-        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer)
+        const { meta, inheritedEventCount, events, committedBytes } = await scanLogSliced(buffer, signal)
         signal?.throwIfAborted()
         parsed = {
           meta,
@@ -983,12 +993,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     assertStoredId(expectedId, parsed.meta)
     const location = this.locate(parsed.meta)
-    validateStoredEvents(parsed.meta, parsed.events, location)
+    await validateStoredEventsSliced(parsed.meta, parsed.events, location, signal)
     const { events, ...rest } = parsed
     const stored: CurrentStoredLog = {
       status: 'current',
       ...rest,
-      ...freezeStoredEvents(events),
+      ...(await freezeStoredEvents(events, signal)),
       revision,
     }
     this.memoizeStoredLog(expectedId, stored)
@@ -1145,7 +1155,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {
         signal?.throwIfAborted()
-        scanner.write(plaintext)
+        await writeSliced(scanner, plaintext, signal)
         remainingFrames -= 1
         if (remainingFrames > 0 && performance.now() >= yieldDeadline) {
           await scheduler.yield()
@@ -1182,7 +1192,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         // can emit any plaintext; the complete prior frames remain recoverable.
       }
       signal?.throwIfAborted()
-      scanner.write(recoveredPlaintext)
+      await writeSliced(scanner, recoveredPlaintext, signal)
       const prefix = scanner.finish()
       return {
         meta: prefix.meta,

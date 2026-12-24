@@ -204,6 +204,10 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
  * @returns the line shown above the confirm body.
  */
 function sealStatusLine(seal: SessionSealInfo, t: SessionArchiveConfirmProps['t']): string {
+  // A ceiling timeout names itself first (archive-timeout-confirm-1224): the
+  // UNKNOWN group is shared with a bare unjudgeable verdict, and the operator
+  // must see WHICH of the two stopped the archive — 「确认框 给出 超时提示」.
+  if (seal.detail === 'gate-timeout') return t('archive.seal.status.gate-timeout')
   if (seal.verdict === 'UNKNOWN') return t('archive.seal.status.unknown')
   switch (seal.detail) {
     case 'sentinel-pending': return t('archive.seal.status.sentinel-pending')

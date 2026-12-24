@@ -444,6 +444,23 @@ describe('SessionArchiveConfirmDialog', () => {
     })
   })
 
+  it('gate-timeout: the confirmation names the timeout and keeps the reason surface', async () => {
+    const stopAndArchiveSession = vi.fn(async () => {})
+    const { ask } = archiveDialog(stopAndArchiveSession)
+    ask([], { verdict: 'UNKNOWN', detail: 'gate-timeout' })
+    expect(screen.getByRole('dialog', { name: '归档未收口的会话？' })).toBeTruthy()
+    // The timeout line outranks the generic UNKNOWN copy — the operator must
+    // see WHY the state is unknown (audit-time wording is in the report text).
+    expect(screen.getByText('收口检查超时，状态未知——可强制归档并填写理由')).toBeTruthy()
+    expect(screen.queryByText('无法判定收口状态')).toBeNull()
+    const input = screen.getByLabelText<HTMLInputElement>('强制归档原因（可选）')
+    fireEvent.change(input, { target: { value: '  15s 门超时，人工确认强归  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '强制归档' }))
+    expect(stopAndArchiveSession).toHaveBeenCalledWith(sid('one'), {
+      seal: { verdict: 'UNKNOWN', detail: 'gate-timeout' }, reason: '15s 门超时，人工确认强归',
+    })
+  })
+
   it('stale: keeps the stop-and-archive copy, shows the N line, and offers no reason field', () => {
     const stopAndArchiveSession = vi.fn(async () => {})
     const { ask } = archiveDialog(stopAndArchiveSession)

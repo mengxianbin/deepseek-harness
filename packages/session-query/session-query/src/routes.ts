@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { SESSION_EXTENSIONS_KEY_MAX, SESSION_EXTENSIONS_VALUE_MAX } from '@deepseek-ai/dsh-session'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_QUERY_EXTENSIONS_FOLD_BUDGET, readExtensions } from './extensions.ts'
+import { bootTrace } from './boot-trace.ts'
 
 /** Absolute registration path for the narrow listing and lookup route. */
 export const SESSION_QUERY_PATH = '/api/session.query'
@@ -399,11 +400,22 @@ export function registerSessionQueryRoute(ctx: RouteContext): () => void {
     }): () => void
   } | undefined
   if (server === undefined) return () => {}
+  const queryHandler = makeSessionQueryHandler(() => resolveSessionQueryRouteFaces(ctx))
   return server.register({
     kind: 'exact',
     path: SESSION_QUERY_PATH,
     auth: 'anonymous',
-    handler: makeSessionQueryHandler(() => resolveSessionQueryRouteFaces(ctx)),
+    // restart-frame-lag A案 S3: trace every query's wall time (zero behaviour
+    // change) — the boot attribution read that says whether the list/fold
+    // storm or the background passes dominated this restart.
+    handler: async (req, res) => {
+      const startedAt = Date.now()
+      try {
+        await queryHandler(req, res)
+      } finally {
+        bootTrace('session-query', startedAt, { url: (req.url ?? '').slice(0, 160) })
+      }
+    },
   })
 }
 

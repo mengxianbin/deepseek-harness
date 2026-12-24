@@ -11,6 +11,13 @@
  * Every such failure still logs `console.warn` so a silent degradation is
  * never invisible.
  *
+ * The one non-fail-open answer is the request ceiling (archive-timeout-confirm-1224,
+ * ruling 2026-12-24): when the 15s abort fires the check answers per-id with
+ * `UNKNOWN / gate-timeout` rows instead of `null`, so the archive flow raises
+ * the confirmation (timeout line + forced-reason audit) rather than archiving
+ * quietly — the 12-24 08:17:16 measured blind spot. `null` still means
+ * "unreachable / malformed" and stays fail-open.
+ *
  * The write-back is the mirror image: it runs only from an archive-success
  * callback (never before, so a failed archive leaves no ghost ledger entry),
  * and its own failure is a console diagnostic — the archive already stands.
@@ -20,13 +27,18 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 /** Contract C1 verdict vocabulary: the six seal groups. */
 export type SessionSealVerdict = 'DONE' | 'N_A' | 'UNSEALED' | 'NEUTRAL' | 'LEGACY' | 'UNKNOWN'
 
-/** Contract C1 `UNSEALED` detail vocabulary; `sentinel-stale` carries `followUpCount`. */
+/** Contract C1 `UNSEALED` detail vocabulary; `sentinel-stale` carries `followUpCount`.
+ * `gate-timeout` (archive-timeout-confirm-1224, ruling 2026-12-24) is a
+ * CLIENT-SYNTHETIC value the request ceiling raises — it is deliberately not
+ * in the server vocabulary: `parseSealRow` keeps rejecting it on the wire, so
+ * only this module can construct it. */
 export type SessionSealDetail =
   | 'sentinel-pending'
   | 'save-tail-no-sentinel'
   | 'save-trace-no-sentinel'
   | 'sentinel-stale'
   | 'no-endorsement'
+  | 'gate-timeout'
 
 /**
  * Criterion id vocabulary: an opaque server token, parsed as a non-blank
@@ -315,8 +327,11 @@ function parseSealRow(row: unknown): { id: SessionId; seal: SessionSealInfo } | 
  *   click-time ask: the server re-probes a memoized `no-endorsement` red
  *   instead of serving it frozen to the transcript stamp. Lamp pulls omit it
  *   and keep the memo window (板行四问②：重探只在判红时触发、灯查频度不变).
- * @returns the verdicts by id, or `null` when the service failed — the
- * fail-open signal the caller archives quietly on. Never rejects.
+ * @returns the verdicts by id; `null` when the service failed — the
+ * fail-open signal the caller archives quietly on; or, when the request
+ * ceiling fired (archive-timeout-confirm-1224), one synthetic
+ * `UNKNOWN`/`gate-timeout` row per asked id so the click chain raises the
+ * confirmation instead of archiving into the blind spot. Never rejects.
  */
 export async function requestSealCheck(
   ids: readonly SessionId[],
@@ -349,6 +364,18 @@ export async function requestSealCheck(
     }
     return seals
   } catch (reason) {
+    // The request ceiling is this function's only abort source, so an aborted
+    // signal IS the timeout — and a timeout is not the silence of a dead
+    // service: it answers every asked id UNKNOWN/gate-timeout (ruling 2026-12-24
+    // 「确认框 给出 超时提示…盲区问题就解决了」), which the click chain turns
+    // into the confirmation dialog. Transport/HTTP/malformed failures keep
+    // failing open exactly as before.
+    if (controller.signal.aborted) {
+      console.warn(`seal check timed out after ${String(SEAL_GATE_TIMEOUT_MS)}ms`)
+      const seals = new Map<SessionId, SessionSealInfo>()
+      for (const id of ids) seals.set(id, { verdict: 'UNKNOWN', detail: 'gate-timeout' })
+      return seals
+    }
     console.warn('seal check rejected:', reason)
     return null
   } finally {

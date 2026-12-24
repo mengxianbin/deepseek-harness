@@ -113,7 +113,12 @@ function makeFixture(name: string, options: { frozen?: boolean; stateContent?: s
   }))
   const env: Record<string, string> = {
     NO_COLOR: '1',
-    CI: 'false',
+    // 准入自 12-14 分层（heavyio-admit-gate-1214）后：freeze-pass/thaw 交回普通准入，
+    // 夹具命令（pnpm run build / typecheck）白日无票会被 S3 defer → 三条 CLI 放行验收
+    // 须给授权环境（CI 透传位于 freeze 之后，冻结态照 hold —— 本 spec 测的是冻结层，
+    // 准入面归 admission 自己的 spec）。原 'false' 随 11-30 冻结验收落笔，早于准入分层。
+    // 裁定 = ask q-freeze-spec-red 按推荐 2026-12-24（date 实读）。
+    CI: 'true',
     DSH_HEAVY_IO_HELD: '',
     DSH_HEAVY_IO_LOCK_DIR: lockDir,
     DSH_HEAVY_IO_HISTORY: history,
@@ -263,6 +268,8 @@ describe('freeze acceptance ② — build family passes while frozen', () => {
       'pnpm --filter @deepseek-ai/dsh-web-frontend run build',
       'tsx scripts/build.ts',
       'tsx scripts/build.ts --scope artifacts',
+      // b) 链入口去 tsx 化（ask q-round4-lever 按推荐 2026-12-24）：node 形同豁免。
+      'node --experimental-transform-types scripts/build.ts --scope artifacts',
       'scripts/build.ts --scope check',
       'pnpm exec tsx scripts/build.ts --profile official',
       'tsx website/build.ts && pnpm run verify-doc-site-fragments',
