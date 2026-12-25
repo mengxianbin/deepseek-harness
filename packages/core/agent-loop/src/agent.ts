@@ -21,12 +21,14 @@ import type {
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor, installDegradationNotice, isBlankToolCallRejection } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { ContextFormed, GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
+  boundContextSummary,
   createAssistantMessage,
   createDeveloperMessage,
   createSystemMessage,
+  createUserMessage,
   errorChain,
   markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
@@ -43,6 +45,43 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ReactLoopInbox } from './inbox.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'in-band-recovery': { kind: 'in-band-recovery' } & ContextFormed
+  }
+}
+
+/**
+ * In-band re-send ceiling for one step (degrade-expand-1225 闸B). Both causes
+ * are bounded and both fall back to the pre-existing `turn/end kind=error`.
+ *
+ * B1 (provider repetition truncation) takes the harness's own bounded
+ * transient-retry ceiling — `DEFAULT_MAX_RETRIES = 5`
+ * (`packages/llm/llm/src/retry-policy.ts`) — so a response the provider
+ * refused to finish for repeating gets the same budget as an eligible
+ * transient failure. B2 (blank tool-call refusal) keeps the blank-call
+ * guard's own `Cap = 1` philosophy (防连环空烧): the rejected row never
+ * enters the log, so a second told round carries no new information.
+ */
+const REPETITION_RESEND_LIMIT = 5
+const BLANK_CALL_RESEND_LIMIT = 1
+
+/**
+ * The repetition marker mimo 官方 API ships inside the failure message
+ * (`Provider finish_reason: repetition_truncation`, code `PI_AI_ERROR`).
+ * Matched on the message alone so no other failure code or wording changes
+ * hands (零碰其他 error 类型语义).
+ */
+const REPETITION_TRUNCATION_RE = /repetition_truncation/
+
+/** Model-facing text of the B1 in-band notice: why the attempt was dropped and what to do. */
+const REPETITION_NOTICE = '[harness] The provider cut your previous response off because it repeated itself '
+  + '(finish_reason: repetition_truncation). Rewrite your answer from scratch and do not repeat the earlier content.'
+
+/** Model-facing text of the B2 in-band notice: the refused row never entered the transcript. */
+const BLANK_CALL_NOTICE = '[harness] Your last response was rejected before it entered the transcript: '
+  + 'a tool-call block carried a blank tool-call id. Resend the call with a non-empty id.'
 
 /** Projected facts consumed by this driver; registration stays with the factory. */
 interface LoopProjections {
@@ -670,9 +709,15 @@ export class ReactLoopAgent implements Agent {
     // One bounded self-heal per step (2026-10-09 fork patch): a blank
     // tool-call id is rejected at the append site, so the poisoned
     // assistant/message never enters the log and re-issuing this step's
-    // request is idempotent. Cap = 1 (防连环空烧); a second rejection
-    // propagates, fires agent/error, and feeds the degradation notice as before.
+    // request is idempotent. Cap = 1 (防连环空烧); a second rejection now
+    // goes back to the model in-band and is counted on the degradation
+    // notice as before (degrade-expand-1225 闸B2), and only an exhausted
+    // budget propagates into the unchanged error ending.
     let blankCallRetryUsed = false
+    // Bounded in-band re-sends for the two 闸B causes, one counter each so a
+    // repetition round can never spend the blank-call budget (or vice versa).
+    let repetitionResends = 0
+    let blankCallResends = 0
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
@@ -801,6 +846,19 @@ export class ReactLoopAgent implements Agent {
           )
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
+            // 闸B1 (degrade-expand-1225): a repetition-truncated response is
+            // model output the provider refused to finish, so telling the model
+            // and re-sending carries strictly more information than dying here.
+            // The provider's own retry policy already had its chance above; only
+            // the repetition marker is re-sent, only while the bounded budget
+            // lasts, and every other failure keeps the pre-existing throw.
+            if (finish.kind === 'error'
+              && repetitionResends < REPETITION_RESEND_LIMIT
+              && REPETITION_TRUNCATION_RE.test(finish.failure.message)) {
+              repetitionResends += 1
+              this.appendInBandNotice(REPETITION_NOTICE, 'provider repetition_truncation: rewrite requested')
+              continue
+            }
             throw LlmError.fromFailure(finish.failure)
           }
           continue
@@ -851,29 +909,60 @@ export class ReactLoopAgent implements Agent {
         }
       } catch (error: unknown) {
         if (!live.ended) live.abandon()
-        if (!blankCallRetryUsed && isBlankToolCallRejection(error)) {
-          // J1 assertion (dual-review 2026-10-09, pinned 2026-10-24): a blank
-          // tool-call rejection can only originate at the assistant/message
-          // append site, which refuses the poisoned row before it enters the
-          // log — that is what makes the re-issue below idempotent. Once the
-          // row has committed, no later append on this attempt can still raise
-          // it: the post-commit path (executeToolCalls) replays call ids the
-          // append site already proved nonempty. Re-issuing here would commit
-          // a second assistant row for the same step, so fail loudly instead.
-          if (rowCommitted.assistant) {
-            throw new Error(
-              `agent "${this.id}": blank tool-call rejection after the assistant row committed (turn ${turn}, step ${step}): re-issuing would commit a second assistant row for the same step (rejection: ${String(error)})`,
-            )
+        if (isBlankToolCallRejection(error)) {
+          if (!blankCallRetryUsed) {
+            // J1 assertion (dual-review 2026-10-09, pinned 2026-10-24): a blank
+            // tool-call rejection can only originate at the assistant/message
+            // append site, which refuses the poisoned row before it enters the
+            // log — that is what makes the re-issue below idempotent. Once the
+            // row has committed, no later append on this attempt can still raise
+            // it: the post-commit path (executeToolCalls) replays call ids the
+            // append site already proved nonempty. Re-issuing here would commit
+            // a second assistant row for the same step, so fail loudly instead.
+            if (rowCommitted.assistant) {
+              throw new Error(
+                `agent "${this.id}": blank tool-call rejection after the assistant row committed (turn ${turn}, step ${step}): re-issuing would commit a second assistant row for the same step (rejection: ${String(error)})`,
+              )
+            }
+            // The rejected row is not in the log (append refused it), so the
+            // retry rebuilds the exact same request from durable history — the
+            // model gets one fresh chance to emit a well-formed tool call.
+            blankCallRetryUsed = true
+            continue
           }
-          // The rejected row is not in the log (append refused it), so the
-          // retry rebuilds the exact same request from durable history — the
-          // model gets one fresh chance to emit a well-formed tool call.
-          blankCallRetryUsed = true
-          continue
+          // 闸B2 (degrade-expand-1225): the single silent re-issue is spent, so
+          // this refusal used to propagate into `turn/end kind=error`. L1 still
+          // refuses the row loudly (zero fallback above); the refusal now also
+          // goes back to the model in-band and is counted on the existing
+          // degradation-notice channel — the same `agent/error` the notice has
+          // always listened to (77af366e8b), so no second counter exists. The
+          // post-commit J1 case and an exhausted budget keep the raw throw.
+          if (!rowCommitted.assistant && blankCallResends < BLANK_CALL_RESEND_LIMIT) {
+            blankCallResends += 1
+            this.dispatch.emit('agent/error', { turn, step, error })
+            this.appendInBandNotice(BLANK_CALL_NOTICE, 'blank tool-call id rejected: resend requested')
+            continue
+          }
         }
         throw error
       }
     }
+  }
+
+  /**
+   * Commit one durable in-band notice the model reads on the re-sent request
+   * instead of the turn ending in `kind: 'error'` (degrade-expand-1225 闸B).
+   * It rides the same user-message surface every other injected notice uses
+   * (the degradation notice, the runtime-context snapshot), so `deriveMessages`
+   * hands it to the model on the very next buildRequest.
+   * @param text - the model-facing explanation of why the attempt was dropped.
+   * @param summary - one-line account shown without expanding the row.
+   */
+  private appendInBandNotice(text: string, summary: string): void {
+    this.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'in-band-recovery', form: 'notice', summary: boundContextSummary(summary) },
+    }), { surfaceOp: 'append' })
   }
 
   /** Resolve request config for the step's selection and bind its adapter before admitting model-visible input. */

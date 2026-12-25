@@ -79,8 +79,12 @@ describe('blank tool-call rejection — one bounded re-issue (2026-10-09)', () =
     expect(JSON.stringify(turnEnd)).not.toContain('"error"')
   })
 
-  it('gives up after the single retry when the rejection persists', async () => {
-    const adapter = new MockAdapter([textResponse('first'), textResponse('second')])
+  it('gives up after the bounded re-sends when the rejection persists', async () => {
+    const adapter = new MockAdapter([
+      textResponse('first'),
+      textResponse('second'),
+      textResponse('third'),
+    ])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(SessionId('blank-retry-gives-up'), { provider: 'mock', model: 'mock' })
     let errors = 0
@@ -90,9 +94,13 @@ describe('blank tool-call rejection — one bounded re-issue (2026-10-09)', () =
     agent.followup(go())
     await agent.whenIdle()
 
-    // Cap = 1: two requests total, then the failure surfaces (防连环空烧).
-    expect(adapter.requests).toHaveLength(2)
-    expect(errors).toBe(1)
+    // 闸B2 (degrade-expand-1225): the silent re-issue plus ONE in-band round
+    // (BLANK_CALL_RESEND_LIMIT = 1), then the unchanged failure surfaces —
+    // three requests total. The counted in-band round and the terminal throw
+    // are the two agent/error events the degradation notice listens to
+    // (防连环空烧 unchanged: a persistent rejection still ends the turn).
+    expect(adapter.requests).toHaveLength(3)
+    expect(errors).toBe(2)
     const turnEnd = agent.session.snapshotEvents().find(event => event.type === 'turn/end')
     expect(turnEnd).toMatchObject({ data: { reason: { kind: 'error' } } })
     // Neither poisoned attempt reached the log.
