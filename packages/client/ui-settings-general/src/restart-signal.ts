@@ -82,6 +82,7 @@ import {
   type LinkedBuildState,
   type RestartBuildRelease,
   type RestartConfigLoad,
+  type RestartPipeline,
   type RestartSignalAxisView,
   type RestartSignalReason,
   type RestartSignalState,
@@ -280,6 +281,13 @@ export interface RestartSignalJudgment {
    * only. Absent on an INIT run (no config judgment there) or a runtime
    * capture without config parts. */
   readonly configLoad?: RestartConfigLoad
+  /** The pipeline display seat (version-lamp-selfconsistency-1224): attached
+   * POST-judge by the collector from the same inputs the judgment consumed —
+   * display only, `judgeRestartSignal` never produces it, and `judgmentKey`
+   * deliberately does not key on it (its per-tick `collectedAt` would ring the
+   * push bell every collection while every visible change already accompanies
+   * a keyed seat). Absent on judgment paths that do not collect it. */
+  readonly pipeline?: RestartPipeline
   /** Human-readable facts behind the judgment (both axes + linked notices);
    * log and test surface, never copy text. */
   readonly detail: string
@@ -488,6 +496,105 @@ function judgeClientAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment
   return { state: 'OK', detail: 'client face agrees with the combined build baseline; activation against the served build is judged in the browser' }
 }
 
+/** The pipeline display seat for both axes (version-lamp-selfconsistency-1224,
+ * 乙案): every judge operand's CURRENT truth value plus the node display
+ * values, computed from the exact {@link RestartSignalInputs} the judgment
+ * consumed — 同源, post-judge, display only (never read back by a judgment).
+ *
+ * Conditions evaluate independently and unshort-circuited (短路前全算), so the
+ * panel can light several at once (C6+C7 双因并列) and `agree` is the exact
+ * negation of the axis's other conditions — the OK path's own operands.
+ * `baked-mismatch` (the browser half) is deliberately NOT computed here: only
+ * the page knows its baked identity.
+ *
+ * Node freeze instants: current = this collection, baseline = the own
+ * component's manifest time (components[0] — the inputs carry no repository
+ * root to match, and component order is own-first), runtime = R's capture,
+ * config carries a hash only (its stamp has no instant). A source with no
+ * hash omits its node entirely — the panel prints `—` instead of guessing.
+ * @param inputs - the same machine facts the judgment consumed.
+ * @param meta - this collection's instant (ISO 8601) behind the current nodes.
+ * @returns both axes' pipeline seats; never throws (display data).
+ */
+export function collectPipelineSeats(
+  inputs: RestartSignalInputs,
+  meta: { readonly collectedAt: string },
+): RestartPipeline {
+  const freshMissing = inputs.fresh.state === 'INIT'
+  const buildFailed = inputs.failed
+  // Host axis operands — the same expressions judgeHostAxis reads, in the
+  // order the pipeline shows them (① source, ③ config, ② runtime).
+  const hostBuilding = inputs.buildingFaces !== undefined && inputs.buildingFaces.includes('host')
+  const hostStampsUnavailable = inputs.currentHostFace === undefined
+  const hostSourceMoved = !hostStampsUnavailable && inputs.currentHostFace !== inputs.fresh.hostFaceHash
+  const configMoved = inputs.configStamp !== inputs.runtime.sCfg
+  const runtimeMoved = inputs.runtime.state === 'INIT' || inputs.runtime.hostFaceHash !== inputs.fresh.hostFaceHash
+  const hostAgree = !(hostBuilding || freshMissing || buildFailed || hostStampsUnavailable
+    || hostSourceMoved || configMoved || runtimeMoved)
+  // Client axis operands — the combined baseline folds every null component
+  // row to `ABSENT`, exactly as judgeClientAxis compares it.
+  const clientBuilding = inputs.buildingFaces !== undefined && inputs.buildingFaces.includes('client')
+  const clientBaseline = combinedClientBaseline(inputs.fresh)
+  const baselineMissing = clientBaseline === undefined
+  const clientStampsUnavailable = inputs.currentClientFace === undefined
+  const clientSourceMoved = !baselineMissing && !clientStampsUnavailable
+    && inputs.currentClientFace !== clientBaseline
+  const clientAgree = !(clientBuilding || freshMissing || buildFailed || baselineMissing
+    || clientStampsUnavailable || clientSourceMoved)
+  // The own component's manifest time stamps both baselines (own-first order —
+  // see the doc comment); an unreadable time simply leaves the node without one.
+  const ownTime = inputs.fresh.components[0]?.time
+  const stamp = (hash: string | undefined, at: string | undefined): { hash: string; at?: string } | undefined =>
+    hash === undefined || hash === '' ? undefined : { hash, ...(at === undefined ? {} : { at }) }
+  const currentHost = stamp(inputs.currentHostFace, meta.collectedAt)
+  const baselineHost = stamp(inputs.fresh.hostFaceHash, ownTime)
+  const runtimeNode = stamp(inputs.runtime.hostFaceHash, inputs.runtime.capturedAt)
+  const configNode = stamp(inputs.configStamp, undefined)
+  const currentClient = stamp(inputs.currentClientFace, meta.collectedAt)
+  const baselineClient = stamp(clientBaseline, ownTime)
+  // ABSENT repositories (dsh-web 的恒 null 行): named so the panel can say
+  // 不可得 / 不适用 instead of folding them into a silent OK (判据②).
+  const absent = inputs.fresh.components
+    .filter(component => component.clientFaceHash === null)
+    .map(component => component.repository)
+  return {
+    host: {
+      nodes: {
+        ...(currentHost === undefined ? {} : { current: currentHost }),
+        ...(baselineHost === undefined ? {} : { baseline: baselineHost }),
+        ...(runtimeNode === undefined ? {} : { runtime: runtimeNode }),
+        ...(configNode === undefined ? {} : { config: configNode }),
+      },
+      conditions: {
+        building: hostBuilding,
+        'fresh-missing': freshMissing,
+        'build-failed': buildFailed,
+        'stamps-unavailable': hostStampsUnavailable,
+        'source-moved': hostSourceMoved,
+        'config-moved': configMoved,
+        'runtime-moved': runtimeMoved,
+        agree: hostAgree,
+      },
+    },
+    client: {
+      nodes: {
+        ...(currentClient === undefined ? {} : { current: currentClient }),
+        ...(baselineClient === undefined ? {} : { baseline: baselineClient }),
+      },
+      conditions: {
+        building: clientBuilding,
+        'fresh-missing': freshMissing,
+        'build-failed': buildFailed,
+        'baseline-missing': baselineMissing,
+        'stamps-unavailable': clientStampsUnavailable,
+        'source-moved': clientSourceMoved,
+        agree: clientAgree,
+      },
+      ...(absent.length === 0 ? {} : { absent }),
+    },
+  }
+}
+
 /**
  * Read the build-start capture time behind the BUILDING lamp, for the timer
  * tooltip only (build-timer-tooltip-1101); the lamp itself keys on the
@@ -599,6 +706,9 @@ function parseStateJudgment(value: unknown): RestartSignalJudgment | undefined {
     ...(view.buildVersion === undefined ? {} : { buildVersion: view.buildVersion }),
     // Configuration-load receipt (P3): shared validator, fail-soft to absent.
     ...(view.configLoad === undefined ? {} : { configLoad: view.configLoad }),
+    // Pipeline display seat: rides the shared wire validator — an absent or
+    // malformed seat drops only itself, the judgment stands (fail-soft).
+    ...(view.pipeline === undefined ? {} : { pipeline: view.pipeline }),
     detail,
     ...(facts === undefined ? {} : { facts }),
   }

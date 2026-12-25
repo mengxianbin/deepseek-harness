@@ -29,6 +29,7 @@ import {
 } from '../restart.ts'
 import { restartDispatchReason } from './restart-reason.ts'
 import css from './VersionButton.module.css'
+import { VersionPipeline } from './VersionPipeline.tsx'
 
 /** Copy seat plus the page's restart capability and display seats as plain data (no sources). */
 export type VersionButtonProps = PropsLocale<'settings'> & {
@@ -457,6 +458,18 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
               <IconCloseOutlineRegular size={14} />
             </button>
           </div>
+          {/* The pipeline (version-lamp-selfconsistency-1224, 乙案): both axes'
+              judgment operands as nodes + comparison edges + condition chips,
+              the collapsed five-state diagram, the ABSENT block, the
+              display-seat note (判据③) and the reading guide. Renders nothing
+              when the judgment carries no `pipeline` seat (fail-soft, zero
+              DOM), so a pre-pipeline wire keeps every row assertion intact. */}
+          <VersionPipeline
+            t={t}
+            signal={signal}
+            hostLine={host !== undefined ? axisSignalCopy(t, 'host', host) : ''}
+            clientLine={client !== undefined ? axisSignalCopy(t, 'client', client) : ''}
+          />
           {/* The version area (三号直显, 分期4): a two-column grid — label left,
               value left — one row per published machine source (Host, Page,
               Build), each row hiding entirely when its leg is absent, and the
