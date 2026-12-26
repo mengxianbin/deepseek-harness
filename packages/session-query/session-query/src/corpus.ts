@@ -55,6 +55,16 @@ export class SessionCorpus {
   }
 
   /**
+   * The persistence service bound right now, when one is mounted
+   * (ext-migration-audit-1226 B: the extension fold's sidecar pre-pass reads
+   * `state.json` through this handle; `undefined` degrades to the event fold).
+   * @returns the bound service, or `undefined` before it mounts.
+   */
+  get persistence(): SessionPersistence | undefined {
+    return this._persistence
+  }
+
+  /**
    * List the complete logical corpus with live precedence and cloned headers.
    * @param signal - optional cancellation for persistence listing.
    * @param options - optional listing filters (pre-excluded ids and a

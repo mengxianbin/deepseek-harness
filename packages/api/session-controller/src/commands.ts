@@ -27,10 +27,11 @@ import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } fro
 import {
   hasExtensionsMemo,
   readExtensions,
-  rememberExtensions,
+  rememberSidecarExtensions,
   SessionQueryError,
   type SessionObservation,
 } from '@deepseek-ai/dsh-session-query'
+import { SESSION_STATE_VERSION } from '@deepseek-ai/dsh-session-persistence'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -378,23 +379,28 @@ export class SessionCommandController {
 
   /**
    * Merge extension key-values into one Session's extension area
-   * (handoff-archive-unify-1223 G1). The area's durable carrier is the
-   * `session/extensions` event appended here: every event carries the whole
-   * merged snapshot, so the newest one alone reconstructs the area, and the
-   * append is the same durable path every other session event rides. The fold
-   * result is seeded into the query service's read memo within this call, so
-   * `session.query` answers the write without opening a log.
+   * (handoff-archive-unify-1223 G1; carrier reroute ext-migration-audit-1226 B).
+   * The area's durable carrier is now the per-session sidecar state file
+   * (`state.json`): one whole-file atomic replacement per write, no appended
+   * event. The read face is dual-path — sidecar first, legacy
+   * `session/extensions` event fold only for sessions written before this
+   * reroute — and never both carriers for one area (先立后破, no dual write).
+   * The result is seeded into the query service's read memo within this call,
+   * so `session.query` answers the write without opening a log.
    *
    * Shape validation runs the header's own validator on the patch and on the
    * merged result — one source of bounds ({@link SESSION_EXTENSIONS_*}), no
    * relaxation, no second copy. Deletion is not expressible: a caller can only
    * overwrite keys.
    * @param request - Session identity and the keys to overwrite.
-   * @returns the complete merged area and the event position that committed it.
+   * @returns the complete merged area and the write position that committed
+   * it: the sidecar `rev`, which continues the transcript's event-seq line
+   * (the first sidecar write takes the position an append would have claimed),
+   * so the answer stays monotonic across the carrier change.
    * @throws {RemoteError} `session/not-found` for an unknown Session (through
    * the shared resolve path), `session/extensions-invalid` when the patch or
    * the merged area breaks the shape contract, and
-   * `session/extensions-unavailable` when the current area cannot be folded —
+   * `session/extensions-unavailable` when a legacy area cannot be folded —
    * merging from an incomplete view would drop keys written before a restart,
    * so the write fails closed instead of guessing.
    */
@@ -413,24 +419,42 @@ export class SessionCommandController {
     checkShape(request.extensions)
     const agent = await this.resolveAgent(request.sessionId)
     const session = agent.session
-    if (!hasExtensionsMemo(session.id)) {
-      // First write this process makes for the session: fold its log once so
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) {
+      throw new RemoteError(
+        'gateway/internal',
+        `session persistence is unavailable; extension values for session "${request.sessionId}" cannot be written`,
+        {},
+      )
+    }
+    const state = await persistence.readState(session.id)
+    let base: Readonly<Record<string, string>>
+    if (state?.extensions !== undefined) {
+      base = state.extensions
+    } else {
+      // A session written before the sidecar reroute: fold its log once so
       // the merge starts from the complete area rather than the header's
       // create-time values.
-      await this.ctx.sessionQuery.foldExtensions([session.id], { budget: 1 })
       if (!hasExtensionsMemo(session.id)) {
-        throw new RemoteError(
-          'session/extensions-unavailable',
-          `session "${request.sessionId}" extension area could not be folded; refusing to merge from an incomplete view`,
-          { sessionId: request.sessionId },
-        )
+        await this.ctx.sessionQuery.foldExtensions([session.id], { budget: 1 })
+        if (!hasExtensionsMemo(session.id)) {
+          throw new RemoteError(
+            'session/extensions-unavailable',
+            `session "${request.sessionId}" extension area could not be folded; refusing to merge from an incomplete view`,
+            { sessionId: request.sessionId },
+          )
+        }
       }
+      base = readExtensions(session.header)
     }
-    const merged: Record<string, string> = { ...readExtensions(session.header), ...request.extensions }
+    const merged: Record<string, string> = { ...base, ...request.extensions }
     checkShape(merged)
-    let committed: SessionEvent<'session/extensions'>
+    // The sidecar appends no event, so `rev` carries the position token: the
+    // first write continues the event-seq line at the position an append would
+    // have claimed, and every later write adds one.
+    const rev = state?.rev !== undefined ? state.rev + 1 : Number(session.seq)
     try {
-      committed = session.append('session/extensions', { extensions: merged }, { ignorable: true })
+      await persistence.writeState(session.id, { version: SESSION_STATE_VERSION, extensions: merged, rev })
     } catch (error) {
       throw new RemoteError(
         'gateway/internal',
@@ -438,8 +462,8 @@ export class SessionCommandController {
         {},
       )
     }
-    rememberExtensions(session.id, merged, committed.seq)
-    return { extensions: merged, seq: committed.seq }
+    rememberSidecarExtensions(session.id, merged)
+    return { extensions: merged, seq: rev }
   }
 
   /**

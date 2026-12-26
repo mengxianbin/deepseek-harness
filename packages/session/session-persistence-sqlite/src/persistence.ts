@@ -9,7 +9,8 @@ import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { SessionPersistence, SessionAlreadyExistsError, SessionPersistenceNotFoundError, materializeCreateHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistenceOpenOptions,
-  SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+  SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot,
+  SessionPersistenceStateOptions } from '@deepseek-ai/dsh-session-persistence'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { publishNewFileWin32, ensureDurableDirectoryWin32 } from './win32.ts'
@@ -203,4 +204,25 @@ export class SqliteSessionPersistence extends SessionPersistence {
   }
 
   async flush(): Promise<void> { await this.sqlite.flush() }
+
+  /**
+   * Resolve the directory that owns one stored session's local artifacts —
+   * the same root the creation lease addresses.
+   * @param id - the stored session to resolve.
+   * @param options - optional cancellation.
+   * @returns the session directory, or `undefined` when the session does not exist.
+   */
+  protected async stateDirectory(
+    id: SessionId,
+    options?: SessionPersistenceStateOptions,
+  ): Promise<string | undefined> {
+    const snapshot = await this.stat(id, options)
+    // Same live-header fallback as the JSONL backend (ext-migration-audit-1226 B):
+    // a created-but-not-yet-flushed session resolves its sidecar from the live
+    // header's cwd; absent in both places means the session does not exist here.
+    const live = this.ctx.get('sessions')
+    const cwd = snapshot?.header.cwd ?? live?.get(id)?.header.cwd
+    if (cwd === undefined) return undefined
+    return sessionDir(this.rootPath, cwd, id)
+  }
 }

@@ -106,6 +106,8 @@ interface StoredSession {
 
 /** Minimal controllable persistence provider for service-level tests. */
 class TestPersistence extends SessionPersistence {
+  // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+  protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
   readonly durable = new Map<SessionId, StoredSession>()
   readFailure: Error | undefined
   appendFailure: Error | undefined

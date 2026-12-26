@@ -1,22 +1,27 @@
 /**
  * The read memo behind the narrow route's `extensions` column
- * (handoff-archive-unify-1223 G1).
+ * (handoff-archive-unify-1223 G1; sidecar transition ext-migration-audit-1226 B).
  *
- * The extension area's durable carrier is the `session/extensions` event the
- * write face appends (each event carries the complete merged snapshot, so the
- * newest one alone reconstructs the area). Reading it back is therefore a fold
- * over one session's log — too expensive to repeat per row of every list
- * request — so the fold result lives in this process-wide memo:
+ * The extension area's durable carrier is now the per-session sidecar state
+ * file (`state.json`, written whole-file by the write face); the
+ * `session/extensions` event remains the carrier for sessions written before
+ * that migration, so reads are dual-path: sidecar first, event fold as the
+ * fallback. Reading the event carrier is a fold over one session's log — too
+ * expensive to repeat per row of every list request — so the established
+ * result lives in this process-wide memo:
  *
- * - the write face seeds it the moment it appends (`rememberExtensions`), which
- *   makes the stop-turn path O(1) with no log read at all;
- * - a cold read (restart, or a session this process never wrote) folds once on
- *   demand and stores the outcome — including a scanned **absence**, so a
- *   session with no extension events is never rescanned;
+ * - the write face seeds it the moment it writes (`rememberSidecarExtensions`
+ *   for the sidecar carrier, `rememberExtensions` for a legacy event fold),
+ *   which makes the stop-turn path O(1) with no log read at all;
+ * - a cold read (restart, or a session this process never wrote) establishes
+ *   the row on demand — sidecar read first, then one fold — and stores the
+ *   outcome, including a scanned **absence**, so a session with no extension
+ *   state is never rescanned;
  * - every read goes through {@link readExtensions}: a memo miss answers from
  *   the header's create-time values only, exactly the pre-G1 behaviour, so a
- *   failed or unfunded fold degrades toward "state missing, caller recomputes"
- *   rather than toward a wrong answer (fail-closed direction of the design).
+ *   failed or unfunded establish degrades toward "state missing, caller
+ *   recomputes" rather than toward a wrong answer (fail-closed direction of
+ *   the design).
  *
  * @module @deepseek-ai/dsh-session-query/extensions
  */
@@ -41,10 +46,15 @@ export interface ExtensionsFold {
 /**
  * One memo row. `folded` names the seq of the extension event the snapshot
  * came from, so a stale fold racing a newer write cannot overwrite it;
- * `absent` records a completed scan that found no such event.
+ * `absent` records a completed scan that found no such event; `sidecar` is
+ * the state-file carrier's row (ext-migration-audit-1226 B), which outranks
+ * both: once a session's state lives in `state.json`, the write face never
+ * appends the event again, so any event-derived row is older by construction
+ * and a fold must not displace it.
  */
 type ExtensionsMemoEntry =
   | { readonly kind: 'folded'; readonly seq: number; readonly extensions: Readonly<Record<string, string>> }
+  | { readonly kind: 'sidecar'; readonly extensions: Readonly<Record<string, string>> }
   | { readonly kind: 'absent' }
 
 /** Session id → folded extension snapshot. Module-wide because the route, the
@@ -65,8 +75,25 @@ export function rememberExtensions(
   seq: number,
 ): void {
   const existing = memo.get(sessionId)
+  // A sidecar row is the newer carrier: an event fold can never displace it
+  // (ext-migration-audit-1226 B — the write face stopped appending events).
+  if (existing !== undefined && existing.kind === 'sidecar') return
   if (existing !== undefined && existing.kind === 'folded' && existing.seq > seq) return
   memo.set(sessionId, { kind: 'folded', seq, extensions: { ...extensions } })
+}
+
+/**
+ * Record the sidecar carrier's snapshot — the write face's O(1) seeding path
+ * after ext-migration-audit-1226 B. Always wins: a sidecar write is the newest
+ * durable state of the area, so it displaces folded and absent rows alike.
+ * @param sessionId - the session the snapshot belongs to.
+ * @param extensions - the complete merged snapshot, already shape-validated.
+ */
+export function rememberSidecarExtensions(
+  sessionId: SessionId,
+  extensions: Readonly<Record<string, string>>,
+): void {
+  memo.set(sessionId, { kind: 'sidecar', extensions: { ...extensions } })
 }
 
 /**

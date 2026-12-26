@@ -10,6 +10,7 @@ import {
   type Session,
   SessionSeq,
   snapshotSessionEvent,
+  validateSessionExtensions,
   validateSessionLog,
   type SessionId,
   type SessionSeq as SessionSeqType,
@@ -63,6 +64,7 @@ import {
   hasExtensionsMemo,
   markExtensionsAbsent,
   rememberExtensions,
+  rememberSidecarExtensions,
 } from './extensions.ts'
 import {
   filterSessionEventDocuments,
@@ -102,6 +104,7 @@ export {
   markExtensionsAbsent,
   readExtensions,
   rememberExtensions,
+  rememberSidecarExtensions,
   resetExtensionsMemo,
 } from './extensions.ts'
 export type { ExtensionsFold } from './extensions.ts'
@@ -310,20 +313,23 @@ export abstract class SessionQueryEngine extends Service {
   }
 
   /**
-   * Fold the durable `session/extensions` snapshot of each id into the shared
-   * read memo (handoff-archive-unify-1223 G1).
+   * Fold the durable extension snapshot of each id into the shared read memo
+   * (handoff-archive-unify-1223 G1; sidecar transition ext-migration-audit-1226 B):
+   * the sidecar `state.json` establishes an id without opening its log, and only
+   * sessions written before that migration fall back to folding their
+   * `session/extensions` events — one authority per session, never both.
    *
    * Only ids the memo does not already answer for are read, and at most
    * `budget` logs open per call: a restart's first full-list request pays for a
    * bounded slice and later requests finish the rest, instead of one cold scan
-   * of the whole corpus. A completed scan without an event memoizes the
+   * of the whole corpus. A completed scan without state memoizes the
    * absence (never read twice); a failed read memoizes nothing, so the row
    * falls back to the header's create-time values and the next request
    * retries — fail-closed toward "state missing", never toward a wrong value.
    * @param sessionIds - ids to establish; duplicates fold once.
    * @param options - `budget` of logs to open (default
    * {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation.
-   * @returns how many ids this call folded.
+   * @returns how many ids this call established (sidecar or fold).
    */
   async foldExtensions(
     sessionIds: readonly SessionId[],
@@ -346,14 +352,45 @@ export abstract class SessionQueryEngine extends Service {
       candidates.push(sessionId)
     }
     if (candidates.length === 0) return 0
+    // Sidecar first (ext-migration-audit-1226 B): a session whose state lives
+    // in `state.json` is established from the file alone — its log never opens
+    // for this. Only sessions without a state file reach the event fold below.
+    // A state file that fails its shape contract memoizes nothing and answers
+    // from the header, the same fail-closed direction a corrupt event payload
+    // takes; without a mounted persistence the sidecar leg is simply skipped.
+    const persistence = this._corpus.persistence
+    const legacy: SessionId[] = []
+    let established = 0
+    for (const sessionId of candidates) {
+      if (persistence === undefined) {
+        legacy.push(sessionId)
+        continue
+      }
+      try {
+        const state = await persistence.readState(
+          sessionId,
+          options.signal === undefined ? {} : { signal: options.signal },
+        )
+        if (state?.extensions === undefined) {
+          legacy.push(sessionId)
+          continue
+        }
+        validateSessionExtensions(state.extensions)
+        rememberSidecarExtensions(sessionId, state.extensions)
+        established += 1
+      } catch {
+        // Fail closed to the header answer: no memo row, retried next call.
+      }
+    }
+    if (legacy.length === 0) return established
     // One listing resolves every candidate (projectMany's own batching), so the
     // slice costs one corpus listing rather than one per id.
-    const results = await this._corpus.projectMany(candidates, (source) => {
+    const results = await this._corpus.projectMany(legacy, (source) => {
       const fold = foldExtensionsFromEvents(source.events)
       if (fold === undefined) markExtensionsAbsent(source.header.id)
       else rememberExtensions(source.header.id, fold.extensions, fold.seq)
     }, options.signal)
-    return results.filter(result => result.status === 'fulfilled').length
+    return established + results.filter(result => result.status === 'fulfilled').length
   }
 
   /**

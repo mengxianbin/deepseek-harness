@@ -21,8 +21,8 @@
   en: 5d6697e1514600a8
   zh: b17602b37282166b
 /deepseek-ai-dsh-session-persistence/use-this-package/what-the-service-provides:
-  en: f34181d57ac1ea42
-  zh: 26c243f80ff99b12
+  en: 1b66db95ee50a659
+  zh: 70c0f915dfa91fba
 /deepseek-ai-dsh-session-persistence/use-this-package/ownership-and-visibility:
   en: 16d4abbb05a67360
   zh: fc91863169570795
@@ -39,14 +39,14 @@
   en: 9e303bd09a71fef1
   zh: 1f631925081ae101
 /deepseek-ai-dsh-session-persistence/understand-the-implementation/design-concept:
-  en: 3d21cded1f7e74ff
-  zh: 5f624aefebb1f63d
+  en: ca7478c5ab14f6e6
+  zh: a8377e31cf26bdb2
 /deepseek-ai-dsh-session-persistence/understand-the-implementation/the-invariants-every-backend-honors:
-  en: a3b5e0e6747f5ab4
-  zh: fcbcc16c04e15edb
+  en: dba2af592239ef2a
+  zh: b961b446f523b1c0
 /deepseek-ai-dsh-session-persistence/understand-the-implementation/source-map:
-  en: 206eaa18456c97ff
-  zh: 40afc55b378ec11b
+  en: 41ea62eb0aa19b63
+  zh: 518585b78862430b
 /deepseek-ai-dsh-session-persistence/understand-the-implementation/the-write-path-at-a-glance:
   en: c920cf9262f4a563
   zh: 0f8e3ff17e39c861

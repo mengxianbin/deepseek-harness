@@ -33,7 +33,7 @@ Shipped profiles use the [JSONL](../session-persistence-jsonl/README.md) backend
 
 ### What the service provides
 
-With a backend mounted, five service methods address stored sessions:
+With a backend mounted, seven service methods address stored sessions:
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -41,10 +41,14 @@ const handle = await ctx.sessionPersistence.open(id, 'write')  // claim single-w
 const reader = await ctx.sessionPersistence.open(id, 'read')   // observe without ownership
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
+const state = await ctx.sessionPersistence.readState(id)       // sidecar state.json contents, or undefined when absent
+await ctx.sessionPersistence.writeState(id, state)             // atomically replace the whole sidecar state file
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
 ```
 
 Service-level `flush()` drains every active write handle's routed events and materializes its session, exactly as each handle's own `flush` would; failures aggregate per session as an `AggregateError` without abandoning the sweep, and a handle closed mid-sweep counts as flushed because close itself drains durably.
+
+`readState(id)` and `writeState(id, state)` address the session's sidecar state file — `state.json` inside the session directory, an overwritable companion to the append-only log that carries mutable session state in the `SessionHeader.extensions` value shape. Absence is a normal read: a session written before sidecar state existed reads `undefined`, and its state comes from the transcript fold instead. `writeState` replaces the whole file in one atomic step (creating the session directory when it is absent), refuses a session that does not exist with `SessionPersistenceNotFoundError`, and expects callers to serialize per session because an interleaved writer's update is lost. The schema is strict: `SESSION_STATE_VERSION` governs, an unknown state version refuses fail-closed as `SessionFormatUnsupportedError`, and fields outside the envelope refuse as `SessionPersistenceCorruptionError`, so any field change bumps the version.
 
 `create(header, { source, inheritedEventCount })` durably stores the complete fork history before returning the writer. `source.events` runs from seq 0: the parent's stored prefix through the exclusive `source.endSeq`, then the child's events; when `header.isSeeded` is true, they contain the inherited marker at `inheritedEventCount`. A backend that shares the prefix requires the parent to exist with at least `endSeq` persisted events and writes only the remainder; a copying backend writes all of them. Later parent appends do not change the child. See [`SessionPersistenceCreateOptions`](src/index.ts) for the source fields and creation failures.
 
@@ -80,7 +84,7 @@ This section explains how the seam realizes durable storage and how backends plu
 
 ### Design concept
 
-The package is a seam, not a backend framework: it exports the abstract `SessionPersistence` service, the `SessionHandle` contract, the stable error classes consumers catch, the pure stored-record validation helpers (`storage-contract`), and the branded revision — nothing else. Each provider owns its complete storage runtime (handle class, mutation ordering, single-writer bookkeeping, live-event routing, teardown), and two shared test suites — `runPersistenceContract` and `runLiveWritePathContract` under `tests/` — pin the observable behavior every provider must agree on. Deliberate consequence: providers may resemble each other where their storage happens to be similar, but no implementation machinery crosses the package boundary.
+The package is a seam, not a backend framework: it exports the abstract `SessionPersistence` service, the `SessionHandle` contract, the stable error classes consumers catch, the pure stored-record validation helpers (`storage-contract`), the branded revision, and the sidecar state-file vocabulary (`state-file`) — nothing else. Each provider owns its complete storage runtime (handle class, mutation ordering, single-writer bookkeeping, live-event routing, teardown), and two shared test suites — `runPersistenceContract` and `runLiveWritePathContract` under `tests/` — pin the observable behavior every provider must agree on. Deliberate consequence: providers may resemble each other where their storage happens to be similar, but no implementation machinery crosses the package boundary.
 
 ### The invariants every backend honors
 
@@ -90,6 +94,7 @@ The package is a seam, not a backend framework: it exports the abstract `Session
 - **Durability.** `append` persists best-effort; `flush` — per handle or service-wide — is the barrier that promises storage and also materializes an empty session.
 - **Fail-closed reads.** `validateStoredEvents` refuses unknown event vocabulary and retired pre-release shapes; `assertVersion` refuses foreign format versions.
 - **Single writer per backend instance.** The provider's in-process claim is taken at `create`/`open('write')` and released at handle close.
+- **Sidecar state is whole-file and fail-closed.** `writeState` replaces one complete `state.json` per atomic rename and expects one serialized writer per session; `readState` refuses an unknown state version fail-closed, refuses fields outside the envelope as corruption, and reads absence as `undefined` instead of inventing state.
 
 ### Source map
 
@@ -98,6 +103,7 @@ The package is a seam, not a backend framework: it exports the abstract `Session
 | [`src/index.ts`](src/index.ts) | Plugin entry: the abstract `SessionPersistence` service and re-exported seam vocabulary |
 | [`src/handle.ts`](src/handle.ts) | The `SessionHandle` contract: read/append/flush/close semantics and freshness rules |
 | [`src/storage-contract.ts`](src/storage-contract.ts) | Shared validation: version gate, fail-closed vocabulary, batch materialization, contiguity |
+| [`src/state-file.ts`](src/state-file.ts) | The sidecar state file: envelope schema, strict version gate, atomic read/write |
 | [`src/errors.ts`](src/errors.ts) | Stable handle/ownership failures and format refusals |
 | [`src/revision.ts`](src/revision.ts) | The branded opaque revision token |
 
