@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-28-extensions-and-in-band-recovery.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-28-extensions-and-in-band-recovery.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-28-extensions-and-in-band-recovery:
+  en: b032190eeea8e39e
+  zh: c029d265adce1d5a
+/2026-12-28-extensions-and-in-band-recovery/summary:
+  en: 6ba439d876f96642
+  zh: 1a18be03b92ac8e9
+/2026-12-28-extensions-and-in-band-recovery/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-28-extensions-and-in-band-recovery/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-28-extensions-and-in-band-recovery/compatibility:
+  en: 8536f83032b63cef
+  zh: 1445062fcb16eeea
+/2026-12-28-extensions-and-in-band-recovery/verification:
+  en: 7dd64260baacde57
+  zh: 4975f1e862218933
+/2026-12-28-extensions-and-in-band-recovery/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

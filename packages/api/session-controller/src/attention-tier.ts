@@ -69,12 +69,11 @@ export const ATTENTION_TIER_RECORD = 'plugin:api-session-controller/attention-ti
 /** The one default: an absent/unreadable tier reads as `C` (fail-open). */
 export const DEFAULT_ATTENTION_TIER: AttentionTier = 'C'
 
-declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    /** Latest attention temperature stamp; appended by this unit, folded by the `attentionTier` projection. */
-    'plugin:api-session-controller/attention-tier': { readonly tier: AttentionTier }
-  }
-}
+// ⛔ Deliberately NO `PluginRecordMap` augmentation here: `plugin-record-catalog`
+// fences those declarations to packages experimental by the naming policy, and this
+// release package writes through the Host's public `append` (`ignorable: true`), which
+// needs no typed write surface — the record stays out of SessionEventMap and of the
+// released persistence schemas either way (abcd-1206 记录 + legacy-red-six-1227 件5).
 
 /** One record payload; malformed or foreign data never enters a state. */
 const attentionRecordSchema = z.object({ tier: z.enum(['A', 'B', 'C', 'D']) })
