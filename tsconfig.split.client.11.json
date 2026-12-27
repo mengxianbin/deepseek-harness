@@ -69,7 +69,8 @@
     "packages/client/ui-sidebar-files/tests/scripted-list.client.ts",
     "packages/client/ui-sidebar-files/tests/scripted-watch.client.ts",
     "packages/client/ui-settings-account/src/client/index.ts",
-    "packages/client/resources/src/client/index.ts"
+    "packages/client/resources/src/client/index.ts",
+    "packages/client/ui-settings-general/tests/version-pipeline.client.spec.tsx"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",

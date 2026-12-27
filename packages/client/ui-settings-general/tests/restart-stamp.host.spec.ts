@@ -294,7 +294,13 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
       writeFileSync(join(dshHome, 'cordis.yml'), '[hand]\n')
       const freshParts = computeConfigParts(dshHome, '')
 
-      const restamped = restampRuntimeConfig({ dshHome, registryQuery: () => '' })
+      // 谎A receipt (config-stamp-truth-1225): the write path vouches its own
+      // document — only that path may adopt its fresh read.
+      const restamped = restampRuntimeConfig({
+        dshHome,
+        registryQuery: () => '',
+        receipt: { paths: [join(dshHome, 'profiles', 'web', 'settings.yaml').replace(/\\/g, '/')] },
+      })
       expect(restamped).toBeDefined()
       expect(restamped?.sCfgAppliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
       // The cold hand edit keeps the comparison mismatching: the restamped
@@ -319,5 +325,42 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
   it('restamps nothing before a capture exists', () => {
     resetRestartStampForTest()
     expect(restampRuntimeConfig({ dshHome: fixtureRoot('dsh-restart-stamp-nocache-'), registryQuery: () => '' })).toBeUndefined()
+  })
+
+  it('never adopts a hand edit and never stamps sCfgAppliedAt without an application receipt (谎A gate)', () => {
+    const dshHome = fixtureRoot('dsh-restart-stamp-receipt-')
+    const repositoryRoot = fixtureRoot('dsh-restart-stamp-receiptr-')
+    writeManifest(repositoryRoot, 'a'.repeat(64))
+    mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: dark\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'cordis.yml'), '[]\n')
+    resetRestartStampForTest()
+    try {
+      const captured = restartStamp({ repositoryRoot, dshHome, registryQuery: () => '' })
+      expect(captured.sCfgAppliedAt).toBeUndefined()
+
+      // A HAND edit of the hot surface: no event carries a receipt for it, so
+      // the restamp must keep the capture values exactly (the old unconditional
+      // restamp adopted it and stamped — the 谎A false-green this gate closes).
+      writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: light\n')
+      const untouched = restampRuntimeConfig({ dshHome, registryQuery: () => '' })
+      expect(untouched).toBeDefined()
+      expect(untouched?.sCfgAppliedAt).toBeUndefined()
+      expect(untouched?.sCfg).toBe(captured.sCfg)
+
+      // A receipt that does NOT vouch the hand-edited path: adoption still
+      // refuses it (only the vouched hot part may move), while the receipt
+      // itself stamps the applied instant.
+      const partial = restampRuntimeConfig({
+        dshHome,
+        registryQuery: () => '',
+        receipt: { paths: ['C:/somewhere/else/cordis.patch.yml'] },
+      })
+      expect(partial?.sCfgAppliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+      expect(partial?.sCfg).toBe(captured.sCfg)
+    } finally {
+      resetRestartStampForTest()
+    }
   })
 })

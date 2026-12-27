@@ -548,24 +548,65 @@ function isHotSettingsSurface(path: string): boolean {
 }
 
 /**
- * Re-photograph R's S_cfg segment after the hot write path applied its own
- * documents (P2 热写后重拍): hot-surface parts adopt the fresh read (the
- * write is 已生效), cold parts keep R's capture-time values (their change
- * still owes a restart), a cold file that appeared after capture stays out of
- * R entirely (fresh has it, R doesn't → the comparison keeps mismatching →
- * restart demanded), and a hot file deleted by the write is applied as
- * deleted. `sCfgAppliedAt` stamps the instant for the `applied` receipt.
+ * The single hot-application predicate (谎C 判热单源, config-stamp-truth-1225):
+ * whether one fingerprint part is a surface the application applies without a
+ * restart. BOTH legs route through this one function — the restamp adoption
+ * gate below and the config③ {@link classifyConfigParts} — so the two can
+ * never disagree about what a write applied. `settings.yaml` splits per
+ * top-level section, so only its `ui*` sections ride the hot surface (a cold
+ * section keeps demanding its restart); whole-file parts (profile
+ * `cordis.patch.yml`) are hot as a whole; anything off the profile hot
+ * surface (home files, `cordis.yml`, the lockfile, `env:` parts) is cold.
+ * @param part - One fingerprint part.
+ * @returns true when the part is hot-applied (its move owes no restart).
+ */
+export function hotAppliedPart(part: RestartConfigPart): boolean {
+  if (!isHotSettingsSurface(part.path)) return false
+  if (part.path.endsWith('settings.yaml')) return part.section?.startsWith('ui') === true
+  return part.section === undefined
+}
+
+/** The application's vouch for one restamp (谎A 采纳只盖应用回执,
+ * config-stamp-truth-1225): the exact `/`-normalized paths the event that
+ * triggered the restamp proves the application actually loaded — its own
+ * write target, or the patch surface a successful reconcile composed from
+ * disk. Only a vouched {@link hotAppliedPart} may adopt its fresh read; an
+ * unvouched move is a hand edit the app never loaded and must keep demanding
+ * its restart. */
+export interface RestampReceipt {
+  /** `/`-normalized paths the application vouches as applied. */
+  readonly paths: readonly string[]
+}
+
+/**
+ * Re-photograph R's S_cfg segment after the application vouched a config
+ * change (P2 热写后重拍 + 谎A receipt gate): VOUCHED hot-surface parts adopt
+ * the fresh read (the app loaded them — 已生效), cold parts keep R's
+ * capture-time values (their change still owes a restart), a cold file that
+ * appeared after capture stays out of R entirely (fresh has it, R doesn't →
+ * the comparison keeps mismatching → restart demanded), and a vouched hot
+ * file deleted by the write is applied as deleted. `sCfgAppliedAt` stamps the
+ * instant ONLY when a receipt arrived — no receipt means nothing the app
+ * vouched, so the call returns the cached stamp untouched (不采纳、不盖章):
+ * adopting a hand-edited value without an application receipt is the 谎A
+ * false-green this gate exists to close.
  *
- * No-op (returns the cached stamp unchanged) before the first capture or on
- * a pre-P2 capture without parts — nothing selective to merge, so the
- * conservative lamp state stands.
- * @param options - Injection seams forwarded to the fresh parts read.
+ * No-op (returns the cached stamp unchanged) before the first capture, on a
+ * pre-P2 capture without parts, or without a receipt — nothing selectively
+ * mergeable, so the conservative lamp state stands.
+ * @param options - Injection seams forwarded to the fresh parts read, plus
+ *   the application's {@link RestampReceipt} (`undefined` = no vouch).
  * @returns The restamped cached R, or `undefined` when no capture exists yet.
  */
-export function restampRuntimeConfig(options: RestartStampOptions = {}): RestartStamp | undefined {
+export function restampRuntimeConfig(
+  options: RestartStampOptions & { readonly receipt?: RestampReceipt } = {},
+): RestartStamp | undefined {
   if (cached === undefined) return undefined
   const previous = cached.sCfgParts
   if (previous === undefined) return cached
+  const receipt = options.receipt
+  if (receipt === undefined) return cached
+  const vouched = new Set(receipt.paths.map(path => path.replace(/\\/g, '/')))
   const dshHome = options.dshHome ?? resolveDshHome()
   const query = (options.registryQuery ?? defaultRegistryQuery)()
   const fresh = computeConfigParts(dshHome, query)
@@ -573,7 +614,7 @@ export function restampRuntimeConfig(options: RestartStampOptions = {}): Restart
   const merged = new Map<string, RestartConfigPart>()
   for (const prior of previous) {
     const key = configPartKey(prior)
-    if (isHotSettingsSurface(prior.path)) {
+    if (hotAppliedPart(prior) && vouched.has(prior.path)) {
       const current = freshByKey.get(key)
       if (current !== undefined) merged.set(key, current)
       // A hot file the write deleted: absent from the merge, applied as deleted.
@@ -582,7 +623,7 @@ export function restampRuntimeConfig(options: RestartStampOptions = {}): Restart
     }
   }
   for (const [key, current] of freshByKey) {
-    if (isHotSettingsSurface(current.path) && !merged.has(key)) merged.set(key, current)
+    if (hotAppliedPart(current) && vouched.has(current.path) && !merged.has(key)) merged.set(key, current)
   }
   const sCfgParts = [...merged.values()]
   cached = {
@@ -623,18 +664,32 @@ export function movedConfigParts(
 
 /**
  * Classify moved config parts into the activation action (P2 刷新粗分):
- * `refresh` only when EVERY moved part is a hot-surface `ui-*` settings
- * section — the host applied (or watches) those, so a page refresh finishes
- * the change; anything else (a cold file, a non-`ui` section, an unsectioned
- * whole-file part, an empty move defensively) wants `restart`. The same
- * hot-surface predicate guards the restamp, so the two legs can never
- * disagree about what a write applied.
+ * `refresh` only when EVERY moved part is a {@link hotAppliedPart} — the app
+ * applied (or watches) those surfaces, so a page refresh finishes the change;
+ * anything else (a cold file, a cold `settings.yaml` section, an unsectioned
+ * parse-fallback part, an empty move defensively) wants `restart`. The action
+ * word derives from the SAME single predicate the restamp adoption gate uses
+ * (谎C 判热单源), so the two legs can never disagree about what a write
+ * applied.
  * @param moved - The parts {@link movedConfigParts} reported.
  * @returns The activation action for the copy.
  */
 export function classifyConfigParts(moved: readonly RestartConfigPart[]): ConfigActivationAction {
   if (moved.length === 0) return 'restart'
-  return moved.every(part => isHotSettingsSurface(part.path) && (part.section ?? '').startsWith('ui-'))
-    ? 'refresh'
-    : 'restart'
+  return moved.every(hotAppliedPart) ? 'refresh' : 'restart'
+}
+
+/**
+ * The fingerprint's profile patch-surface paths (`/`-normalized): every
+ * profile's `cordis.patch.yml`. A successful `app-boot/config-reload` vouches
+ * this whole surface — `reconcileProfilePatches` composed every patch layer
+ * from disk before it emitted — so a restamp on that event may adopt their
+ * fresh reads (谎B 手改链重拍, config-stamp-truth-1225). The home patch and
+ * the local slot stay outside {@link hotAppliedPart}'s surface and therefore
+ * outside this vouch.
+ * @param dshHome - DSH home holding the profiles; defaults to the resolved home.
+ * @returns The `/`-normalized profile patch paths, in enumeration order.
+ */
+export function profilePatchSurfacePaths(dshHome: string = resolveDshHome()): string[] {
+  return profileDirectories(dshHome).map(dir => join(dir, 'cordis.patch.yml').replace(/\\/g, '/'))
 }
