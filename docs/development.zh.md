@@ -54,6 +54,14 @@ pnpm run typecheck
 
 `pnpm run typecheck` 成功退出即表示搭建完成。
 
+该脚本与 CI 都用 plain `node` 跑类型检查，CI 的 Node 为 `^24.22.3`。plain `node` 不读取基 `paths` 映射：workspace 说明符经各包 `exports` 映射解析到 `lib/index.js`，因此需要该构建产物；而 `tsx` 遵循 `paths`、直接解析 `src`，不需要构建产物。在已构建 workspace 库的检出上两式等价，未构建时只有 `tsx` 形可跑：
+
+```sh
+pnpm exec tsx scripts/build.ts --scope typecheck
+```
+
+低于包 `engines` 范围的本机 Node 仍可运行 plain 脚本，pnpm 会报 unsupported-engine 警告。
+
 ## 贡献者参考
 
 <a id="typescript-project-layout"></a>
