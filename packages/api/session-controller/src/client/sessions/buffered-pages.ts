@@ -39,3 +39,25 @@ export function tailPageStart(
 export function isDurableEntry(entry: SessionEventLikeEntry): entry is SessionLiveEventEntry {
   return entry.type === 'event'
 }
+
+/**
+ * Find where the retained tail of `entries` begins once at most `turns` Turns may stay: the start of the `turns`-th
+ * Turn counted from the end. A range holding fewer Turns starts at 0 (nothing leaves).
+ * @param entries - contiguous entries or wire records in seq order.
+ * @param turns - maximum Turns to keep; scanning stops at the first Turn boundary that satisfies the budget, so the
+ *   cost is bounded by the retained tail rather than by the transcript.
+ * @returns index of the first entry to keep; 0 when the whole range already fits.
+ */
+export function tailTurnStart(
+  entries: readonly { readonly event: { readonly type: string } }[],
+  turns: number,
+): number {
+  if (!(turns > 0)) return 0
+  let seen = 0
+  for (let index = entries.length - 1; index > 0; index--) {
+    if (entries[index]?.event.type !== 'turn/start') continue
+    seen += 1
+    if (seen >= turns) return index
+  }
+  return 0
+}

@@ -8,7 +8,10 @@ import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-clie
 import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { RecentSessionViews } from '../src/client/recent-views.ts'
+import {
+  RecentSessionViews, STARTUP_WARM_BUDGET_BYTES, STARTUP_WARM_MEMORY_CAP,
+  WARM_SESSION_BYTES, startupWarmMemoryCap,
+} from '../src/client/recent-views.ts'
 
 const sid = (id: string): SessionId => brandString<SessionId>(id)
 
@@ -209,22 +212,33 @@ describe('recently viewed Sessions', () => {
 
 describe('startup warm', () => {
   it('warms the most recently active Sessions once, in activity order', () => {
-    const ids = Array.from({ length: 12 }, (_, index) => sid(`s${index}`))
+    // `bench`'s default Host limit; the warm takes the smaller of that and the memory-derived cap.
+    const budget = Math.min(10, STARTUP_WARM_MEMORY_CAP)
+    const ids = Array.from({ length: budget + 4 }, (_, index) => sid(`s${index}`))
     const b = bench(ids)
     ids.forEach((id, index) => { b.update(id, { updatedAt: index }) })
     b.recent.show(sid('s0'))
     b.recent.warmStartup()
-    expect(b.retained()).toEqual([
-      sid('s11'), sid('s10'), sid('s9'), sid('s8'), sid('s7'), sid('s6'), sid('s5'), sid('s4'),
-    ])
+    expect(b.retained()).toEqual(
+      Array.from({ length: budget }, (_, index) => sid(`s${ids.length - 1 - index}`)),
+    )
     // A repeated request and a later list never seed again: the newest arrival stays cold until the main view
     // leaves a Session for it.
     b.recent.warmStartup()
     const state = b.list.getSnapshot()
     const fresh = sid('fresh')
     b.list.set({ ...state, ids: [fresh, ...state.ids], byId: { ...state.byId, [fresh]: row(fresh, { updatedAt: 99 }) } })
-    expect(b.retain).toHaveBeenCalledTimes(8)
+    expect(b.retain).toHaveBeenCalledTimes(budget)
     expect(b.retained()).not.toContain(fresh)
+  })
+
+  it('derives the warm budget from measured memory instead of a count', () => {
+    // The cap is a byte ceiling divided by one Session's measured cost — never a literal number of Sessions.
+    expect(STARTUP_WARM_MEMORY_CAP).toBe(startupWarmMemoryCap(STARTUP_WARM_BUDGET_BYTES, WARM_SESSION_BYTES))
+    expect(startupWarmMemoryCap(STARTUP_WARM_BUDGET_BYTES, STARTUP_WARM_BUDGET_BYTES / 4)).toBe(4)
+    // A Session too expensive for the whole ceiling still leaves one slot, so the warm never switches itself off.
+    expect(startupWarmMemoryCap(STARTUP_WARM_BUDGET_BYTES, STARTUP_WARM_BUDGET_BYTES * 2)).toBe(1)
+    expect(STARTUP_WARM_MEMORY_CAP).toBeGreaterThan(1)
   })
 
   it('keeps the current, blank, and archived Sessions out of the warm seed', () => {
@@ -285,14 +299,14 @@ describe('startup warm', () => {
     expect(b.retained()).toEqual([sid('other')])
   })
 
-  it('warms up to the fixed budget while the Host sends no limit', () => {
-    const ids = Array.from({ length: 12 }, (_, index) => sid(`n${index}`))
+  it('warms up to the memory-derived cap while the Host sends no limit', () => {
+    const ids = Array.from({ length: STARTUP_WARM_MEMORY_CAP + 4 }, (_, index) => sid(`n${index}`))
     const b = bench(ids)
     ids.forEach((id, index) => { b.update(id, { updatedAt: index }) })
     b.recentViewLimit.set(undefined)
     b.recent.show(sid('n0'))
     b.recent.warmStartup()
-    expect(b.retained()).toHaveLength(8)
+    expect(b.retained()).toHaveLength(STARTUP_WARM_MEMORY_CAP)
   })
 })
 

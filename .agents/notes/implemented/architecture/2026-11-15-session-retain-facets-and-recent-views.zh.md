@@ -81,7 +81,7 @@ ui-workspace 的 [navigation](../../../../packages/client/ui-workspace/src/clien
 
 它的顺序记录用户做过什么：Session 离开主视图的顺序，以及主视图当前显示的 Session。一个幂等的 `sync()` 根据这些状态和当前的 Session 列表、Workspace 列表与 Session UI 状态算出应持有的 Session，先 retain 缺少的，再释放其余的。导航在 retain 新的 `mainView` 引用之后、释放上一个之前调用 `show(sessionId)`；Session 列表、Workspace 列表和状态变化时调用 `sync()`。retain 会同步发布 Session 列表，因此重入的 `sync()` 只标记状态已变化，正在执行的一轮会重复，直到选择稳定。
 
-刚加载的页面还没有离开过任何 Session，因此它的每次首次点击都要付一次冷历史打开。于是导航只调用一次 `warmStartup()`：等主视图显示出它的 Session、且 Session 列表有内容之后，下一次 `sync()` 会把最近活跃的合格 Session 追加到顺序末尾——最多 `STARTUP_WARM_LIMIT`（8）个、不超过 `recentViewLimit`、且排在主视图已离开的会话之后——让 Host 侧的最近活跃在后台预热，而不是在点击时才加载，同时被恢复的 Session 永远保住第一次打开。播种只跑一次，之后的列表不再重播；停止同步会清掉这个请求，插件重新激活时会再次预热。
+刚加载的页面还没有离开过任何 Session，因此它的每次首次点击都要付一次冷历史打开。于是导航只调用一次 `warmStartup()`：等主视图显示出它的 Session、且 Session 列表有内容之后，下一次 `sync()` 会把最近活跃的合格 Session 追加到顺序末尾——最多 `STARTUP_WARM_MEMORY_CAP` 个（由内存上限推导，2026-12-26 起；本档写就时是 `STARTUP_WARM_LIMIT`（8）个）、不超过 `recentViewLimit`、且排在主视图已离开的会话之后——让 Host 侧的最近活跃在后台预热，而不是在点击时才加载，同时被恢复的 Session 永远保住第一次打开。播种只跑一次，之后的列表不再重播；停止同步会清掉这个请求，插件重新激活时会再次预热。
 
 | 规则 | 行为 |
 |---|---|

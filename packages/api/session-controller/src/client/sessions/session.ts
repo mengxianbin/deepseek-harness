@@ -54,6 +54,18 @@ export const PAGE_MESSAGES = 50
 
 const HISTORY_PAGE_OPTIONS = { maxMessages: 500, turnWindow: { minMessages: PAGE_MESSAGES, minTurns: 2 } }
 
+/**
+ * Turns a Session keeps while no facet derives from its window (the held, off-screen surface): the retained surface —
+ * stream buffer first, then the event window — keeps the newest Turns and evicts the oldest, so keeping a Session warm
+ * costs a bounded tail instead of its whole transcript.
+ *
+ * The value follows the measured heap cost of one retained Turn (tail-window-warm-cap-1226 baseline, 2026-12-26:
+ * see `tests/tail-window-memory.client.spec.ts`, which prints the per-Turn table) against the per-Session budget the
+ * startup warm allows. It is a cap on what a held Session keeps, not on what the main view may page through: the cap
+ * lifts while a facet derives ({@link Session.setTailHeld}), so reading further back still works.
+ */
+export const TAIL_WINDOW_TURNS = 64
+
 /** Minimum messages per page while a turn jump loops backwards. */
 export const JUMP_PAGE_MESSAGES = 200
 
@@ -107,6 +119,8 @@ export class Session implements SessionFace {
   private baseSeq = SessionLogOffset(0)
   private hasMore = false
   private historyWasPartial = false
+  /** Whether no deriving facet keeps the window: the tail cap applies to that held surface only. */
+  private tailHeld = false
   private openState: OpenState = 'cold'
   private openError: RemoteFailure | null = null
   private openPromise: Promise<void> | null = null
@@ -690,6 +704,44 @@ export class Session implements SessionFace {
   }
 
   /**
+   * Apply or lift the tail-window cap. The cap belongs to the held surface: while a facet derives from the window the
+   * main view is reading it and paging back must keep working, so the cap lifts with the facet and applies once no
+   * facet holds the Session any longer (Client Sessions calls this on every retention change).
+   * @param held - whether no deriving facet keeps the window.
+   */
+  setTailHeld(held: boolean): void {
+    if (this.tailHeld === held) return
+    this.tailHeld = held
+    if (held) this.enforceTailWindow()
+  }
+
+  /**
+   * Keep at most {@link TAIL_WINDOW_TURNS} Turns in the retained surface: the stream buffer loses its oldest records
+   * first (the Host becomes their older boundary), then the window loses its head, which re-arms `hasMore` and moves
+   * `baseSeq` so the next page read starts exactly where the window now does. No-op while a facet derives, while a
+   * page is in flight, or when the surface already fits.
+   */
+  private enforceTailWindow(): void {
+    const events = this.events
+    if (!this.tailHeld || events === undefined || this.openState !== 'open') return
+    // A page being prepared or consumed owns the window; the release path cuts it once paging settles.
+    if (this.olderRequest !== null || this.pendingHistory !== null) return
+    const { entries } = this.eventSource.getSnapshot()
+    const drop = events.capTail(entries, TAIL_WINDOW_TURNS)
+    if (drop === 0) return
+    const kept = entries.slice(drop)
+    const first = kept[0]
+    // The cut lands on a Turn start (durable); anything else would publish a client-only live row as the head.
+    if (first === undefined || first.type !== 'event') return
+    events.releaseWindowBefore(first.event.seq)
+    this.baseSeq = SessionLogOffset(first.event.seq)
+    this.hasMore = true
+    this.historyWasPartial = true
+    this.eventSource.replace(kept, true)
+    this.notifier.markDirty()
+  }
+
+  /**
    * Keep only the last page visible and buffer the older entries in the event stream, so paging back returns them
    * without a request. Applies only to an open window longer than one page with no paging in progress.
    */
@@ -850,6 +902,8 @@ export class Session implements SessionFace {
       }
     }
     this.notifier.markDirty()
+    // A held Session opens straight into its budget: a page longer than the tail is cut as it lands.
+    this.enforceTailWindow()
   }
 
   private publishAssistantEntry(result: ClientAssistantStreamResult): void {
@@ -906,6 +960,9 @@ export class Session implements SessionFace {
     // registered by the feed subscribers above, so the echo-retirement frame
     // scheduled here always runs after the durable node became renderable.
     this.observeSubmissionEvent(event)
+    // One check per Turn boundary keeps a held Session inside its tail budget; the scan it may trigger is bounded by
+    // the retained tail, so a follow stream costs O(1) per event instead of O(window).
+    if (event.type === 'turn/start') this.enforceTailWindow()
     return awaitingFirstTurn !== this.firstPromptPendingTurn
   }
 

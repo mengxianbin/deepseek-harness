@@ -172,14 +172,18 @@ function incrementedTitle(title: string): string {
 
 /**
  * Drop what no remaining reference keeps: the connection when none keeps it, otherwise the older window pages
- * when no facet computes over them any longer.
+ * when no facet computes over them any longer. The tail cap follows the same facet edge — applied once the window
+ * has been buffered, so both halves of the retained surface land inside the Turn budget.
  */
 function releaseConnectionWork(session: Session, before: SessionRetainInfo, after: SessionRetainInfo): void {
+  const held = after.retainedFacets === undefined
   if ((before.connectionCount ?? 0) > 0 && after.connectionCount === undefined) {
     void session.disconnect()
+    session.setTailHeld(held)
     return
   }
   if (before.retainedFacets !== undefined && after.retainedFacets === undefined) session.bufferOlder()
+  session.setTailHeld(held)
 }
 
 interface ScopeRecord {
@@ -602,6 +606,9 @@ export class ClientSessions implements ISessions {
     const record = this.scopes.get(id) ?? this.materializeScope(id)
     const use = { source, facets, connected }
     record.retention = shiftRetention(record.retention, use, 1)
+    // A facet returning lifts the tail cap so the view may page back; a facet-less retain (recent views, the startup
+    // warm seed) applies it, which is the state the cap exists for.
+    record.session.setTailHeld(record.retention.retainedFacets === undefined)
     const reference = new ClientSessionReference(id, record, () => {
       if (!record.live) return
       const before = record.retention

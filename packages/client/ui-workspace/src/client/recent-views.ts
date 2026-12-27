@@ -1,6 +1,9 @@
 /** Recently viewed Sessions that keep their history stream after leaving the main view. */
-import type {
-  ISessions, SessionListState, SessionReference,
+import {
+  TAIL_WINDOW_TURNS,
+  type ISessions,
+  type SessionListState,
+  type SessionReference,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -8,10 +11,32 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /**
- * Sessions the startup warm keeps besides the ones the main view left: a fixed background budget, so a fresh page
- * opens its likely next clicks without waiting for the Host to send a limit.
+ * Bytes one warm Session was measured to keep, and the page-heap ceiling the background warm may grow by: the number
+ * of Sessions is derived from those two, so the budget is a memory bound instead of a hard-coded count.
+ *
+ * `WARM_TURN_BYTES` is the per-Turn cost of the hot-session baseline (forced-GC heap delta of one retained Session
+ * at small / medium / large transcript scales: 6.69–7.36 KiB per Turn, rounded up), `TAIL_WINDOW_TURNS` the Turns a
+ * held Session's tail window keeps, so `WARM_SESSION_BYTES` is what one warm Session costs. `STARTUP_WARM_BUDGET_BYTES`
+ * is the ceiling that cost is divided into; the Host's `recentViewLimit` still binds below the result.
+ * Source table: `tail-window-memory.client.spec.ts`, measured 2026-12-26.
  */
-const STARTUP_WARM_LIMIT = 8
+export const WARM_TURN_BYTES = 7.5 * 1024
+export const WARM_SESSION_BYTES = TAIL_WINDOW_TURNS * WARM_TURN_BYTES
+export const STARTUP_WARM_BUDGET_BYTES = 64 * 1024 * 1024
+
+/**
+ * How many Sessions a warm memory budget holds at one Session's measured cost — never below one, so a runaway
+ * reading can never disable the warm entirely.
+ * @param memoryBudget - bytes the warm may keep.
+ * @param sessionBytes - bytes one warm Session costs.
+ * @returns Sessions the budget admits.
+ */
+export function startupWarmMemoryCap(memoryBudget: number, sessionBytes: number): number {
+  return Math.max(1, Math.floor(memoryBudget / Math.max(1, sessionBytes)))
+}
+
+/** Sessions the startup warm may hold from memory alone; `recentViewLimit` still binds below it. */
+export const STARTUP_WARM_MEMORY_CAP = startupWarmMemoryCap(STARTUP_WARM_BUDGET_BYTES, WARM_SESSION_BYTES)
 
 /**
  * Attention-ordered retention of non-blank Sessions left by the main view.
@@ -138,8 +163,9 @@ export class RecentSessionViews {
   /**
    * Append the Host's most recently active Sessions once, behind anything the main view already left, so the order
    * stays "most recently left first". Nothing seeds before the main view shows a Session: the restored Session
-   * keeps the first open, and the warm follows it. A later list never reseeds, and the budget follows the current
-   * limit so a small limit does not acquire Sessions the next pass would evict.
+   * keeps the first open, and the warm follows it. A later list never reseeds, and the budget is
+   * `min(recentViewLimit, STARTUP_WARM_MEMORY_CAP)` — the Host's count when it sends one, the memory-derived ceiling
+   * when it does not, and never a count this file invented.
    */
   private seedStartupWarm(): void {
     if (!this.startupWarmRequested || this.startupWarmed || this.current === undefined) return
@@ -147,7 +173,7 @@ export class RecentSessionViews {
     if (ids.length === 0) return
     this.startupWarmed = true
     const workspaces = this.workspaces.list.getSnapshot()
-    const budget = Math.min(STARTUP_WARM_LIMIT, this.limit.getSnapshot() ?? STARTUP_WARM_LIMIT)
+    const budget = Math.min(this.limit.getSnapshot() ?? STARTUP_WARM_MEMORY_CAP, STARTUP_WARM_MEMORY_CAP)
     const warm: { id: SessionId; at: number }[] = []
     for (const id of ids) {
       if (id === this.current) continue
