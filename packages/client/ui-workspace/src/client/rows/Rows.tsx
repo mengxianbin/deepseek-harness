@@ -718,7 +718,7 @@ function deliberateStopNotes(
   node: Pick<SessionNode, 'running' | 'deliberateStop' | 'childComposition'>,
   t: RowTranslate,
 ): readonly SessionStatus[] {
-  if (node.running === true) return []
+  if (node.running) return []
   const notes: SessionStatus[] = []
   if (node.deliberateStop === true) {
     notes.push({ state: 'idle', label: t('status.deliberateStop') })
