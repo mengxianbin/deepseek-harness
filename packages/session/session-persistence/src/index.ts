@@ -12,9 +12,14 @@ import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
 import { registerSessionWriteLane } from './write-lane.ts'
+import { readSessionState, writeSessionState } from './state-file.ts'
+import type { SessionStateFile } from './state-file.ts'
+import { SessionPersistenceNotFoundError } from './errors.ts'
 
 // Re-export the metadata vocabulary so Consumers import it from the Service Definition.
 export type { SessionHeader } from '@deepseek-ai/dsh-session'
+export type { SessionStateFile } from './state-file.ts'
+export { SESSION_STATE_FILENAME, SESSION_STATE_VERSION } from './state-file.ts'
 export { SessionPersistenceRevision } from './revision.ts'
 export type {
   SessionAccess,
@@ -163,6 +168,12 @@ export interface SessionPersistenceListOptions {
   readonly select?: (header: SessionHeader) => boolean
 }
 
+/** Options for {@link SessionPersistence.readState} and {@link SessionPersistence.writeState}. */
+export interface SessionPersistenceStateOptions {
+  /** Optional cancellation observed before backend work starts. */
+  readonly signal?: AbortSignal
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionPersistence: SessionPersistence
@@ -268,6 +279,51 @@ export abstract class SessionPersistence extends Service {
    * @returns one snapshot per stored session.
    */
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+  /**
+   * Read one stored session's overwritable sidecar state (`state.json` in the
+   * session directory) without opening its event log.
+   *
+   * Absence is a normal result: a session whose state file does not exist —
+   * every session written before sidecar state existed — reads as
+   * `undefined`, and its state comes from the transcript fold instead.
+   * @param id - the stored session to observe.
+   * @param options - optional cancellation.
+   * @returns the frozen state, or `undefined` when the session or its state file is absent.
+   * @throws {SessionFormatUnsupportedError} when the file carries a state version this build does not read.
+   * @throws {SessionPersistenceCorruptionError} when the file fails the state schema.
+   */
+  async readState(id: SessionId, options?: SessionPersistenceStateOptions): Promise<SessionStateFile | undefined> {
+    const directory = await this.stateDirectory(id, options)
+    if (directory === undefined) return undefined
+    return readSessionState(directory)
+  }
+
+  /**
+   * Replace one stored session's overwritable sidecar state in one atomic
+   * step, creating the session directory when it is absent. Each call
+   * replaces the whole file: callers serialize per session, because an
+   * interleaved writer's update is lost.
+   * @param id - the stored session whose state is replaced.
+   * @param state - the complete next state; it must carry {@link SESSION_STATE_VERSION}.
+   * @param options - optional cancellation.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   * @throws {TypeError} when `state` fails the schema or is not losslessly JSON-serializable.
+   */
+  async writeState(id: SessionId, state: SessionStateFile, options?: SessionPersistenceStateOptions): Promise<void> {
+    const directory = await this.stateDirectory(id, options)
+    if (directory === undefined) throw new SessionPersistenceNotFoundError(id)
+    await writeSessionState(directory, state)
+  }
+
+  /**
+   * Resolve the directory that owns one stored session's local artifacts,
+   * the directory {@link readState} and {@link writeState} address.
+   * @param id - the stored session to resolve.
+   * @param options - optional cancellation.
+   * @returns the session directory, or `undefined` when the session does not exist.
+   */
+  protected abstract stateDirectory(id: SessionId, options?: SessionPersistenceStateOptions): Promise<string | undefined>
 }
 
 export default SessionPersistence

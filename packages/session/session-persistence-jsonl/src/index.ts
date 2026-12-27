@@ -31,6 +31,7 @@ import {
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
+  type SessionPersistenceStateOptions,
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
@@ -693,6 +694,27 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     signal?.throwIfAborted()
     return snapshots
+  }
+
+  /**
+   * Resolve the directory that owns one stored session's local artifacts.
+   * @param id - the stored session to resolve.
+   * @param options - optional cancellation.
+   * @returns the session directory, or `undefined` when the session does not exist.
+   */
+  protected async stateDirectory(
+    id: SessionId,
+    options?: SessionPersistenceStateOptions,
+  ): Promise<string | undefined> {
+    const snapshot = await this.stat(id, options)
+    // A created-but-not-yet-flushed session has no stored header yet; its
+    // live header carries the same cwd, so the sidecar resolves before the
+    // first flush as well (ext-migration-audit-1226 B). Absent in both
+    // places means the session does not exist here.
+    const live = this.ctx.get('sessions')
+    const cwd = snapshot?.header.cwd ?? live?.get(id)?.header.cwd
+    if (cwd === undefined) return undefined
+    return sessionDir(this.root, cwd, id)
   }
 
   // --- handle-facing storage internals (package-private via the handle class below) ---

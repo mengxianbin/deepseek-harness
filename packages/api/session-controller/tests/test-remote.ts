@@ -268,7 +268,7 @@ async function installControllers(
     // session-list-full-slim-1110 P2): both row cuts pre-exclude these sets
     // before any header read; tests without a workspace registry mean
     // "nothing is archived and nothing is a subagent".
-    ctx.provide('workspaceRegistry', { archivedSessionIds: [], subagentSessionIds: new Set() } as never)
+    ctx.provide('workspaceRegistry', { archivedSessionIds: [], subagentSessionIds: new Set(), sessionHeaders: new Map() } as never)
   }
   if (ctx.get('agentDefaultModel') === undefined) {
     ctx.provide('agentDefaultModel', {

@@ -131,6 +131,8 @@ class CatalogWorkflowEngine extends WorkflowEngine {
 
 /** Schema collection needs the persistence service but must never access stored Sessions. */
 class CatalogSessionPersistence extends SessionPersistence {
+  // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+  protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
   create = unavailableCatalogPersistence
   open = unavailableCatalogPersistence
   flush = unavailableCatalogPersistence

@@ -116,6 +116,8 @@ function entryRevision(entry: { events: SessionEvent[] }): SessionPersistenceRev
 }
 
 class TestPersistence extends SessionPersistence {
+  // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+  protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
   static entries = new Map<SessionIdType, { meta: SessionHeader; events: SessionEvent[] }>()
   static listFailure: unknown
   static listOverride: ((signal?: AbortSignal) => Promise<SessionPersistenceSnapshot[]>) | undefined

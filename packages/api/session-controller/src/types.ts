@@ -467,11 +467,17 @@ export interface SessionUpdateExtensionsRequest {
   readonly extensions: Readonly<Record<string, string>>
 }
 
-/** The complete merged extension area and the durable event position that committed it. */
+/** The complete merged extension area and the durable write position that committed it. */
 export interface SessionUpdateExtensionsValue {
-  /** Whole area after the merge — header values plus every event-carried key. */
+  /** Whole area after the merge — header values plus every carried key. */
   readonly extensions: Readonly<Record<string, string>>
-  /** Seq of the `session/extensions` event that committed the snapshot. */
+  /**
+   * Position that committed the snapshot (ext-migration-audit-1226 B): the
+   * sidecar state file's `rev`, which continues the transcript's event-seq
+   * line — the first sidecar write takes the position its `session/extensions`
+   * append would have claimed, so the answer stays monotonic for consumers
+   * that compare write positions across the carrier change.
+   */
   readonly seq: number
 }
 

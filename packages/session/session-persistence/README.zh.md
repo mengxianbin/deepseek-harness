@@ -33,7 +33,7 @@ kind: "package-reference"
 
 ### 服务提供什么
 
-挂载后端后，五个服务方法寻址已存储会话：
+挂载后端后，七个服务方法寻址已存储会话：
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -41,10 +41,14 @@ const handle = await ctx.sessionPersistence.open(id, 'write')  // claim single-w
 const reader = await ctx.sessionPersistence.open(id, 'read')   // observe without ownership
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
+const state = await ctx.sessionPersistence.readState(id)       // sidecar state.json contents, or undefined when absent
+await ctx.sessionPersistence.writeState(id, state)             // atomically replace the whole sidecar state file
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
 ```
 
 服务级 `flush()` 排空每个活跃写句柄已路由的事件并把其会话实体化，效果与各句柄自己的 `flush` 完全相同；失败按会话聚合为一个 `AggregateError` 而不中途放弃清扫，清扫途中被关闭的句柄视同已 flush，因为 close 本身会持久排空。
+
+`readState(id)` 与 `writeState(id, state)` 寻址会话的旁挂状态文件——会话目录内的 `state.json`，仅追加日志旁边的可覆写伴生文件，按 `SessionHeader.extensions` 的值形承载可变会话状态。缺失是正常的读取结果：在旁挂状态存在之前写出的会话读回 `undefined`，其状态改由转录折叠提供。`writeState` 以一次原子步骤整体替换该文件（会话目录不存在时先创建），对不存在的会话以 `SessionPersistenceNotFoundError` 拒绝，并要求调用方按会话串行写——交错写入方的更新会丢失。schema 是严格的：以 `SESSION_STATE_VERSION` 为准，未知状态版本以 `SessionFormatUnsupportedError` fail-closed 拒绝，信封之外的字段以 `SessionPersistenceCorruptionError` 拒绝，因此任何字段变更都要升版本。
 
 `create(header, { source, inheritedEventCount })` 持久保存完整的 fork 历史后才返回写句柄。`source.events` 从 seq 0 起：截至不包含末端位置的 `source.endSeq` 的父会话已存储前缀，其后是子会话事件；`header.isSeeded` 为 true 时，这些事件在 `inheritedEventCount` 处包含继承标记。共享前缀的后端要求父会话存在且至少持久化了 `endSeq` 个事件，并只写入其余部分；复制的后端写入全部事件。父会话后续追加不会改变子会话。来源字段和创建失败见 [`SessionPersistenceCreateOptions`](src/index.ts)。
 
@@ -80,7 +84,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 ### 设计理念
 
-本包是 seam，而不是后端框架：它只导出抽象 `SessionPersistence` 服务、`SessionHandle` 约定、消费方捕获的稳定错误类、纯函数的存储记录校验辅助（`storage-contract`）以及带品牌类型的修订值——再无其他。每个提供方拥有自己完整的存储运行时（句柄类、修改排序、单写者记账、实时事件路由、拆卸），`tests/` 下的两套共享测试套件——`runPersistenceContract` 与 `runLiveWritePathContract`——固定所有提供方都必须一致的可观察行为。有意为之的后果：各提供方在存储恰好相似之处可以彼此相像，但没有任何实现机制跨越包边界。
+本包是 seam，而不是后端框架：它只导出抽象 `SessionPersistence` 服务、`SessionHandle` 约定、消费方捕获的稳定错误类、纯函数的存储记录校验辅助（`storage-contract`）、带品牌类型的修订值，以及旁挂状态文件词汇（`state-file`）——再无其他。每个提供方拥有自己完整的存储运行时（句柄类、修改排序、单写者记账、实时事件路由、拆卸），`tests/` 下的两套共享测试套件——`runPersistenceContract` 与 `runLiveWritePathContract`——固定所有提供方都必须一致的可观察行为。有意为之的后果：各提供方在存储恰好相似之处可以彼此相像，但没有任何实现机制跨越包边界。
 
 ### 每个后端必须遵守的不变量
 
@@ -90,6 +94,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 - **持久性。** `append` 尽力而为地持久化；`flush`——逐句柄或服务级——是承诺存储并同时把空会话实体化的屏障。
 - **遇到未知或无效格式时拒绝读取。** `validateStoredEvents` 拒绝未知事件词汇与已废弃的预发布形态；`assertVersion` 拒绝外来格式版本。
 - **每个后端实例单写者。** 提供方的进程内认领在 `create`/`open('write')` 时取得，在句柄关闭时释放。
+- **旁挂状态整文件、fail-closed。** `writeState` 每次以原子 rename 整体替换一份完整的 `state.json`，并要求每个会话一个串行写入方；`readState` 对未知状态版本 fail-closed 拒绝，对信封之外的字段按损坏拒绝，并把缺失读作 `undefined` 而不是凭空造状态。
 
 ### 源码地图
 
@@ -98,6 +103,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 | [`src/index.ts`](src/index.ts) | 插件入口：抽象 `SessionPersistence` 服务与重新导出的 seam 词汇 |
 | [`src/handle.ts`](src/handle.ts) | `SessionHandle` 约定：read/append/flush/close 语义与新鲜度规则 |
 | [`src/storage-contract.ts`](src/storage-contract.ts) | 共享校验：版本门禁、未知事件词汇拒绝、批次实体化、连续性 |
+| [`src/state-file.ts`](src/state-file.ts) | 旁挂状态文件：信封 schema、严格版本门禁、原子读写 |
 | [`src/errors.ts`](src/errors.ts) | 稳定的句柄/所有权失败与格式拒绝 |
 | [`src/revision.ts`](src/revision.ts) | 带品牌类型的不透明修订值 token |
 
