@@ -1099,25 +1099,27 @@ export function compareRestingRows(
 }
 
 /**
- * 档位 (disposition tier) — key ③ of the five-layer ordering (设计
- * session-row-redesign-1202 §一 排序键表). row-perm-triaxis-1221 二值化:
- * the freeze-permission axis's two values — 托管 `auto` / 非托管 `human`
- * (legacy `human-thaw` / `human-freeze` read-compat normalize to `human`;
- * their difference lives in the现态, carried by key ② `frozen`). Tier plus
- * key ② still collapse into the four zones 人解 ＞ 托管未冻 ＞ 托管已冻 ＞
- * 人冻 — the rank now reads key ②'s lane (see {@link tierRankInLane}).
+ * 权限·冻结轴 (freeze-permission tier) — 键③ 的轴1 (设计
+ * session-row-redesign-1202 §一 排序键表, 2026-12-28 四次修订 改称「权限」).
+ * row-perm-triaxis-1221 二值化: the freeze-permission axis's two values —
+ * 托管 `auto` / 非托管 `human` (legacy `human-thaw` / `human-freeze`
+ * read-compat normalize to `human`; their difference lives in the 现态,
+ * carried by key ② `frozen`). 键③ now ranks BOTH permission axes together:
+ * this tier plus the archive axis ({@link archiveManagedOf}) collapse into
+ * the four units 双非 ＞ A非F托 ＞ A托F非 ＞ 双托 ({@link permissionRank4});
+ * key ② frozen stays above, so the 8 zones sort 未冻 4 区 then 已冻 4 区.
  */
 export type SortTier = 'human' | 'auto'
 
 /**
- * 状态色 (status color) — key ③ of the four-key ordering (设计
- * session-row-redesign-1202 §一 排序键表): 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰, one
- * whole segment read at once; 红黄 never lifts across tiers.
+ * 状态色 (status color) — key ④ of the five-layer ordering (设计
+ * session-row-redesign-1202 §一 排序键表, 2026-12-28 四次修订编号): 红 ＞ 黄 ＞
+ * 绿 ＞ 转圈 ＞ 灰, one whole segment read at once; 红黄 never lifts across tiers.
  */
 export type SortColor = 'red' | 'yellow' | 'green' | 'spinning' | 'gray'
 
 /**
- * Read a row's 注意力温度 (attention tier) off its projection wire value — the
+ * Read a row's 分组章·注意力温度 (attention tier) off its projection wire value — the
  * client-side canonical default for the five-layer ordering (设计
  * session-row-redesign-1202 §十一 拍板①). The wire value is the session-side
  * single source (`attentionTier` projection, `?? 'C'` fail-open at the host);
@@ -1172,17 +1174,28 @@ const SORT_ATTENTION_RANK: Readonly<Record<AttentionTier, number>> = {
 /** The four attention tiers a row can carry, in descending sort order. */
 export const ATTENTION_TIERS: readonly AttentionTier[] = ['A', 'B', 'C', 'D']
 
-/** The row facts the five-layer formula ranks; pure input, no second state. */
+/**
+ * The row facts the five-layer formula ranks; pure input, no second state.
+ */
 export interface FourKeyFacts {
   /**
-   * 键① 注意力温度: A ＞ B ＞ C ＞ D. Absent ⇒ `C` (fail-open, so every legacy
-   * caller's facts are all-C and key ① never fires — 零回归).
+   * 键① 分组章 (注意力温度 ABCD): A ＞ B ＞ C ＞ D. Absent ⇒ `C` (fail-open, so
+   * every legacy caller's facts are all-C and key ① never fires — 零回归).
    */
   attention?: AttentionTier
   /** 键② 冻结态: `false` (未冻) sorts before `true` (已冻). */
   frozen: boolean
-  /** 键③ 档位 (二值 row-perm-triaxis-1221): 非托管 `human` ／ 托管 `auto`; rank 随键② 分道 (见 {@link tierRankInLane}). */
+  /**
+   * 键③ 权限·冻结轴 (四档 row-perm-triaxis-1221 轴1): 非托管 `human` (F非) ／
+   * 托管 `auto` (F托); 与 {@link archiveManagedOf} 合成四档 rank
+   * (见 {@link permissionRank4}) — 2026-12-28 起不再随键② 分道。
+   */
   tier: SortTier
+  /**
+   * 键③ 权限·归档轴 (轴2, 2026-12-28 接入排序): `false` = 非托管归档 (A非),
+   * `true` = 托管归档 (A托); 投影缺省已在 {@link archiveManagedOf} 按类解析。
+   */
+  archiveManaged: boolean
   /** 键④ 状态色: 红 0 ＞ 黄 1 ＞ 绿 2 ＞ 转圈 3 ＞ 灰 4. */
   color: SortColor
   /** 键⑤ 最近更新: newer sorts first. */
@@ -1190,19 +1203,50 @@ export interface FourKeyFacts {
 }
 
 /**
- * Rank of a {@link SortTier} inside one 键② frozen lane (row-perm-triaxis-1221
- * 二值: a static rank can no longer spell the four zones — a `human` row may
- * be frozen too, so the old 人解/人冻 invariants died with the third value).
- * 未冻 lane: 非托管 `human` ＞ 托管 `auto` (人解 zone first); 已冻 lane: 托管
- * `auto` ＞ 非托管 `human` (人冻 zone last) — the拍板 four zones
- * 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 keep their exact order.
- * @param tier - the row's disposition tier.
- * @param frozen - the row's 键② state (both rows share it when this ranks).
- * @returns the in-lane rank, lower sorts earlier.
+ * Read a row's 归档权限 (archive permission, 键③ 轴2) off its projection wire
+ * value — the axis row-perm-triaxis-1221 split out on 2026-12-22, picked up
+ * by the sort on 2026-12-28 (裁定 = ask `sort-perm` Q1 甲). Structural read of
+ * `projectionValues['managed']` (wire `{mode, source, sessionType}`, the
+ * `SessionClassLine` precedent): `mode === 'managed'` ⇒ 托管, `mode ===
+ * 'non-managed'` ⇒ 非托管; missing or malformed fails open to the
+ * session-class default — `bot-boss`/`bot-worker` ⇒ 托管, human/unknown ⇒
+ * 非托管 (the same direction `managed-projection` computes host-side, so a
+ * standalone row without the archive plugin sorts exactly like its class
+ * says). Worst case = rows carrying neither projection all read A非 and key ③
+ * degrades to the freeze axis alone (fail-open, 不炸不卡).
+ * @param summary - the session list row carrying the projection values.
+ * @returns whether the row's archive permission is managed.
  */
-function tierRankInLane(tier: SortTier, frozen: boolean): number {
-  if (frozen) return tier === 'auto' ? 0 : 1
-  return tier === 'human' ? 0 : 1
+export function archiveManagedOf(summary: Pick<SessionSummary, 'projectionValues'>): boolean {
+  const values = summary.projectionValues as Readonly<Record<string, unknown>> | undefined
+  const managed = values?.['managed']
+  if (managed !== null && typeof managed === 'object') {
+    const mode = (managed as { mode?: unknown }).mode
+    if (mode === 'managed') return true
+    if (mode === 'non-managed') return false
+  }
+  return values?.['sessionClass'] === 'bot-boss' || values?.['sessionClass'] === 'bot-worker'
+}
+
+/**
+ * Rank of the four permission units (键③, 裁定甲 2026-12-28 = ask `sort-perm`
+ * Q1): the archive axis is primary (A非 ＞ A托 — 归档决定行到终态消不消失),
+ * the freeze axis breaks the tie (F非 ＞ F托 — 冻结只决定动不动), i.e. the
+ * user's `F红A红 > F蓝A红 > F红A蓝 > F蓝A蓝` expanded as
+ * `(A非 ? 0 : 2) + (F非 ? 0 : 1)`:
+ *
+ * - 双非 (F非A非) 0 ＞ A非F托 (F蓝A红) 1 ＞ A托F非 (F红A蓝) 2 ＞ 双托 (F蓝A蓝) 3.
+ *
+ * Key ② frozen stays above this key ⇒ the 8 zones of row-perm-triaxis-1221 §2
+ * sort as 未冻 4 区 then 已冻 4 区, each in this order. 知情点 = 已冻道翻面:
+ * 人冻 (已冻双非) rises above 托管已冻 (old park-last reversed, accepted with
+ * 甲 — mixed units stay rare under the class default 双非/双托).
+ * @param tier - the row's freeze-permission tier (轴1).
+ * @param archiveManaged - the row's archive permission (轴2).
+ * @returns the rank, lower sorts earlier.
+ */
+function permissionRank4(tier: SortTier, archiveManaged: boolean): number {
+  return (archiveManaged ? 2 : 0) + (tier === 'human' ? 0 : 1)
 }
 
 /** Rank of each {@link SortColor}; lower sorts earlier (红 0 … 灰 4). */
@@ -1217,22 +1261,25 @@ const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
 /**
  * Five-layer lexicographic ordering of session rows — the single sorting
  * formula (设计 session-row-redesign-1202 §一 排序键表, 2026-12-02 二次修订;
- * §九① 拍板「四键唯一公式」; §十一 拍板② 扩为五层). Keys are compared in
- * order and the first difference decides:
+ * §九① 拍板「四键唯一公式」; §十一 拍板② 扩为五层; 2026-12-28 四次修订 =
+ * 键③接归档轴成 4 档 + 键①改称分组章、键③改称权限 — ask `sort-perm` Q1 甲 +
+ * `sort-names-2` 按推荐). Keys are compared in order and the first difference
+ * decides:
  *
- * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D — key ① of the 五层排序链
- *    (ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间). Fail-open `C` when absent, so an
- *    all-C field (今天 every row) is constant ⇒ identical output to today's
- *    four-key order (零回归). The workspace grouping stays the outer loop;
- *    this key only reorders *inside* one group.
+ * 1. 分组章 (注意力温度, attention): A ＞ B ＞ C ＞ D — key ① of the
+ *    五层排序链 (分组章 ＞ 冻结态 ＞ 权限 ＞ 状态色 ＞ 时间). Fail-open `C`
+ *    when absent, so an all-C field (今天 every row) is constant ⇒ identical
+ *    output to today's four-key order (零回归). The workspace grouping stays
+ *    the outer loop; this key only reorders *inside* one group.
  * 2. 冻结态 (处置): 未冻 ＞ 已冻 — freezing is the explicit "leave it for
  *    now", so a frozen row sinks below everything (键② 判据源 = 「有的红灯黄灯，
  *    我也想先冻结」); a frozen row's red/yellow dot still shows, it just does
  *    not rise.
- * 3. 档位 (处置, 二值 row-perm-triaxis-1221): 非托管 human ＞ 托管 auto —
- *    but the rank reads key ②'s lane (未冻: human first / 已冻: auto first),
- *    so keys ②+③ still collapse into the four zones
- *    人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 (人冻 = human + 已冻, park-last kept).
+ * 3. 权限 (处置, 四档 row-perm-triaxis-1221 轴1×轴2): 双非 ＞ A非F托 ＞
+ *    A托F非 ＞ 双托 ({@link permissionRank4}, A 主 F 次) — 归档权限压冻结
+ *    权限, 因为归档决定滞留、冻结只决定暂缓. Key ② frozen stays above, so the
+ *    8 zones sort 未冻 4 区 then 已冻 4 区; 翻面知情点 = 人冻 (已冻双非) 先于
+ *    托管已冻 (裁定甲 2026-12-28).
  * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 — the status layer's only key, read as
  *    one whole segment; 红黄 never lifts across tiers.
  * 5. 最近更新: newest first (`right.updatedAt - left.updatedAt`), the tail key.
@@ -1246,16 +1293,16 @@ const SORT_COLOR_RANK: Readonly<Record<SortColor, number>> = {
  * @returns the sort rank: negative when left leads.
  */
 export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): number {
-  // 键① 注意力温度: A ＞ B ＞ C ＞ D (缺省一律 C, 恒等键 — 零回归).
+  // 键① 分组章 (注意力温度): A ＞ B ＞ C ＞ D (缺省一律 C, 恒等键 — 零回归).
   const attention = SORT_ATTENTION_RANK[left.attention ?? 'C'] - SORT_ATTENTION_RANK[right.attention ?? 'C']
   if (attention !== 0) return attention
   // 键② 冻结态: 未冻 ＞ 已冻.
   if (left.frozen !== right.frozen) return left.frozen ? 1 : -1
-  // 键③ 档位 (二值): rank 随键② 分道 (lane 已同, 用 left 的 frozen) —
-  // 未冻: 非托管 ＞ 托管; 已冻: 托管 ＞ 非托管 → 四区序原样 (处置层, 压过状态色).
-  const tier = tierRankInLane(left.tier, left.frozen) - tierRankInLane(right.tier, right.frozen)
+  // 键③ 权限 (四档, 裁定甲 2026-12-28): A 主 F 次 — 双非 ＞ A非F托 ＞ A托F非 ＞
+  // 双托 (lane 已同, 轴1×轴2 统一 rank, 不再随键② 分道; 处置层, 压过状态色).
+  const tier = permissionRank4(left.tier, left.archiveManaged) - permissionRank4(right.tier, right.archiveManaged)
   if (tier !== 0) return tier
-  // 键④ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同档内整段一次读).
+  // 键④ 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (同权限档内整段一次读).
   const color = SORT_COLOR_RANK[left.color] - SORT_COLOR_RANK[right.color]
   if (color !== 0) return color
   // 键⑤ 最近更新: 新 ＞ 旧, 尾键.
@@ -1263,7 +1310,7 @@ export function compareFourKeyRows(left: FourKeyFacts, right: FourKeyFacts): num
 }
 
 /**
- * Map one row onto the status color the four-key formula ranks (键③, 设计
+ * Map one row onto the status color the five-layer formula ranks (键④, 设计
  * session-row-redesign-1202 §一 排序键表: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰).
  *
  * This is the primary-seat chain `sessionBaseStatuses` in `rows/Rows.tsx`
@@ -1313,10 +1360,10 @@ export function sortColorOf(
  * 修订; §九① 拍板「A 废弃：拖拽与 order-by 一并下岗，四键唯一公式」; §十一 拍板
  * ② 扩为五层「ABCD ＞ 会话活动温度 ＞ 状态色 ＞ 时间」):
  *
- * 1. 注意力温度 (attention): A ＞ B ＞ C ＞ D.
+ * 1. 分组章 (注意力温度, attention): A ＞ B ＞ C ＞ D.
  * 2. 冻结态 (处置): 未冻 ＞ 已冻.
- * 3. 档位 (处置, 二值 row-perm-triaxis-1221): 非托管 human ＞ 托管 auto, rank
- *    随键② 分道 → 四区序 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 原样保持.
+ * 3. 权限 (处置, 四档 row-perm-triaxis-1221 轴1×轴2): 双非 ＞ A非F托 ＞
+ *    A托F非 ＞ 双托 — 未冻 4 区在前、已冻 4 区在后 (键② 仍压键③).
  * 4. 状态色: 红 ＞ 黄 ＞ 绿 ＞ 转圈 ＞ 灰 (via {@link sortColorOf}).
  * 5. 最近更新: newest first; the Session id tie-break keeps equal facts
  *    deterministic.
@@ -1324,14 +1371,16 @@ export function sortColorOf(
  * Rows without a summary are omitted until it arrives.
  *
  * 数据源 (freeze-exit-fsm-1203 分期3, §6.7.1 B2 + ABCD 落地施工分期1):
- * 键① 注意力温度 reads the summary's own `projectionValues ['attentionTier']`
+ * 键① 分组章 (注意力温度) reads the summary's own `projectionValues ['attentionTier']`
  * — the session-side single source written by
  * `api-session-controller/attention-tier` (裁定①, no second copy), fail-open
- * C when absent (零回归: every row C ⇒ key ① constant). 键③ 档位 reads the
- * caller's tier map — the fold of `SessionSummary.projectionValues
- * ['freezeControl']` in `session-actions/fsm-freeze.ts` (an absent control
- * falls back by session class, §6.2 缺省单源一条规则), so every known row
- * carries a tier. 键② reads the caller's frozen-id set (the same summary
+ * C when absent (零回归: every row C ⇒ key ① constant). 键③ 权限 reads the
+ * caller's tier map for the freeze axis — the fold of `SessionSummary
+ * .projectionValues ['freezeControl']` in `session-actions/fsm-freeze.ts` (an
+ * absent control falls back by session class, §6.2 缺省单源一条规则) — plus the
+ * archive axis straight off the summary via {@link archiveManagedOf}
+ * (2026-12-28 接入, fail-open 类缺省), so every known row carries the four-
+ * unit permission. 键② reads the caller's frozen-id set (the same summary
  * fold the ❄/🔒 row badge paints).
  * @param sessionIds - authoritative account membership.
  * @param list - current Session list state; `byId` feeds the summary facts,
@@ -1359,9 +1408,12 @@ export function orderByResting(
         // session-side single source (裁定①); no second copy, fail-open C.
         attention: attentionTierOf(summary),
         frozen: frozenIds?.has(id) ?? false,
-        // 键③ tier: the summary freezeControl fold (fsm-freeze tier map);
-        // absent = schema default 'auto'.
+        // 键③ 权限·冻结轴: the summary freezeControl fold (fsm-freeze tier
+        // map); absent = schema default 'auto'.
         tier: tiers?.get(id) ?? 'auto',
+        // 键③ 权限·归档轴: managed projection structural read, class
+        // fail-open (2026-12-28 接入, 裁定甲).
+        archiveManaged: archiveManagedOf(summary),
         color: sortColorOf(list, summary, statuses.get(id), runningChildCount(list, id, statuses)),
         updatedAt: summary.updatedAt,
       },
