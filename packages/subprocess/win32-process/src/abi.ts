@@ -34,6 +34,17 @@ export const ERROR_BROKEN_PIPE = 109
 export const ERROR_NO_DATA = 232
 /** Job limit that terminates every member when the final Job handle closes. */
 export const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+/** Job limit that caps each member process's committed private memory. */
+export const JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+/** Job limit that caps the whole Job's committed private memory. */
+export const JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+/**
+ * Job limit that lets members escape with CREATE_BREAKAWAY_FROM_JOB.
+ * Never set by this package: escape stays denied by the OS by default.
+ */
+export const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+/** Silent-breakaway sibling of JOB_OBJECT_LIMIT_BREAKAWAY_OK; never set here either. */
+export const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
 /** QueryInformationJobObject class for basic accounting and active-process count. */
 export const JobObjectBasicAccountingInformation = 1
 /** SetInformationJobObject class for JOBOBJECT_EXTENDED_LIMIT_INFORMATION. */
@@ -46,6 +57,12 @@ export const JOBOBJECT_BASIC_ACCOUNTING_ACTIVE_PROCESSES_OFFSET = 40
 export const JOBOBJECT_EXTENDED_LIMIT_SIZE = 144
 /** Byte offset of BasicLimitInformation.LimitFlags in the extended Job record. */
 export const JOBOBJECT_EXTENDED_LIMIT_FLAGS_OFFSET = 16
+/** Byte offset of ProcessMemoryLimit (SIZE_T) in the extended Job record. */
+export const JOBOBJECT_EXTENDED_LIMIT_PROCESS_MEMORY_OFFSET = 112
+/** Byte offset of JobMemoryLimit (SIZE_T) in the extended Job record. */
+export const JOBOBJECT_EXTENDED_LIMIT_JOB_MEMORY_OFFSET = 120
+/** Byte offset of PeakJobMemoryUsed (SIZE_T) in the extended Job record. */
+export const JOBOBJECT_EXTENDED_LIMIT_PEAK_JOB_MEMORY_OFFSET = 136
 /** x64 STARTUPINFOW byte size verified by the native probe. */
 export const STARTUPINFOW_SIZE = 104
 /** x64 PROCESS_INFORMATION byte size verified by the native probe. */

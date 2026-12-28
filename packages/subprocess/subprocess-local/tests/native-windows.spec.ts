@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -248,6 +249,122 @@ describe.skipIf(!windowsNative)('Windows Job native containment', () => {
     await expect(invalidHandle.done).rejects.toMatchObject(expectedSpawnFailure(directError))
     await expect(invalidHandle.waitForExit()).resolves.toBe(true)
   })
+})
+
+/**
+ * 层2/层3 读数腿：① job 内子进程尝试 CREATE_BREAKAWAY_FROM_JOB 必被 OS 拒
+ * （生产 flags 从不写 breakaway 位，见 win32-process job-memory-ceiling.spec）；
+ * ② 默认 2048 MB 物理顶带电——吃内存子进程分配到顶被 OS 顶住，且 runner 把
+ * 「停轮等人裁定」文案写进该命令自己的 stderr（report-only，不杀不冻）。
+ */
+describe.skipIf(!windowsNative)('Windows Job memory ceiling and breakaway refusal', () => {
+  const koffiPath = createRequire(import.meta.url).resolve('koffi')
+
+  it('refuses CREATE_BREAKAWAY_FROM_JOB from inside the Job (escape denied by the OS)', async () => {
+    const script = `
+      const koffi = require(${JSON.stringify(koffiPath)})
+      const kernel32 = koffi.load('kernel32.dll')
+      const PVOID = koffi.pointer('void')
+      const SUI = koffi.struct('DSH_BREAK_SUI', {
+        cb: 'uint32', lpReserved: 'str16', lpDesktop: 'str16', lpTitle: 'str16',
+        dwX: 'uint32', dwY: 'uint32', dwXSize: 'uint32', dwYSize: 'uint32',
+        dwXCountChars: 'uint32', dwYCountChars: 'uint32', dwFillAttribute: 'uint32',
+        dwFlags: 'uint32', wShowWindow: 'uint16', cbReserved2: 'uint16',
+        lpReserved2: koffi.pointer('uint8'), hStdInput: PVOID, hStdOutput: PVOID, hStdError: PVOID,
+      })
+      const PI = koffi.struct('DSH_BREAK_PI', { hProcess: PVOID, hThread: PVOID, dwProcessId: 'uint32', dwThreadId: 'uint32' })
+      const GetCurrentProcess = kernel32.func('__stdcall', 'GetCurrentProcess', PVOID, [])
+      const IsProcessInJob = kernel32.func('__stdcall', 'IsProcessInJob', 'int', [PVOID, PVOID, koffi.pointer('int')])
+      const GetLastError = kernel32.func('__stdcall', 'GetLastError', 'uint32', [])
+      const CloseHandle = kernel32.func('__stdcall', 'CloseHandle', 'int', [PVOID])
+      const CreateProcessW = kernel32.func('__stdcall', 'CreateProcessW', 'int', [
+        'str16', 'str16', PVOID, PVOID, 'int', 'uint32', PVOID, 'str16',
+        koffi.pointer(SUI), koffi.pointer(PI),
+      ])
+      const inJobSlot = koffi.alloc('int', 1)
+      IsProcessInJob(GetCurrentProcess(), null, inJobSlot)
+      const inJob = koffi.decode(inJobSlot, 'int') !== 0
+      const sui = koffi.alloc(SUI, 1)
+      koffi.encode(sui, 'uint32', 104)
+      const cmd = process.env.ComSpec || 'C:\\\\Windows\\\\System32\\\\cmd.exe'
+      const attempt = (flags) => {
+        const pi = koffi.alloc(PI, 1)
+        const ok = CreateProcessW(cmd, 'cmd.exe /c exit 0', null, null, 0, flags, null, null, sui, pi) !== 0
+        let error = 0
+        if (ok) {
+          const handles = koffi.decode(pi, PI)
+          CloseHandle(handles.hProcess)
+          CloseHandle(handles.hThread)
+        } else {
+          error = GetLastError()
+        }
+        koffi.free(pi)
+        return { ok, error }
+      }
+      const control = attempt(0)
+      const breakaway = attempt(0x01000000)
+      process.stdout.write(JSON.stringify({ inJob, control, breakaway }))
+    `
+    const request = spec([process.execPath, '-e', script])
+    const handle = bindManagedProcess(request, launchWindowsJob(request, targetEnvironment(request)))
+    try {
+      await expect(handle.done).resolves.toEqual({ exitCode: 0, signal: null })
+      const report = JSON.parse(handle.collected.stdout?.readFrom(0).text ?? '')
+      expect(report.inJob).toBe(true)
+      expect(report.control).toEqual({ ok: true, error: 0 })
+      // ERROR_ACCESS_DENIED: the Job never grants JOB_OBJECT_LIMIT_BREAKAWAY_OK.
+      expect(report.breakaway).toEqual({ ok: false, error: 5 })
+      console.log('[读数 breakaway]', JSON.stringify(report))
+    } finally {
+      handle.terminate()
+      await Promise.allSettled([handle.done, handle.waitForExit()])
+    }
+  }, 120_000)
+
+  it('enforces the 2048 MB ceiling and reports 停轮等人裁定 on the command stderr', async () => {
+    const script = `
+      const chunks = []
+      let total = 0
+      const step = 16 * 1024 * 1024
+      let failure = null
+      try {
+        for (;;) {
+          const chunk = Buffer.alloc(step)
+          chunk.fill(1)
+          chunks.push(chunk)
+          total += step
+          if (total >= 4 * 1024 * 1024 * 1024) { failure = 'NO_REFUSAL'; break }
+        }
+      } catch (error) {
+        failure = String((error && error.message) || error)
+      }
+      process.stdout.write(JSON.stringify({
+        allocatedMB: Math.floor(total / 1048576),
+        heldChunks: chunks.length,
+        failure,
+      }))
+    `
+    const request = spec([process.execPath, '-e', script])
+    const handle = bindManagedProcess(request, launchWindowsJob(request, targetEnvironment(request)))
+    try {
+      await expect(handle.done).resolves.toEqual({ exitCode: 0, signal: null })
+      const hog = JSON.parse(handle.collected.stdout?.readFrom(0).text ?? '')
+      const stderrText = handle.collected.stderr?.readFrom(0).text ?? ''
+      expect(hog.failure).not.toBe('NO_REFUSAL')
+      expect(hog.failure).toMatch(/allocat|out of memory/i)
+      expect(hog.allocatedMB).toBeGreaterThan(1500)
+      expect(hog.allocatedMB).toBeLessThan(2048)
+      expect(stderrText).toContain('已达 Job 物理顶 2048 MB')
+      expect(stderrText).toContain('停轮')
+      expect(stderrText).toContain('降规模 / 提顶 / 冻结')
+      expect(stderrText).toContain('不自动杀')
+      console.log('[读数 超顶]', JSON.stringify(hog))
+      console.log('[读数 裁定文案]', stderrText.trim())
+    } finally {
+      handle.terminate()
+      await Promise.allSettled([handle.done, handle.waitForExit()])
+    }
+  }, 180_000)
 })
 
 /**

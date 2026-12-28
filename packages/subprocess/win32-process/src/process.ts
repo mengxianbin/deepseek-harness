@@ -337,6 +337,62 @@ export function waitForProcessExit(api: Win32ProcessBindings, process: NativePtr
   }
 }
 
+/** Default per-session Job memory ceiling in MB (the 2G 物理顶 ruling). */
+export const DEFAULT_JOB_MEMORY_LIMIT_MB = 2048
+/** Environment variable that overrides the Job memory ceiling in MB. */
+export const JOB_MEMORY_LIMIT_ENV = 'DSH_JOB_MEM_LIMIT_MB'
+
+/**
+ * Resolve the Job memory ceiling in MB from the environment.
+ * @returns positive ceiling in MB; invalid values warn loudly and fall back to the default.
+ */
+function jobMemoryCeilingMB(): number {
+  const raw = process.env[JOB_MEMORY_LIMIT_ENV]?.trim()
+  if (raw === undefined || raw === '') return DEFAULT_JOB_MEMORY_LIMIT_MB
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    console.warn(
+      `[dsh-win32-process] ${JOB_MEMORY_LIMIT_ENV}=${raw} is not a positive integer; ` +
+      `using the default ${DEFAULT_JOB_MEMORY_LIMIT_MB} MB Job memory ceiling`,
+    )
+    return DEFAULT_JOB_MEMORY_LIMIT_MB
+  }
+  return parsed
+}
+
+/**
+ * Apply the physical memory ceiling to a Job that already carries kill-on-close.
+ * Best-effort by contract: a refused ceiling must never fail the capability
+ * probe or the spawn (that would silently drop every child out of its Job).
+ * @param api - active binding table.
+ * @param job - caller-owned Job handle.
+ */
+function applyJobMemoryCeiling(api: Win32ProcessBindings, job: NativePtr): void {
+  const ceilingMB = jobMemoryCeilingMB()
+  const ceilingBytes = BigInt(ceilingMB) * 1024n * 1024n
+  const information = Buffer.alloc(abi.JOBOBJECT_EXTENDED_LIMIT_SIZE)
+  information.writeUInt32LE(
+    abi.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+      | abi.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+      | abi.JOB_OBJECT_LIMIT_JOB_MEMORY,
+    abi.JOBOBJECT_EXTENDED_LIMIT_FLAGS_OFFSET,
+  )
+  information.writeBigUInt64LE(ceilingBytes, abi.JOBOBJECT_EXTENDED_LIMIT_PROCESS_MEMORY_OFFSET)
+  information.writeBigUInt64LE(ceilingBytes, abi.JOBOBJECT_EXTENDED_LIMIT_JOB_MEMORY_OFFSET)
+  if (api.setInformationJobObject(
+    job,
+    abi.JobObjectExtendedLimitInformation,
+    information,
+    information.length,
+  ) === 0) {
+    const win32Code = api.getLastError()
+    console.warn(
+      `[dsh-win32-process] SetInformationJobObject memory ceiling ${ceilingMB} MB failed ` +
+      `(Win32 ${win32Code}); the Job keeps kill-on-close but runs WITHOUT a memory ceiling`,
+    )
+  }
+}
+
 function createKillOnCloseJob(api: Win32ProcessBindings): NativePtr {
   const job = api.createJobObjectW(null, null)
   if (isNullPtr(job)) throwLastError(api, 'CreateJobObjectW')
@@ -355,7 +411,65 @@ function createKillOnCloseJob(api: Win32ProcessBindings): NativePtr {
     api.closeHandle(job)
     throwWin32(api, 'SetInformationJobObject', win32Code)
   }
+  // The ceiling is a separate best-effort step: its failure must only warn, so
+  // the capability probe stays green and no spawn falls back out of its Job.
+  try {
+    applyJobMemoryCeiling(api, job)
+  } catch (error) {
+    console.warn(
+      `[dsh-win32-process] Job memory ceiling application failed (${String(error)}); ` +
+      'the Job keeps kill-on-close but runs WITHOUT a memory ceiling',
+    )
+  }
   return job
+}
+
+/** Job memory ceiling reading reported by the pressed-ceiling probe. */
+export interface JobMemoryCeilingReading {
+  /** Configured ceiling in bytes (JobMemoryLimit). */
+  limitBytes: bigint
+  /** Historical peak commit charge of the Job in bytes (PeakJobMemoryUsed). */
+  peakBytes: bigint
+}
+
+/**
+ * Read a Job's memory ceiling after its members settled.
+ * @param api - active binding table.
+ * @param job - caller-owned Job handle.
+ * @returns the ceiling and peak once the peak reached ≥90% of the limit, else undefined.
+ */
+export function queryPressedJobMemoryCeiling(
+  api: Win32ProcessBindings,
+  job: NativePtr,
+): JobMemoryCeilingReading | undefined {
+  const information = Buffer.alloc(abi.JOBOBJECT_EXTENDED_LIMIT_SIZE)
+  if (api.queryInformationJobObject(
+    job,
+    abi.JobObjectExtendedLimitInformation,
+    information,
+    information.length,
+    null,
+  ) === 0) return undefined
+  const limitBytes = information.readBigUInt64LE(abi.JOBOBJECT_EXTENDED_LIMIT_JOB_MEMORY_OFFSET)
+  if (limitBytes === 0n) return undefined
+  const peakBytes = information.readBigUInt64LE(abi.JOBOBJECT_EXTENDED_LIMIT_PEAK_JOB_MEMORY_OFFSET)
+  // ≥90% of the ceiling means allocations were being pressed against the OS cap.
+  if (peakBytes * 10n < limitBytes * 9n) return undefined
+  return { limitBytes, peakBytes }
+}
+
+/**
+ * Format the over-ceiling ruling-pause notice written to the command's stderr.
+ * Report-only: no kill, no freeze — the session stops and waits for a ruling.
+ * @param limitBytes - configured Job memory ceiling in bytes.
+ * @param peakBytes - observed peak commit charge in bytes.
+ * @returns one UTF-8 notice line ending in a newline.
+ */
+export function jobMemoryCeilingNotice(limitBytes: bigint, peakBytes: bigint): string {
+  const limitMB = limitBytes / 1024n / 1024n
+  const peakMB = peakBytes / 1024n / 1024n
+  return `[dsh] 子进程内存已达 Job 物理顶 ${String(limitMB)} MB（实测峰值 ${String(peakMB)} MB）：`
+    + '原因 = Windows Job Object 拒绝继续分配；会话停轮，请用户裁定：降规模 / 提顶 / 冻结（不自动杀）\n'
 }
 
 interface ProcessStandardHandles {
