@@ -29,10 +29,13 @@
  *
  * Since P2 the enumeration is PARTED ({@link RestartConfigPart}): every unit
  * carries its own path + hash, and `settings.yaml` splits per top-level
- * section so the activation classifier can tell a hot `ui-*` section move
- * (page refresh finishes it) from a cold file move (the host must restart) —
- * 刷新粗分. `sCfg` stays one combined hash over the same parts, so the
- * judgment's comparison is unchanged in shape.
+ * section so a section move stays distinguishable from a file move inside the
+ * comparison — 刷新粗分. What may classify as `refresh` is NOT that split: the
+ * activation action follows the hmr watch face alone, because `settings.yaml`
+ * is read by nobody at runtime (残余① 词面空转, config-stamp-residuals-1228)
+ * — only a patch file hmr watches and reconciles can a page refresh finish.
+ * `sCfg` stays one combined hash over the same parts, so the judgment's
+ * comparison is unchanged in shape.
  * @module @deepseek-ai/dsh-client-ui-settings-general/restart-stamp
  */
 
@@ -363,7 +366,7 @@ export function computeConfigParts(dshHome: string, registryQuery: string, progr
   const root = programRoot ?? findProgramRoot()
   if (root !== undefined) {
     for (const file of DATA_ROOT_CONFIG_FILES) {
-      // `/`-normalized part paths (the isHotSettingsSurface contract): native
+      // `/`-normalized part paths (the isHotAppliedSurface contract): native
       // `\` separators would never match `/profiles/` on Windows and every
       // hot write would misclassify as restart.
       const path = join(root, file).replace(/\\/gu, '/')
@@ -539,20 +542,29 @@ export function resetRestartStampForTest(): void {
 }
 
 /**
- * The hot write surface (P2 热写后重拍): the profile settings documents the
- * settings write path owns and hot-applies — `settings/document-updated`
- * fires after the write lands, so re-photographing these parts marks them
- * 已生效 (R's S_cfg segment semantics: what this process has applied).
- * Everything else stays COLD: the home three-piece, profile `cordis.yml`,
- * `pnpm-lock.yaml`, `data-root*`, env — only a restart applies those, so R
- * keeps its capture-time value and the lamp keeps demanding one. Hand edits
- * fire no event and are never restamped, which is exactly why they keep
- * lighting the lamp (待核② 误亮缺口的反面).
+ * The hot write surface (P2 热写后重拍 + 残余①② 收口,
+ * config-stamp-residuals-1228): the patch files `hmr` watches and reconciles
+ * WITHOUT a restart — `hmr/index.ts` builds its `basePatchFiles` from the
+ * profile patch, the HOME `cordis.patch.yml`, the profile's
+ * `cordis.local.patch.yml` and every `--patch` overlay, and a change there
+ * runs `reconcileProfile` → `app-boot/config-reload`. Narrowed to what the
+ * fingerprint carries, that surface is exactly the `cordis.patch.yml` files:
+ * each profile's and the home root's (残余2 home patch 扩面).
+ *
+ * `settings.yaml` is deliberately OFF this surface (残余① 词面空转): no chain
+ * re-reads it — the settings write path owns `cordis.local.patch.yml`
+ * (config-editor `documentPath`), the home document is renamed away once by
+ * `importLegacyDocument`, and neither hmr nor the loader watches either file —
+ * so a `settings.yaml` move can never be finished by a page refresh and must
+ * keep demanding the restart that re-photographs it. Cold everything else:
+ * `cordis.yml`, `pnpm-lock.yaml`, `data-root*`, env.
+ * (Renamed from `isHotSettingsSurface`: after 残余① the surface holds no
+ * settings file, so the old name would itself be the lying word-face.)
  * @param path - `/`-normalized part path.
- * @returns true when a settings write may have hot-applied this file.
+ * @returns true when the application hot-applies (or has just reconciled) this path.
  */
-function isHotSettingsSurface(path: string): boolean {
-  return path.includes('/profiles/') && (path.endsWith('/cordis.patch.yml') || path.endsWith('/settings.yaml'))
+function isHotAppliedSurface(path: string): boolean {
+  return path.endsWith('/cordis.patch.yml')
 }
 
 /**
@@ -560,17 +572,16 @@ function isHotSettingsSurface(path: string): boolean {
  * whether one fingerprint part is a surface the application applies without a
  * restart. BOTH legs route through this one function — the restamp adoption
  * gate below and the config③ {@link classifyConfigParts} — so the two can
- * never disagree about what a write applied. `settings.yaml` splits per
- * top-level section, so only its `ui*` sections ride the hot surface (a cold
- * section keeps demanding its restart); whole-file parts (profile
- * `cordis.patch.yml`) are hot as a whole; anything off the profile hot
- * surface (home files, `cordis.yml`, the lockfile, `env:` parts) is cold.
+ * never disagree about what a write applied. Whole-file patch parts (profile
+ * and home `cordis.patch.yml`, hmr's watch face) are hot; everything else —
+ * `settings.yaml` (any section, home or profile), `cordis.yml`, the lockfile,
+ * `env:` parts, an unsectioned parse-fallback part — is cold, because no
+ * runtime chain loads it without a restart (残余①).
  * @param part - One fingerprint part.
  * @returns true when the part is hot-applied (its move owes no restart).
  */
 export function hotAppliedPart(part: RestartConfigPart): boolean {
-  if (!isHotSettingsSurface(part.path)) return false
-  if (part.path.endsWith('settings.yaml')) return part.section?.startsWith('ui') === true
+  if (!isHotAppliedSurface(part.path)) return false
   return part.section === undefined
 }
 
@@ -674,11 +685,13 @@ export function movedConfigParts(
  * Classify moved config parts into the activation action (P2 刷新粗分):
  * `refresh` only when EVERY moved part is a {@link hotAppliedPart} — the app
  * applied (or watches) those surfaces, so a page refresh finishes the change;
- * anything else (a cold file, a cold `settings.yaml` section, an unsectioned
- * parse-fallback part, an empty move defensively) wants `restart`. The action
- * word derives from the SAME single predicate the restamp adoption gate uses
- * (谎C 判热单源), so the two legs can never disagree about what a write
- * applied.
+ * anything else (a cold file, a `settings.yaml` move of any section, an
+ * unsectioned parse-fallback part, an empty move defensively) wants `restart`.
+ * The action word derives from the SAME single predicate the restamp adoption
+ * gate uses (谎C 判热单源), so the two legs can never disagree about what a
+ * write applied — and because that predicate IS the hmr watch face, the
+ * `pending-refresh` word it feeds can only fire for a file hmr actually
+ * reconciles (残余① 触发面 = watch 面, config-stamp-residuals-1228).
  * @param moved - The parts {@link movedConfigParts} reported.
  * @returns The activation action for the copy.
  */
@@ -692,12 +705,29 @@ export function classifyConfigParts(moved: readonly RestartConfigPart[]): Config
  * profile's `cordis.patch.yml`. A successful `app-boot/config-reload` vouches
  * this whole surface — `reconcileProfilePatches` composed every patch layer
  * from disk before it emitted — so a restamp on that event may adopt their
- * fresh reads (谎B 手改链重拍, config-stamp-truth-1225). The home patch and
- * the local slot stay outside {@link hotAppliedPart}'s surface and therefore
- * outside this vouch.
+ * fresh reads (谎B 手改链重拍, config-stamp-truth-1225). The local slot rides
+ * its own document receipt on the settings-write chain; the HOME patch now
+ * rides {@link configReloadVouchPaths} (残余2 扩面, config-stamp-residuals-1228).
  * @param dshHome - DSH home holding the profiles; defaults to the resolved home.
  * @returns The `/`-normalized profile patch paths, in enumeration order.
  */
 export function profilePatchSurfacePaths(dshHome: string = resolveDshHome()): string[] {
   return profileDirectories(dshHome).map(dir => join(dir, 'cordis.patch.yml').replace(/\\/g, '/'))
+}
+
+/**
+ * The whole vouch a successful `app-boot/config-reload` earns (谎B 回执源,
+ * config-stamp-truth-1225 + 残余2 home patch 扩面, config-stamp-residuals-1228):
+ * every patch file `readProfilePatches` composes from disk — each profile's
+ * `cordis.patch.yml` AND the HOME `cordis.patch.yml` that hmr watches,
+ * reconciles and reports through this event (`hmr/index.ts` `basePatchFiles` →
+ * `readProfilePatches` home layer → `app-boot/config-reload`). Adopting their
+ * fresh reads after the event states what the application actually loaded;
+ * `settings.yaml` stays out (nobody reads it — 残余①) and the local slot keeps
+ * its own document receipt (chain A).
+ * @param dshHome - DSH home holding the profiles; defaults to the resolved home.
+ * @returns The `/`-normalized patch paths the reload vouches, in order.
+ */
+export function configReloadVouchPaths(dshHome: string = resolveDshHome()): string[] {
+  return [...profilePatchSurfacePaths(dshHome), join(dshHome, 'cordis.patch.yml').replace(/\\/g, '/')]
 }

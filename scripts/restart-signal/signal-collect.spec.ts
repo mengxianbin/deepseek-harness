@@ -459,18 +459,20 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(state.judgment.configLoad?.reason).toBeTruthy()
   })
 
-  it('classifies a hot ui-* settings move as refresh: configAction + pending-refresh receipt (P2 刷新粗分)', async () => {
+  it('classifies a watch-face patch move as refresh: configAction + pending-refresh receipt (P2 刷新粗分)', async () => {
     const { repositoryRoot, dshHome } = fixtureTree()
     writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
     const profileDir = join(dshHome, 'profiles', 'web')
     mkdirSync(profileDir, { recursive: true })
-    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: dark\n')
+    // The hot fixture is the profile patch — a file hmr watches and reconciles
+    // (残余①: `settings.yaml` is off that face and no longer feeds this word).
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), '[]\n')
     const raw = JSON.parse(readFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), 'utf8')) as Record<string, unknown>
     raw.sCfg = 'old-config'
     raw.sCfgParts = computeConfigParts(dshHome, '')
     writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify(raw))
-    // The hot write moved exactly one ui-* section (and it parses cleanly).
-    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: light\n')
+    // The applied write moved exactly one patch file (and it parses cleanly).
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), '- id: web\n')
     const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
       { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
     ])
@@ -479,6 +481,29 @@ describe('computeJudgment (the gather chain, off the host)', () => {
     expect(state.judgment.host.reasons).toEqual(['config'])
     expect(state.judgment.host.configAction).toBe('refresh')
     expect(state.judgment.configLoad).toEqual({ status: 'pending-refresh' })
+  })
+
+  it('a settings.yaml move never feeds pending-refresh: it classifies restart (残余① 词面处置)', async () => {
+    const { repositoryRoot, dshHome } = fixtureTree()
+    writeBaseline(repositoryRoot, { host: HOST_HASH, client: null })
+    const profileDir = join(dshHome, 'profiles', 'web')
+    mkdirSync(profileDir, { recursive: true })
+    // A hot-looking ui-* section move: nothing re-reads settings.yaml (hmr does
+    // not watch it), so promising "刷新页面" would be the 空转 word this task removed.
+    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: dark\n')
+    const raw = JSON.parse(readFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), 'utf8')) as Record<string, unknown>
+    raw.sCfg = 'old-config'
+    raw.sCfgParts = computeConfigParts(dshHome, '')
+    writeFileSync(join(dshHome, RESTART_SIGNAL_RUNTIME_FILE), JSON.stringify(raw))
+    writeFileSync(join(profileDir, 'settings.yaml'), 'ui-settings:\n  theme: light\n')
+    const runStampCli = vi.fn(async (): Promise<readonly CurrentStamp[]> => [
+      { repository: repositoryRoot, kind: 'harness', host: HOST_HASH, client: CLIENT_HASH },
+    ])
+    const state = await computeJudgment({ repositoryRoot, dshHome, registryQuery: () => '', runStampCli })
+    expect(state.judgment.host.state).toBe('NEED_ACTIVATE')
+    expect(state.judgment.host.reasons).toEqual(['config'])
+    expect(state.judgment.host.configAction).toBe('restart')
+    expect(state.judgment.configLoad).toEqual({ status: 'pending-restart' })
   })
 
   it('reports an applied receipt with R restamp instant when the comparison agrees (P3 回执)', async () => {
