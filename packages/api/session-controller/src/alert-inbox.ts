@@ -634,6 +634,43 @@ export interface ReaperLegRow {
 }
 
 /**
+ * `existsSync` 结果的短 TTL 缓存（栈B alert-inbox 降载, archive-verdict-hotspot-1226）。
+ *
+ * 为什么不按 `reaper-alert-source.json` 的 mtime 失效：树被删时该 source 文档并不会
+ * 立刻更新（读时兜底存在的意义正是覆盖 writer 侧 prune 之前的窗口），按 source mtime
+ * 缓存会让 `existsSync` 结果永不失效、把兜底废掉。所以按 **path** 缓存、按短 TTL 过期：
+ * 命中期内复用，过期重 stat。
+ *
+ * 语义影响：「已删树 fact 不计数」的检测延迟 ≤ {@link EXISTS_SYNC_TTL_MS}（30s）——
+ * reaper writer 侧本身是小时级节奏，30s 的读时延迟可忽略。
+ */
+const EXISTS_SYNC_TTL_MS = 30_000
+
+/**
+ * path → 上次探测（`at` = `Date.now()`，`exists` = 那次的 `existsSync` 读数）。
+ * 模块内单例：本模块是 `alert-inbox.json` 的单写者，缓存随进程存活、不跨进程共享；
+ * key 数 = 信源里出现过的 fact path（现场约 32 条），条目只增不删，规模有界于信源。
+ */
+const existsSyncCache = new Map<string, { at: number; exists: boolean }>()
+
+/**
+ * 带 TTL 的 `existsSync`：{@link EXISTS_SYNC_TTL_MS} 内复用上次读数（不重复 stat），
+ * 过期或首见则真 stat 并回写。时钟取 `Date.now()`——不动 {@link readReaperFacts}
+ * 的签名与返回值（对外输入输出形态逐字不变）；语义影响（检测延迟 ≤30s）见
+ * {@link EXISTS_SYNC_TTL_MS} 的注释。
+ * @param path - 要探测的树路径（信源 fact 的 `path` 字段）。
+ * @returns 该 path 是否在场（缓存读数与直读 `existsSync` 同义）。
+ */
+function existsCached(path: string): boolean {
+  const now = Date.now()
+  const hit = existsSyncCache.get(path)
+  if (hit !== undefined && now - hit.at < EXISTS_SYNC_TTL_MS) return hit.exists
+  const exists = existsSync(path)
+  existsSyncCache.set(path, { at: now, exists })
+  return exists
+}
+
+/**
  * Aggregate the reaper source's PER-TREE facts into ONE row PER LEG
  * (reaper-retry-inbox-1207 leg ⑤ + reaper-alert-truth-1221 分腿, tolerant
  * reader): `count` = usable facts of that leg, `lastAt` = the newest of those.
@@ -658,7 +695,7 @@ export function readReaperFacts(source: ReaperAlertSourceDocument): Array<Reaper
     const at = numberOr((fact as ReaperAlertSourceFact).lastAt, 0)
     if (at <= 0) continue
     const path = stringOr((fact as ReaperAlertSourceFact).path)
-    if (path !== undefined && !existsSync(path)) continue
+    if (path !== undefined && !existsCached(path)) continue
     const phase = stringOr((fact as ReaperAlertSourceFact).phase)
     const rawKind = stringOr((fact as ReaperAlertSourceFact).kind)
     const leg: 'fail' | 'loss' =
