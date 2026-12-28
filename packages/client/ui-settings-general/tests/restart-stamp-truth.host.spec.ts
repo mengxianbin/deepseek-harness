@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { classifyConfigParts, hotAppliedPart, profilePatchSurfacePaths } from '../src/restart-stamp.ts'
+import { classifyConfigParts, configReloadVouchPaths, hotAppliedPart, profilePatchSurfacePaths } from '../src/restart-stamp.ts'
 
 const temporary: string[] = []
 
@@ -42,19 +42,41 @@ describe('config truth predicates (config-stamp-truth-1225)', () => {
     // A mixed move follows the same predicate's every-leg rule.
     expect(classifyConfigParts(fixtures.filter(hotAppliedPart))).toBe('refresh')
     expect(classifyConfigParts(fixtures)).toBe('restart')
+    // 残余①② (config-stamp-residuals-1228): the refresh face IS the hmr watch
+    // face — the HOME patch refreshes, every settings.yaml spelling restarts.
+    expect(hotAppliedPart({ path: 'C:/home/cordis.patch.yml', hash: '2'.repeat(64) })).toBe(true)
+    expect(classifyConfigParts([{ path: 'C:/home/cordis.patch.yml', hash: '2'.repeat(64) }])).toBe('refresh')
+    for (const section of ['ui-theme', 'server']) {
+      expect(hotAppliedPart({ path: 'C:/home/profiles/web/settings.yaml', section, hash: 'a'.repeat(64) })).toBe(false)
+      expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', section, hash: 'a'.repeat(64) }])).toBe('restart')
+    }
+    // …and the whole-file (parse-fallback) spelling of the same file.
+    expect(hotAppliedPart({ path: 'C:/home/profiles/web/settings.yaml', hash: 'a'.repeat(64) })).toBe(false)
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', hash: 'a'.repeat(64) }])).toBe('restart')
   })
 
-  it('enumerates the profile patch surface the config-reload vouch rides (谎B 回执源)', () => {
+  it('enumerates the profile patch surface and the full config-reload vouch (谎B 回执源 + 残余2 home patch 扩面)', () => {
     const dshHome = fixtureRoot('dsh-restart-stamp-patchsurface-')
     mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
     mkdirSync(join(dshHome, 'profiles', 'api'), { recursive: true })
     writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
     writeFileSync(join(dshHome, 'profiles', 'api', 'cordis.patch.yml'), '[]\n')
-    // The home patch stays OUTSIDE the vouch (not on the profile hot surface).
+    // The HOME patch rides the reload vouch since 残余2 (config-stamp-residuals-1228):
+    // hmr watches, reconciles and emits `app-boot/config-reload` for it, so the
+    // event proves it loaded — without this leg the扩面 would classify
+    // `refresh` yet never adopt (a pending-refresh that never clears).
     writeFileSync(join(dshHome, 'cordis.patch.yml'), '[]\n')
     expect(profilePatchSurfacePaths(dshHome).sort()).toEqual([
       join(dshHome, 'profiles', 'api', 'cordis.patch.yml').replace(/\\/g, '/'),
       join(dshHome, 'profiles', 'web', 'cordis.patch.yml').replace(/\\/g, '/'),
     ])
+    expect(configReloadVouchPaths(dshHome).sort()).toEqual([
+      join(dshHome, 'cordis.patch.yml').replace(/\\/g, '/'),
+      join(dshHome, 'profiles', 'api', 'cordis.patch.yml').replace(/\\/g, '/'),
+      join(dshHome, 'profiles', 'web', 'cordis.patch.yml').replace(/\\/g, '/'),
+    ])
+    // The local slot (the settings write's document) and settings.yaml stay out.
+    expect(configReloadVouchPaths(dshHome).some(path => path.endsWith('cordis.local.patch.yml'))).toBe(false)
+    expect(configReloadVouchPaths(dshHome).some(path => path.endsWith('settings.yaml'))).toBe(false)
   })
 })
