@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { fstatSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
+import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
   launchWindowsJob,
   probeWindowsJob,
@@ -495,6 +496,50 @@ describe('Windows parent runner contract', () => {
     expect(child.sent.filter(message => (message as { type?: string }).type === 'terminate')).toHaveLength(1)
     result.owner.terminateForHostExit()
     expect(child.killed).toEqual(['SIGKILL'])
+  })
+})
+
+describe('层2 核验：session bash ordinary spawn 走 Job runner', () => {
+  it('never spawns the shell directly — only the private Job runner receives it', async () => {
+    const child = new FakeChild()
+    const shellSpec: SubprocessSpawnSpec = {
+      ...spec,
+      argv: ['C:\\Windows\\System32\\bash.exe', '--noprofile', '-c', 'echo hello'],
+      env: { SESSION_ID: 'ddb698c9-003b-420d-b26e-a2e5bddcc923' },
+    }
+    const spawn = vi.fn(() => child)
+    const result = launchWindowsJob(shellSpec, { ...shellSpec.env }, {
+      spawn: spawn as never,
+      runnerInvocation: ['C:\\node.exe', 'C:\\runner.js'],
+      captureDescendants: vi.fn(() => []),
+      sweepHeld: vi.fn(() => []),
+      recordLedger: vi.fn(),
+    })
+    child.emit('spawn')
+
+    // The parent spawns exactly one process: the runner (node), never the shell.
+    expect(spawn).toHaveBeenCalledOnce()
+    const [command, args, options] = spawn.mock.calls[0] as unknown as [string, string[], { windowsHide: boolean }]
+    expect(command).toBe('C:\\node.exe')
+    expect(args).toEqual([
+      'C:\\runner.js', '--',
+      'C:\\Windows\\System32\\bash.exe', '--noprofile', '-c', 'echo hello',
+    ])
+    expect(options.windowsHide).toBe(true)
+    // The shell argv and its session env reach the runner, which assigns the
+    // shell to its Job (runner side = spawn-runner.spec; Job assignment itself
+    // = win32-process job-memory-ceiling.spec "assign" leg).
+    expect(child.sent[0]).toEqual({
+      type: 'start',
+      cwd: 'C:\\target',
+      env: { SESSION_ID: 'ddb698c9-003b-420d-b26e-a2e5bddcc923' },
+    })
+
+    child.emit('message', { type: 'target-exit', exitCode: 0 })
+    await expect(result.direct).resolves.toEqual({ exitCode: 0, signal: null })
+    child.connected = false
+    child.exit(0, null)
+    await expect(result.owner.waitForExit()).resolves.toBeUndefined()
   })
 })
 
