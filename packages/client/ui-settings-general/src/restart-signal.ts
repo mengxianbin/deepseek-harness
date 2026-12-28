@@ -75,7 +75,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { restartStamp, type RestartStamp } from './restart-stamp.ts'
+import { hotAppliedPart, movedConfigParts, restartStamp, type RestartConfigPart, type RestartStamp } from './restart-stamp.ts'
 import {
   resolveRestartSignal,
   type ConfigActivationAction,
@@ -509,12 +509,19 @@ function judgeClientAxis(inputs: RestartSignalInputs): RestartSignalAxisJudgment
  *
  * Node freeze instants: current = this collection, baseline = the own
  * component's manifest time (components[0] — the inputs carry no repository
- * root to match, and component order is own-first), runtime = R's capture,
- * config carries a hash only (its stamp has no instant). A source with no
- * hash omits its node entirely — the panel prints `—` instead of guessing.
+ * root to match, and component order is own-first), runtime = R's capture.
+ * A source with no hash omits its node entirely — the panel prints `—`
+ * instead of guessing.
+ *
+ * Three axes (panel-v2-1227 拆轴): the host/client nodes speak the code
+ * layer, and the configuration comparison rides its own `pipeline.config`
+ * seat — 现读 ↔ 生效戳 ① plus the two activation lanes (可热轨 / 不可热轨)
+ * whose items are the MOVED parts, owner-tagged (`ui-*` settings section =
+ * client, everything else = host) and grouped by the same single-source hot
+ * predicate the restamp adoption gate uses (谎C 判热单源).
  * @param inputs - the same machine facts the judgment consumed.
  * @param meta - this collection's instant (ISO 8601) behind the current nodes.
- * @returns both axes' pipeline seats; never throws (display data).
+ * @returns both axes' pipeline seats plus `pipeline.config`; never throws (display data).
  */
 export function collectPipelineSeats(
   inputs: RestartSignalInputs,
@@ -523,14 +530,16 @@ export function collectPipelineSeats(
   const freshMissing = inputs.fresh.state === 'INIT'
   const buildFailed = inputs.failed
   // Host axis operands — the same expressions judgeHostAxis reads, in the
-  // order the pipeline shows them (① source, ③ config, ② runtime).
+  // order the pipeline shows them (① source, ② runtime; config = its own axis).
   const hostBuilding = inputs.buildingFaces !== undefined && inputs.buildingFaces.includes('host')
   const hostStampsUnavailable = inputs.currentHostFace === undefined
   const hostSourceMoved = !hostStampsUnavailable && inputs.currentHostFace !== inputs.fresh.hostFaceHash
   const configMoved = inputs.configStamp !== inputs.runtime.sCfg
   const runtimeMoved = inputs.runtime.state === 'INIT' || inputs.runtime.hostFaceHash !== inputs.fresh.hostFaceHash
+  // The host axis speaks the code layer alone now (panel-v2-1227): the config
+  // comparison rides `pipeline.config`, so it no longer negates host `agree`.
   const hostAgree = !(hostBuilding || freshMissing || buildFailed || hostStampsUnavailable
-    || hostSourceMoved || configMoved || runtimeMoved)
+    || hostSourceMoved || runtimeMoved)
   // Client axis operands — the combined baseline folds every null component
   // row to `ABSENT`, exactly as judgeClientAxis compares it.
   const clientBuilding = inputs.buildingFaces !== undefined && inputs.buildingFaces.includes('client')
@@ -549,7 +558,6 @@ export function collectPipelineSeats(
   const currentHost = stamp(inputs.currentHostFace, meta.collectedAt)
   const baselineHost = stamp(inputs.fresh.hostFaceHash, ownTime)
   const runtimeNode = stamp(inputs.runtime.hostFaceHash, inputs.runtime.capturedAt)
-  const configNode = stamp(inputs.configStamp, undefined)
   const currentClient = stamp(inputs.currentClientFace, meta.collectedAt)
   const baselineClient = stamp(clientBaseline, ownTime)
   // ABSENT repositories (dsh-web 的恒 null 行): named so the panel can say
@@ -557,13 +565,33 @@ export function collectPipelineSeats(
   const absent = inputs.fresh.components
     .filter(component => component.clientFaceHash === null)
     .map(component => component.repository)
+  // The CONFIG axis (panel-v2-1227 · 独立轴): the 现读 ↔ 生效戳 comparison ①
+  // plus the moved parts grouped into the two activation lanes. Owner tags
+  // follow the hot predicate's own single source (谎C 判热单源): a hot
+  // `ui-*` settings section is the page's face, every other unit the host's.
+  const loadFailed = inputs.configLoadFailed !== undefined
+  const configAction = inputs.configAction
+  const movedParts = movedConfigParts(inputs.runtime.sCfgParts, inputs.fresh.sCfgParts)
+  const configItem = (part: RestartConfigPart): { path: string; section?: string; owner: 'host' | 'client' } => ({
+    path: part.path,
+    ...(part.section === undefined ? {} : { section: part.section }),
+    owner: part.section !== undefined && part.section.startsWith('ui-') ? 'client' : 'host',
+  })
+  const hotItems = movedParts.filter(part => hotAppliedPart(part)).map(configItem)
+  const restartItems = movedParts.filter(part => !hotAppliedPart(part)).map(configItem)
+  // A lane waits while the config moved and this lane carries the pending
+  // mode; an unclassified move waits on BOTH lanes (honest: something waits
+  // and the parts cannot be named), and no move leaves both applied.
+  const laneStatus = (waiting: boolean): 'applied' | 'pending' =>
+    configMoved && (configAction === undefined || waiting) ? 'pending' : 'applied'
+  const configCurrent = stamp(inputs.configStamp, meta.collectedAt)
+  const configEffective = stamp(inputs.runtime.sCfg, inputs.runtime.sCfgAppliedAt ?? inputs.runtime.capturedAt)
   return {
     host: {
       nodes: {
         ...(currentHost === undefined ? {} : { current: currentHost }),
         ...(baselineHost === undefined ? {} : { baseline: baselineHost }),
         ...(runtimeNode === undefined ? {} : { runtime: runtimeNode }),
-        ...(configNode === undefined ? {} : { config: configNode }),
       },
       conditions: {
         building: hostBuilding,
@@ -571,7 +599,6 @@ export function collectPipelineSeats(
         'build-failed': buildFailed,
         'stamps-unavailable': hostStampsUnavailable,
         'source-moved': hostSourceMoved,
-        'config-moved': configMoved,
         'runtime-moved': runtimeMoved,
         agree: hostAgree,
       },
@@ -591,6 +618,22 @@ export function collectPipelineSeats(
         agree: clientAgree,
       },
       ...(absent.length === 0 ? {} : { absent }),
+    },
+    config: {
+      nodes: {
+        ...(configCurrent === undefined ? {} : { current: configCurrent }),
+        ...(configEffective === undefined ? {} : { effective: configEffective }),
+      },
+      conditions: {
+        moved: configMoved,
+        'load-failed': loadFailed,
+        agree: !configMoved && !loadFailed,
+      },
+      lanes: {
+        hot: { items: hotItems, status: laneStatus(configAction === 'refresh') },
+        restart: { items: restartItems, status: laneStatus(configAction === 'restart') },
+      },
+      ...(configAction === undefined ? {} : { action: configAction }),
     },
   }
 }
