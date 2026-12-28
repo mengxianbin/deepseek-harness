@@ -358,7 +358,9 @@ describe('freeze acceptance ④ — no return-0 surface in the freeze paths', ()
   })
 
   it('the gate freeze layer only re-judges admission or throws — never returns success', () => {
-    const source = readFileSync(join(repositoryRoot, 'scripts', 'heavy-io-gate.ts'), 'utf8')
+    // 固定安装面拆分后（题①甲 · lint-admit-build-1228）：闸实现本体 = heavy-io-gate.impl.ts
+    // （heavy-io-gate.ts = 93 行转发代理），源检面随结构迁到 impl。
+    const source = readFileSync(join(repositoryRoot, 'scripts', 'heavy-io-gate.impl.ts'), 'utf8')
     const start = source.indexOf('async function freezeAwareAdmission')
     const end = source.indexOf('Lease handed out by')
     expect(start).toBeGreaterThan(-1)
