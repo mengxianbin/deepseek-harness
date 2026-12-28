@@ -401,14 +401,15 @@ export interface RestartPipelineNode {
 }
 
 /** The host pipeline's condition truths — one boolean per judge operand,
- * evaluated independently (post-judge display data, never read back). */
+ * evaluated independently (post-judge display data, never read back).
+ * The config comparison moved to the `pipeline.config` seat's own conditions
+ * (panel-v2-1227): this axis speaks the code layer alone. */
 export interface RestartPipelineHostConditions {
   readonly building: boolean
   readonly 'fresh-missing': boolean
   readonly 'build-failed': boolean
   readonly 'stamps-unavailable': boolean
   readonly 'source-moved': boolean
-  readonly 'config-moved': boolean
   readonly 'runtime-moved': boolean
   readonly agree: boolean
 }
@@ -425,15 +426,16 @@ export interface RestartPipelineClientConditions {
   readonly agree: boolean
 }
 
-/** The host axis's pipeline seat: four nodes (current / baseline / runtime /
- * config) plus its eight conditions. A node the source could not fill (no
- * stamp, no baseline) is absent — the panel prints `—` rather than guessing. */
+/** The host axis's pipeline seat: three code-layer nodes (current / baseline
+ * / runtime) plus its seven conditions — the config node and its comparison
+ * live on the `pipeline.config` seat now (panel-v2-1227 拆轴). A node the
+ * source could not fill (no stamp, no baseline) is absent — the panel prints
+ * `—` rather than guessing. */
 export interface RestartPipelineHost {
   readonly nodes: {
     readonly current?: RestartPipelineNode
     readonly baseline?: RestartPipelineNode
     readonly runtime?: RestartPipelineNode
-    readonly config?: RestartPipelineNode
   }
   readonly conditions: RestartPipelineHostConditions
 }
@@ -457,18 +459,75 @@ export interface RestartPipelineClient {
   readonly absent?: readonly string[]
 }
 
-/** Both axes' pipeline display seat (version-lamp-selfconsistency-1224). */
+/** One moved configuration part as the config axis shows it (panel-v2-1227):
+ * the unit path (`settings.yaml` sections carry their section too) plus the
+ * side of the app it belongs to — `client` for a hot `ui-*` settings section
+ * (the page consumes it), `host` for every other unit. Display data. */
+export interface RestartPipelineConfigItem {
+  readonly path: string
+  readonly section?: string
+  readonly owner: 'host' | 'client'
+}
+
+/** One activation lane of the config axis (panel-v2-1227 · 按生效方式分双泳道):
+ * the moved parts that take effect this way, and whether this lane still
+ * waits — `pending` = the change is waiting on THIS lane, `applied` = this
+ * lane already carries its truth (or nothing moved at all). */
+export interface RestartPipelineConfigLane {
+  readonly items: readonly RestartPipelineConfigItem[]
+  readonly status: 'applied' | 'pending'
+}
+
+/** The config axis's condition truths (panel-v2-1227): the 现读 ↔ 生效戳
+ * comparison (①) split out of the host axis, the parse-probe failure, and
+ * their exact negation. Post-judge display data, never read back. */
+export interface RestartPipelineConfigConditions {
+  readonly moved: boolean
+  readonly 'load-failed': boolean
+  readonly agree: boolean
+}
+
+/** The CONFIG axis seat (panel-v2-1227 · 独立轴): the configuration
+ * activation chain on its own axis — 现读 ↔ 生效戳 comparison ①, the two
+ * activation lanes (可热轨 / 不可热轨) carrying the owner-tagged moved parts,
+ * and the overall classified action when one was classifiable. */
+export interface RestartPipelineConfig {
+  readonly nodes: {
+    /** The fresh configured-source read (S_cfg) this collection judged. */
+    readonly current?: RestartPipelineNode
+    /** The runtime's effective stamp (R's sCfg) the process actually runs on. */
+    readonly effective?: RestartPipelineNode
+  }
+  readonly conditions: RestartPipelineConfigConditions
+  readonly lanes: {
+    readonly hot: RestartPipelineConfigLane
+    readonly restart: RestartPipelineConfigLane
+  }
+  /** The classified activation action (P2 刷新粗分) when the moved parts
+   * were classifiable; absent on an old runtime capture or no move. */
+  readonly action?: ConfigActivationAction
+}
+
+/** Both axes' pipeline display seat plus the config axis
+ * (version-lamp-selfconsistency-1224 乙案 · panel-v2-1227 三轴拆分). */
 export interface RestartPipeline {
   readonly host: RestartPipelineHost
   readonly client: RestartPipelineClient
+  /** The CONFIG axis — split out of the host nodes so each axis speaks one
+   * layer: code (host/client) vs configuration (panel-v2-1227). */
+  readonly config: RestartPipelineConfig
 }
 
 /** The host axis's exact condition vocabulary (wire contract — a missing or
- * extra key fails the whole seat, fail-soft to no pipeline at all). */
+ * extra key fails the whole seat, fail-soft to no pipeline at all). The config
+ * comparison left for the `pipeline.config` seat's own vocabulary. */
 const PIPELINE_HOST_CONDITIONS = [
   'building', 'fresh-missing', 'build-failed', 'stamps-unavailable',
-  'source-moved', 'config-moved', 'runtime-moved', 'agree',
+  'source-moved', 'runtime-moved', 'agree',
 ] as const
+
+/** The config axis's exact condition vocabulary (panel-v2-1227). */
+const PIPELINE_CONFIG_CONDITIONS = ['moved', 'load-failed', 'agree'] as const
 
 /** The client axis's exact condition vocabulary (server half only). */
 const PIPELINE_CLIENT_CONDITIONS = [
@@ -520,6 +579,41 @@ function resolvePipelineNodes(
   return nodes
 }
 
+/** Shape-check one config lane (items + status); `undefined` = malformed. */
+function resolveConfigLane(value: unknown): RestartPipelineConfigLane | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const status = record.status
+  if (status !== 'applied' && status !== 'pending') return undefined
+  const rawItems = record.items
+  if (!Array.isArray(rawItems)) return undefined
+  const items: RestartPipelineConfigItem[] = []
+  for (const raw of rawItems as readonly unknown[]) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+    const item = raw as Record<string, unknown>
+    const path = item.path
+    if (typeof path !== 'string' || path === '') return undefined
+    const owner = item.owner
+    if (owner !== 'host' && owner !== 'client') return undefined
+    const section = item.section
+    if (section !== undefined && typeof section !== 'string') return undefined
+    items.push({ path, ...(section === undefined ? {} : { section }), owner })
+  }
+  if (Object.keys(record).length !== 2) return undefined
+  return { items, status }
+}
+
+/** Shape-check the config axis seat's lanes map (EXACTLY hot + restart). */
+function resolveConfigLanes(value: unknown): RestartPipelineConfig['lanes'] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (Object.keys(record).length !== 2) return undefined
+  const hot = resolveConfigLane(record.hot)
+  const restart = resolveConfigLane(record.restart)
+  if (hot === undefined || restart === undefined) return undefined
+  return { hot, restart }
+}
+
 /** Shape-check the pipeline display seat; `undefined` = absent or malformed
  * (fail-soft — the panel hides the section, the judgment itself stands).
  * Single source: the wire validator (`resolveRestartSignal`) and the
@@ -530,7 +624,7 @@ export function resolvePipelineSeat(value: unknown): RestartPipeline | undefined
   const host = record.host
   if (typeof host !== 'object' || host === null || Array.isArray(host)) return undefined
   const hostRecord = host as Record<string, unknown>
-  const hostNodes = resolvePipelineNodes(hostRecord.nodes, ['current', 'baseline', 'runtime', 'config'])
+  const hostNodes = resolvePipelineNodes(hostRecord.nodes, ['current', 'baseline', 'runtime'])
   const hostConditions = resolvePipelineConditions(hostRecord.conditions, PIPELINE_HOST_CONDITIONS)
   if (hostNodes === undefined || hostConditions === undefined) return undefined
   const client = record.client
@@ -539,6 +633,18 @@ export function resolvePipelineSeat(value: unknown): RestartPipeline | undefined
   const clientNodes = resolvePipelineNodes(clientRecord.nodes, ['current', 'baseline'])
   const clientConditions = resolvePipelineConditions(clientRecord.conditions, PIPELINE_CLIENT_CONDITIONS)
   if (clientNodes === undefined || clientConditions === undefined) return undefined
+  // The config axis (panel-v2-1227): required alongside host/client — a
+  // pre-split seat has no config axis and hides the whole pipeline (the
+  // documented wire-mismatch degradation), never a half-render.
+  const config = record.config
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return undefined
+  const configRecord = config as Record<string, unknown>
+  const configNodes = resolvePipelineNodes(configRecord.nodes, ['current', 'effective'])
+  const configConditions = resolvePipelineConditions(configRecord.conditions, PIPELINE_CONFIG_CONDITIONS)
+  const configLanes = resolveConfigLanes(configRecord.lanes)
+  if (configNodes === undefined || configConditions === undefined || configLanes === undefined) return undefined
+  const configAction = configRecord.action
+  if (configAction !== undefined && configAction !== 'restart' && configAction !== 'refresh') return undefined
   // Absent repositories: validate into a typed list (the panel never sees an
   // `any[]`); an empty list is omitted so the ABSENT block only appears true.
   let absentRepos: readonly string[] | undefined
@@ -562,6 +668,12 @@ export function resolvePipelineSeat(value: unknown): RestartPipeline | undefined
       nodes: clientNodes,
       conditions: clientConditions as unknown as RestartPipelineClientConditions,
       ...(absentRepos === undefined ? {} : { absent: absentRepos }),
+    },
+    config: {
+      nodes: configNodes,
+      conditions: configConditions as unknown as RestartPipelineConfigConditions,
+      lanes: configLanes,
+      ...(configAction === undefined ? {} : { action: configAction }),
     },
   }
 }

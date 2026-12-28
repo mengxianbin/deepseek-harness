@@ -29,6 +29,7 @@ import {
   acknowledgeAlert,
   foldAlertInbox,
   linkInvestigationSession,
+  readReaperFacts,
   restoreAlert,
   setAlertResolution,
   syncAlertInbox,
@@ -1025,5 +1026,42 @@ describe('红灯推送腿信源接线 (shield-push-leg-1213): shield-alert-sourc
       mode: string
     }
     expect(shadow).toMatchObject({ records: 1, pushes: 1, mode: 'full' })
+  })
+})
+
+// --- existsSync 短 TTL 缓存 (栈B alert-inbox 降载, archive-verdict-hotspot-1226)：
+// 命中期内复用读数（不重复 stat），过期重 stat —— 「已删树 fact 不计数」的读时兜底
+// 检测延迟 ≤ EXISTS_SYNC_TTL_MS（30s），兜底语义不回归 ---
+describe('reaper existsSync TTL 缓存 (栈B 降载): TTL 内结果稳定 / 过期后重新探测', () => {
+  const NOW = 1_700_000_000_000
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('TTL 内同 path 结果稳定（缓存命中，不重复 stat）；TTL 过期后重新探测 → 已删树不再计数', () => {
+    // 只 fake Date：existsCached 的时钟就是 Date.now()，其余计时器保持真实。
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    const dir = mkdtempSync(join(tmpdir(), 'alert-inbox-exists-ttl-'))
+    const source = {
+      at: NOW,
+      schema: 'reaper-alert-source/1',
+      facts: {
+        'd:\\tech\\m-note\\.wt\\ttl-tree': {
+          path: dir, phase: 'execute', reason: 'TimeoutExpired: git status',
+          attempts: 3, lastAt: NOW, kind: 'fail',
+        },
+      },
+    }
+    // ① 在场 → 计数（首见真 stat，写入缓存）。
+    expect(readReaperFacts(source)).toEqual([{ lastAt: NOW, count: 1, kind: 'fail' }])
+    // 树被删但仍在 TTL 内 → 命中缓存，读数稳定（≤30s 检测延迟的行为面；
+    // 若实现成「每次直读 existsSync」，此处会立刻变 [] 而判红）。
+    rmSync(dir, { recursive: true, force: true })
+    expect(readReaperFacts(source)).toEqual([{ lastAt: NOW, count: 1, kind: 'fail' }])
+    // ② TTL 过期 → 重新 stat → 已删树不计数（读时兜底语义不回归，兜底没被缓存废掉）。
+    vi.setSystemTime(NOW + 30_000)
+    expect(readReaperFacts(source)).toEqual([])
   })
 })
