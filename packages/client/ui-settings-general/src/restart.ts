@@ -245,8 +245,11 @@ export interface LinkedBuildSeat {
  *   happened (display).
  * - `pending-restart` — the configuration moved and at least one moved part
  *   is not on the hot write surface: the host process must restart.
- * - `pending-refresh` — every moved part is a hot-loaded `ui-*` settings
- *   section the host applied (or watches): the page refresh finishes it.
+ * - `pending-refresh` — every moved part is a patch file on the hmr watch
+ *   face the host applied (or watches): the page refresh finishes it. The
+ *   trigger face IS that watch face — `settings.yaml` is read by nobody at
+ *   runtime, so it classifies as `pending-restart` (残余① 词面处置,
+ *   config-stamp-residuals-1228).
  * - `failed` — a changed configuration file failed its parse probe; `file`
  *   and `reason` name it, and the judgment swaps the `config` reason for
  *   `config-invalid` so the restart suggestion stays压住 until the file is
