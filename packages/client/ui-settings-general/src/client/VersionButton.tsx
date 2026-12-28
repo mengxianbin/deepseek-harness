@@ -469,6 +469,7 @@ export function VersionButton({ t, configured, runningSessions, wide, signal, st
             signal={signal}
             hostLine={host !== undefined ? axisSignalCopy(t, 'host', host) : ''}
             clientLine={client !== undefined ? axisSignalCopy(t, 'client', client) : ''}
+            startedAt={startedAt}
           />
           {/* The version area (三号直显, 分期4): a two-column grid — label left,
               value left — one row per published machine source (Host, Page,

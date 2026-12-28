@@ -1,9 +1,71 @@
-/* Version pipeline (version-lamp-selfconsistency-1224 · 乙案): the panel's
-   judgment-operand expansion — nodes, comparison edges, condition chips, the
-   collapsed five-state diagram, the ABSENT block, and the reading guide.
-   Display only; colors reuse the design-system tokens, and the five-state
-   lamp map below mirrors VersionButton's own (same tokens, same words —
-   the 灯色词表 is referenced, never redefined here). */
+/* Version pipeline (version-lamp-selfconsistency-1224 · 乙案 · panel-v2-1227
+   改版): the panel's three-axis expansion — the conclusion head row, nodes,
+   thin dashed comparison edges, condition chips, the config activation lanes,
+   and the five-state star map. Display only; colors reuse the design-system
+   tokens, and the five-state lamp map below mirrors VersionButton's own
+   (same tokens, same words — the 灯色词表 is referenced, never redefined
+   here). */
+
+/* 头行 (panel-v2-1227): 三轴合成结论 — lamp-colored status word, the summary
+   instants, and the sole action position (guidance text, zero buttons). */
+.headrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 4%, transparent);
+}
+
+.headState {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+/* The head dot: the same state-painted dot the axes use, sized up with a
+   soft glow so the conclusion reads first (词表 referenced, not redefined). */
+.headDot {
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.headDot[data-lamp-state='OK'] { box-shadow: 0 0 6px var(--dsw-alias-state-success-primary); }
+.headDot[data-lamp-state='NEED_BUILD'] { box-shadow: 0 0 6px var(--dsw-alias-state-needbuild-primary); }
+.headDot[data-lamp-state='BUILDING'] { box-shadow: 0 0 6px var(--dsw-alias-state-building-primary); }
+.headDot[data-lamp-state='BUILD_FAILED'] { box-shadow: 0 0 6px var(--dsw-alias-state-error-primary); }
+.headDot[data-lamp-state='NEED_ACTIVATE'] { box-shadow: 0 0 6px var(--dsw-alias-state-warn-primary); }
+
+.headWord {
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.headSum {
+  flex: 1;
+  min-width: 200px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* The action position: plain guidance text in the conclusion's color —
+   zero buttons; the real restart entry stays the settings page's version
+   button with its confirm dialog (panel-v2-1227 动作词单源). */
+.actText {
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
 
 /* The section between the panel head and the version grid: same top rule and
    rhythm as the axis rows, so it reads as part of the same card. */
@@ -40,6 +102,16 @@
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 600;
+}
+
+/* The axis subtitle: which layer this axis speaks + its in-axis numbering
+   (panel-v2-1227 三轴分层 — code layer vs the config activation chain). */
+.axisSub {
+  margin-left: 6px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 400;
 }
 
 /* The axis's lamp line: the same dot the rows use plus the same next-step
@@ -139,6 +211,19 @@
   line-height: 1.45;
 }
 
+/* The node's receipt line (config axis · 生效戳 node): the configLoad
+   receipt riding under a dashed rule, colored by the conclusion. */
+.nodeExtra {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* One comparison edge. `data-lit` carries the verdict: green = agrees,
    yellow = differs (the hop the lamp is stuck on), off = not applicable
    (stamps unreadable, or the browser gate shut). */
@@ -174,10 +259,20 @@
   opacity: 0.55;
 }
 
-.edgeLine {
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
-  font-size: 10px;
-  letter-spacing: 1px;
+/* The connector: thin dashed, constant gray, constant length — lines only
+   carry connection, never semantic color (panel-v2-1227 线只担连接关系). */
+.edgeMid {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.eLine {
+  flex: 1 1 auto;
+  min-width: 8px;
+  height: 0;
+  border-top: 1.5px dashed var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
 }
 
 .edgeWho {
@@ -239,32 +334,73 @@
   opacity: 1;
 }
 
-/* ABSENT block (判据②): the honest 不可得 / 不适用 explanation, dashed like
-   a footnote so it reads as a caveat, never as part of the lamp's claim. */
-.absent {
+/* CONFIG axis lanes (panel-v2-1227 · 按生效方式分双泳道): 可热轨 / 不可热轨,
+   each carrying its owner-tagged moved parts and the 生效方式 line. A pending
+   lane wears the warn border so the waiting mode reads at a glance. */
+.lanes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lane {
+  flex: 1 1 260px;
+  min-width: 220px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding: 6px 8px;
-  border: 1px dashed var(--dsw-alias-border-l1);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-sm);
 }
 
-.absentTitle {
+.lanePend {
+  border-color: var(--dsw-alias-state-warn-primary);
+}
+
+.laneTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.laneSt {
+  flex: none;
+  color: var(--dsw-alias-state-success-primary);
   font-size: 11px;
   font-weight: 600;
+}
+
+.lanePend .laneSt {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.laneItem {
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.absentList {
-  margin: 0;
-  padding-left: 16px;
-  color: var(--dsw-alias-label-secondary);
+.laneItem b {
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+}
+
+.laneOut {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
   font-size: 10.5px;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 /* The five-state diagram, collapsed by default (乙案 ③): current state lit,
@@ -297,48 +433,77 @@
   gap: 4px;
 }
 
-.stateBox {
-  padding: 1px 8px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-xl);
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+/* Five-state star map (panel-v2-1227 · 星图): [*] 每拍整链重判中枢 over five
+   state boxes with constant-gray arrows down to each — 非增量跳转, so no
+   state-to-state jumps are drawn. Current state lit bright with a glow
+   (凹进去); the rest sunken at 7% fill with an 85% state-colored word and a
+   dark drop shadow (突出来). State colors = the lamp's own tokens on the
+   group (词表 referenced, never redefined; 明暗 = 是否当前, 色相 = 态身份). */
+.starSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 4px 0 2px;
+}
+
+.starHub {
+  fill: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  stroke: var(--dsw-alias-border-l1);
+}
+
+.starHubTx {
+  fill: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
-  line-height: 16px;
-  opacity: 0.5;
-}
-
-.stateBox[data-lit='true'] {
+  font-size: 12px;
   font-weight: 600;
-  opacity: 1;
 }
 
-/* The lit state box wears its lamp color — the same five tokens the panel
-   rows use (词表 referenced, not redefined). */
-.stateBox[data-lit='true'][data-state='OK'] {
-  border-color: var(--dsw-alias-state-success-primary);
-  color: var(--dsw-alias-state-success-primary);
+/* The hub arrows: constant gray `#6e7681` (blue would read as BUILDING's
+   identity color and invite a flow misreading — 箭头恒灰). */
+.starArrow {
+  stroke: #6e7681;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
 }
 
-.stateBox[data-lit='true'][data-state='NEED_BUILD'] {
-  border-color: var(--dsw-alias-state-needbuild-primary);
-  color: var(--dsw-alias-state-needbuild-primary);
+.starBox {
+  fill: var(--stc);
+  fill-opacity: 0.07;
+  stroke: var(--stc);
+  stroke-opacity: 0.28;
+  stroke-width: 1;
 }
 
-.stateBox[data-lit='true'][data-state='BUILDING'] {
-  border-color: var(--dsw-alias-state-building-primary);
-  color: var(--dsw-alias-state-building-primary);
+.boxLit {
+  fill-opacity: 0.95;
+  stroke-opacity: 1;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 7px var(--stc));
 }
 
-.stateBox[data-lit='true'][data-state='BUILD_FAILED'] {
-  border-color: var(--dsw-alias-state-error-primary);
-  color: var(--dsw-alias-state-error-primary);
+.starText {
+  fill: var(--stc);
+  fill-opacity: 0.85;
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.6));
 }
 
-.stateBox[data-lit='true'][data-state='NEED_ACTIVATE'] {
-  border-color: var(--dsw-alias-state-warn-primary);
-  color: var(--dsw-alias-state-warn-primary);
+.stLit {
+  fill: #0d1117;
+  fill-opacity: 1;
+  font-weight: 800;
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.35));
 }
+
+/* The per-state color, set on the group so both the box and its word read
+   the same token (the same five the panel rows use). */
+.starG[data-state='OK'] { --stc: var(--dsw-alias-state-success-primary); }
+.starG[data-state='NEED_BUILD'] { --stc: var(--dsw-alias-state-needbuild-primary); }
+.starG[data-state='BUILDING'] { --stc: var(--dsw-alias-state-building-primary); }
+.starG[data-state='BUILD_FAILED'] { --stc: var(--dsw-alias-state-error-primary); }
+.starG[data-state='NEED_ACTIVATE'] { --stc: var(--dsw-alias-state-warn-primary); }
 
 /* Legend: one row per chip, lit rows brighten in step (图例同步亮暗). */
 .legend {
@@ -393,27 +558,4 @@
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
   font-size: 11px;
   line-height: 1.55;
-}
-
-/* Reading guide (教我怎么读): four ordered steps under a dashed rule. */
-.read {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--dsw-alias-border-l1);
-}
-
-.readTitle {
-  color: var(--dsw-alias-label-primary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.readList {
-  margin: 0;
-  padding-left: 16px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  line-height: 1.6;
 }

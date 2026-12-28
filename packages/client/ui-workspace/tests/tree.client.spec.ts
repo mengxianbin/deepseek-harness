@@ -10,7 +10,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   type ArchivedFilter, type FourKeyFacts, type RestingState, type SortTier,
-  attentionTierOf, compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
+  archiveManagedOf, attentionTierOf, compareFourKeyRows, compareRestingRows, deriveFlat, deriveGroups, deriveQueue, deriveSearchResults,
   orderByRecency,
   orderByResting, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, restingStateOf, sessionMemberIds, sessionSearchIndex, sortColorOf, visibleSessionIds,
@@ -1488,7 +1488,7 @@ describe('状态序 restingStateOf（绿点完成态=已完成 / running=运行�
 })
 
 describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状态色 > 最近更新）', () => {
-  it('键③ 状态色：红 > 黄 > 绿 > 转圈 > 灰，同色按活跃时间新在前', () => {
+  it('键④ 状态色：红 > 黄 > 绿 > 转圈 > 灰，同色按活跃时间新在前', () => {
     const fixture = stateOrderFixture([
       { summary: summary('gray-old', 10), status: statusRow({}) },
       { summary: summary('spinning', 100), status: statusRow({ running: true }) },
@@ -1563,14 +1563,14 @@ describe('四键 orderByResting（§九① 唯一公式：冻结 > 档位 > 状�
       .toEqual([sid('done'), sid('parent'), sid('child')])
   })
 
-  it('键③ 档位（二值分道）：人解 ＞ 托管未冻 ＞ 人冻 —— freezeControl 快照接线（row-perm-triaxis-1221 二值化）', () => {
+  it('键③ 权限（冻结轴二值）：人解 ＞ 托管未冻 ＞ 人冻 —— freezeControl 快照接线（row-perm-triaxis-1221 二值化）', () => {
     const fixture = stateOrderFixture([
       { summary: summary('auto', 100), status: statusRow({}) },
       { summary: summary('thaw', 100), status: statusRow({}) },
       { summary: summary('freeze', 100), status: statusRow({}) },
     ])
-    // 二值 SortTier ('human' | 'auto'): 人解/人冻的差别不在档位里，而在键②
-    // `frozen` —— 'freeze' 必须真的已冻，才落进已冻道垫底（人冻区）。
+    // 二值 SortTier ('human' | 'auto'): 人解/人冻的差别不在权限冻结轴里，而在
+    // 键② `frozen` —— 'freeze' 必须真的已冻，才被键② 沉底（本夹具唯一已冻行）。
     const tiers = new Map<string, SortTier>([
       [sid('auto'), 'auto'],
       [sid('thaw'), 'human'],
@@ -1614,8 +1614,8 @@ describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键
     ])
     const frozen = new Set<string>(['r01', 'r02', 'r03'])
     const tiers = new Map<string, SortTier>([
-      ['r01', 'human'], ['r02', 'human'], ['r03', 'human'], // 行1-3 人冻（human + 已冻 → 已冻道垫底）
-      ['r05', 'human'], // 行5 人解（human + 未冻 → 未冻道居首）
+      ['r01', 'human'], ['r02', 'human'], ['r03', 'human'], // 行1-3 人冻（human + 已冻 → 键② 沉底）
+      ['r05', 'human'], // 行5 人解（human + 未冻 → 键③ 权限双非居首）
       // 其余 = schema 默认 auto (行4 无钮无记录、行8-10 按钮 = ⚙)
     ])
     // WorkspaceBrowser 接线 (L1093): 四键先排 memberIds, 排好的序再进组。
@@ -1634,15 +1634,15 @@ describe('截图回放（2026-12-03 用户截图 · m-note 组 10 行 → 四键
       // frozen 形参已随 sort-tier-diverge-1204 移除：键① 沉底由上游 orderByResting 完成，此处只保序分组
     )
     expect(groups[0]!.sessions.map(session => session.id)).toEqual([
-      sid('r05'), // 键② 人解档抬顶 (截图行5)
-      sid('r04'), // 键③ 绿区先于灰区 (截图行4)
-      sid('r06'), sid('r07'), sid('r09'), sid('r10'), sid('r08'), // 灰区键④ 新→旧 (截图行6,7,9,10,8)
-      sid('r01'), sid('r02'), sid('r03'), // 键① 已冻沉底 + 红段不抬已冻行 (截图行1-3)
+      sid('r05'), // 键③ 权限双非抬顶 (截图行5)
+      sid('r04'), // 键④ 状态色绿区先于灰区 (截图行4)
+      sid('r06'), sid('r07'), sid('r09'), sid('r10'), sid('r08'), // 灰区键⑤ 新→旧 (截图行6,7,9,10,8)
+      sid('r01'), sid('r02'), sid('r03'), // 键② 已冻沉底 + 红段不抬已冻行 (截图行1-3)
     ])
   })
 })
 
-describe('sortColorOf（键③ 状态色 = 行面状态点同源映射，镜像 sessionBaseStatuses）', () => {
+describe('sortColorOf（键④ 状态色 = 行面状态点同源映射，镜像 sessionBaseStatuses）', () => {
 
   const color = (
     summary_: SessionSummary,
@@ -1700,7 +1700,7 @@ describe('sortColorOf（键③ 状态色 = 行面状态点同源映射，镜像 
   })
 })
 
-describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色 > 最近更新）', () => {
+describe('四键 compareFourKeyRows（设计 §一：冻结 > 权限 > 状态色 > 最近更新，2026-12-28 权限四档）', () => {
   /**
    * Sort a shuffled fixture set with the four-key formula.
    * @param rows - row facts in any input order.
@@ -1710,30 +1710,32 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
 
   // 用户三行分组第 2 行的四行（照旧成立）: 人工绿灯 > 人工灰灯 > 托管未冻结绿灯 > 托管未冻结灰灯。
   // 时间戳刻意倒挂（越该排后的越新），顺序只能来自键①~③。
-  // 二值 tier (row-perm-triaxis-1221): 人解 = `human` + 未冻，人冻 = `human` + 已冻。
-  const humanThawGreen: FourKeyFacts = { frozen: false, tier: 'human', color: 'green', updatedAt: 1 }
-  const humanThawGray: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 2 }
-  const autoGreen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 3 }
-  const autoGray: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 4 }
-  // 用户三行分组第 3 行（照旧成立）: 托管已冻结 > 人工冻结 —— 人冻给最好的色与最新的时间也垫底。
-  const autoFrozenGray: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 5 }
-  const humanFreezeRed: FourKeyFacts = { frozen: true, tier: 'human', color: 'red', updatedAt: 99 }
-  // 四键新序: 人解灰 ＞ 托管红（档位压过状态色）。
-  const autoRed: FourKeyFacts = { frozen: false, tier: 'auto', color: 'red', updatedAt: 100 }
-  // 冻结沉底: 未冻的灰灯也压过已冻的红灯（键① 压过键③）。
-  const frozenAutoRed: FourKeyFacts = { frozen: true, tier: 'auto', color: 'red', updatedAt: 500 }
+  // 二值 tier (row-perm-triaxis-1221): 人解 = `human` + 未冻，人冻 = `human` + 已冻；
+  // archiveManaged 按类缺省 = 人解/人冻 双非（false）、托管 双托（true）。
+  const humanThawGreen: FourKeyFacts = { frozen: false, tier: 'human', archiveManaged: false, color: 'green', updatedAt: 1 }
+  const humanThawGray: FourKeyFacts = { frozen: false, tier: 'human', archiveManaged: false, color: 'gray', updatedAt: 2 }
+  const autoGreen: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'green', updatedAt: 3 }
+  const autoGray: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 4 }
+  // 裁定甲（2026-12-28）已冻道翻面: 人冻（双非）＞ 托管已冻（双托）—— 旧「三行分组
+  // 第 3 行」park-last 序随甲选项知情作废（ask `sort-perm`）。
+  const autoFrozenGray: FourKeyFacts = { frozen: true, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 5 }
+  const humanFreezeRed: FourKeyFacts = { frozen: true, tier: 'human', archiveManaged: false, color: 'red', updatedAt: 99 }
+  // 四键新序: 人解灰 ＞ 托管红（权限压过状态色）。
+  const autoRed: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'red', updatedAt: 100 }
+  // 冻结沉底: 未冻的灰灯也压过已冻的红灯（键② 压过键③）。
+  const frozenAutoRed: FourKeyFacts = { frozen: true, tier: 'auto', archiveManaged: true, color: 'red', updatedAt: 500 }
 
-  it('四键：三行分组第 2 行照旧——人工绿 > 人工灰 > 托管未冻绿 > 托管未冻灰（档位 > 状态色）', () => {
+  it('四键：三行分组第 2 行照旧——人工绿 > 人工灰 > 托管未冻绿 > 托管未冻灰（权限 > 状态色）', () => {
     expect(sorted(autoGray, humanThawGray, autoGreen, humanThawGreen))
       .toEqual([humanThawGreen, humanThawGray, autoGreen, autoGray])
     expect(compareFourKeyRows(humanThawGreen, autoGreen)).toBeLessThan(0)
     expect(compareFourKeyRows(autoGreen, humanThawGray)).toBeGreaterThan(0)
   })
 
-  it('四键：三行分组第 3 行照旧——托管已冻 > 人冻（人冻垫底，色与时间都翻不了盘）', () => {
+  it('四键：已冻道翻面（裁定甲 2026-12-28）——人冻（双非）＞ 托管已冻（双托），色与时间都翻不了盘', () => {
     expect(sorted(humanFreezeRed, autoFrozenGray))
-      .toEqual([autoFrozenGray, humanFreezeRed])
-    expect(compareFourKeyRows(autoFrozenGray, humanFreezeRed)).toBeLessThan(0)
+      .toEqual([humanFreezeRed, autoFrozenGray])
+    expect(compareFourKeyRows(humanFreezeRed, autoFrozenGray)).toBeLessThan(0)
   })
 
   it('四键：人解灰 ＞ 托管红（档位键压过状态色键，处置＞紧急 = ask four-key-adoption）', () => {
@@ -1741,7 +1743,7 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
     expect(compareFourKeyRows(autoRed, humanThawGray)).toBeGreaterThan(0)
   })
 
-  it('四键：冻结沉底——任意未冻行排在任意已冻行之前（键① 压一切，含压状态色）', () => {
+  it('四键：冻结沉底——任意未冻行排在任意已冻行之前（键② 压一切，含压状态色）', () => {
     expect(compareFourKeyRows(autoGray, frozenAutoRed)).toBeLessThan(0)
     expect(compareFourKeyRows(frozenAutoRed, autoGray)).toBeGreaterThan(0)
     expect(compareFourKeyRows(humanThawGreen, humanFreezeRed)).toBeLessThan(0)
@@ -1750,44 +1752,68 @@ describe('四键 compareFourKeyRows（设计 §一：冻结 > 档位 > 状态色
   })
 
   it('四键：同档同冻内状态色序 红 > 黄 > 绿 > 转圈 > 灰', () => {
-    const red: FourKeyFacts = { frozen: false, tier: 'auto', color: 'red', updatedAt: 1 }
-    const yellow: FourKeyFacts = { frozen: false, tier: 'auto', color: 'yellow', updatedAt: 2 }
-    const green: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 3 }
-    const spinning: FourKeyFacts = { frozen: false, tier: 'auto', color: 'spinning', updatedAt: 4 }
-    const gray: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 5 }
+    const red: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'red', updatedAt: 1 }
+    const yellow: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'yellow', updatedAt: 2 }
+    const green: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'green', updatedAt: 3 }
+    const spinning: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'spinning', updatedAt: 4 }
+    const gray: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 5 }
     expect(sorted(gray, spinning, green, yellow, red)).toEqual([red, yellow, green, spinning, gray])
   })
 
   it('四键：同档同色同冻内最近更新新 > 旧，全等返回 0', () => {
-    const newer: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 100 }
-    const older: FourKeyFacts = { frozen: false, tier: 'auto', color: 'green', updatedAt: 10 }
+    const newer: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'green', updatedAt: 100 }
+    const older: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'green', updatedAt: 10 }
     expect(compareFourKeyRows(newer, older)).toBeLessThan(0)
     expect(compareFourKeyRows(older, newer)).toBeGreaterThan(0)
     expect(compareFourKeyRows(newer, { ...newer })).toBe(0)
   })
 
-  it('四键（二值分道）：拍板四区序 人解 ＞ 托管未冻 ＞ 托管已冻 ＞ 人冻 —— 时间与色都翻不了盘', () => {
-    // 时间戳递增（越该垫底的越新）、颜色全部同为灰：顺序只能来自键②+③ 的分道。
-    const humanThaw: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 1 }
-    const autoUnfrozen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 2 }
-    const autoFrozen: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 3 }
-    const humanFrozen: FourKeyFacts = { frozen: true, tier: 'human', color: 'gray', updatedAt: 4 }
+  it('四键（权限四档 + 键② 分道）：类缺省序 人解 ＞ 托管未冻 ＞ 人冻 ＞ 托管已冻 —— 时间与色都翻不了盘', () => {
+    // 时间戳递增（越该垫底的越新）、颜色全部同为灰：顺序只能来自键②+③。
+    // 类缺省 = 双非（人）/ 双托（bot）；裁定甲后已冻道翻面：人冻（双非）先于托管已冻（双托）。
+    const humanThaw: FourKeyFacts = { frozen: false, tier: 'human', archiveManaged: false, color: 'gray', updatedAt: 1 }
+    const autoUnfrozen: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 2 }
+    const autoFrozen: FourKeyFacts = { frozen: true, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 3 }
+    const humanFrozen: FourKeyFacts = { frozen: true, tier: 'human', archiveManaged: false, color: 'gray', updatedAt: 4 }
     expect(sorted(humanFrozen, autoFrozen, autoUnfrozen, humanThaw))
-      .toEqual([humanThaw, autoUnfrozen, autoFrozen, humanFrozen])
+      .toEqual([humanThaw, autoUnfrozen, humanFrozen, autoFrozen])
     expect(compareFourKeyRows(humanThaw, autoUnfrozen)).toBeLessThan(0) // 人解 ＞ 托管未冻
-    expect(compareFourKeyRows(autoUnfrozen, autoFrozen)).toBeLessThan(0) // 托管未冻 ＞ 托管已冻
-    expect(compareFourKeyRows(autoFrozen, humanFrozen)).toBeLessThan(0) // 托管已冻 ＞ 人冻
+    expect(compareFourKeyRows(autoUnfrozen, humanFrozen)).toBeLessThan(0) // 托管未冻 ＞ 人冻（键② 压键③）
+    expect(compareFourKeyRows(humanFrozen, autoFrozen)).toBeLessThan(0) // 人冻 ＞ 托管已冻（翻面）
   })
 
-  it('四键（二值分道）：同一二值 tier 在两道内翻转 —— 未冻道 human 先，已冻道 auto 先（tierRankInLane）', () => {
-    const humanUnfrozen: FourKeyFacts = { frozen: false, tier: 'human', color: 'gray', updatedAt: 1 }
-    const autoUnfrozen: FourKeyFacts = { frozen: false, tier: 'auto', color: 'gray', updatedAt: 2 }
-    expect(compareFourKeyRows(humanUnfrozen, autoUnfrozen)).toBeLessThan(0)
-    expect(compareFourKeyRows(autoUnfrozen, humanUnfrozen)).toBeGreaterThan(0)
-    const autoFrozen: FourKeyFacts = { frozen: true, tier: 'auto', color: 'gray', updatedAt: 1 }
-    const humanFrozen: FourKeyFacts = { frozen: true, tier: 'human', color: 'gray', updatedAt: 2 }
-    expect(compareFourKeyRows(autoFrozen, humanFrozen)).toBeLessThan(0)
-    expect(compareFourKeyRows(humanFrozen, autoFrozen)).toBeGreaterThan(0)
+  it('键③ 权限四档（裁定甲 2026-12-28）：双非 ＞ A非F托 ＞ A托F非 ＞ 双托 —— A 主 F 次，跨轴次序是甲案核心', () => {
+    // 同为未冻、同色同时间：顺序只能来自键③ 四档 rank = (A非 ? 0 : 2) + (F非 ? 0 : 1)。
+    const shuangFei: FourKeyFacts = { frozen: false, tier: 'human', archiveManaged: false, color: 'gray', updatedAt: 1 }
+    const aFeiFTuo: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: false, color: 'gray', updatedAt: 2 }
+    const aTuoFFei: FourKeyFacts = { frozen: false, tier: 'human', archiveManaged: true, color: 'gray', updatedAt: 3 }
+    const shuangTuo: FourKeyFacts = { frozen: false, tier: 'auto', archiveManaged: true, color: 'gray', updatedAt: 4 }
+    expect(sorted(shuangTuo, aTuoFFei, aFeiFTuo, shuangFei))
+      .toEqual([shuangFei, aFeiFTuo, aTuoFFei, shuangTuo])
+    expect(compareFourKeyRows(aFeiFTuo, aTuoFFei)).toBeLessThan(0) // F蓝A红 ＞ F红A蓝 = 归档破同分
+    expect(compareFourKeyRows(shuangFei, aFeiFTuo)).toBeLessThan(0) // 双非 ＞ A非F托
+    expect(compareFourKeyRows(aTuoFFei, shuangTuo)).toBeLessThan(0) // A托F非 ＞ 双托
+  })
+
+  it('8 区矩阵（row-perm-triaxis-1221 §2 逐格一区）：未冻 4 区在前、已冻 4 区在后，区内同为四档序', () => {
+    // 键② 现态 2 × 键③ 权限 4 = 8 区；时间戳按最终区序递增（越该垫底的越新）、
+    // 全灰同色：区序只能来自键②+③ —— 判据 2 的逐格断言。
+    const zone = (frozen: boolean, tier: SortTier, archiveManaged: boolean, updatedAt: number): FourKeyFacts =>
+      ({ frozen, tier, archiveManaged, color: 'gray', updatedAt })
+    const unfrozenZones: FourKeyFacts[] = [ // 未冻 4 区: 双非 → A非F托 → A托F非 → 双托
+      zone(false, 'human', false, 1), zone(false, 'auto', false, 2),
+      zone(false, 'human', true, 3), zone(false, 'auto', true, 4),
+    ]
+    const frozenZones: FourKeyFacts[] = [ // 已冻 4 区: 同序
+      zone(true, 'human', false, 5), zone(true, 'auto', false, 6),
+      zone(true, 'human', true, 7), zone(true, 'auto', true, 8),
+    ]
+    expect(sorted(...frozenZones, ...unfrozenZones)).toEqual([...unfrozenZones, ...frozenZones])
+    // 逐格: 每格先于后格（跨段也成立: 末未冻区 ＞ 首已冻区 = 键② 压键③）。
+    const all = [...unfrozenZones, ...frozenZones]
+    for (let i = 0; i < all.length - 1; i++) {
+      expect(compareFourKeyRows(all[i]!, all[i + 1]!)).toBeLessThan(0)
+    }
   })
 })
 
@@ -1799,8 +1825,8 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
     projectionValues: projectionValues({ attentionTier: tier }),
   })
 
-  it('全 C 输入 → 输出与今日四键序逐位相等（零回归夹具）', () => {
-    // 键① 在全 C 输入下恒定 ⇒ 输出只由键②③④⑤（今日四键）决定。行集刻意覆盖
+  it('全 C 输入 → 输出只由键②③④⑤ 决定（键① 零回归夹具）', () => {
+    // 键① 在全 C 输入下恒定 ⇒ 输出只由键②③④⑤（权限四档新序）决定。行集刻意覆盖
     // 各键差异：人解/托管/人冻、未冻/已冻、红/灰、时间差；投影一半缺省
     // （fail-open C）、一半显式 'C' —— 两条读路都必须落 C。
     const failed = status(undefined, { completionUnread: true, completionOutcome: 'failed' })
@@ -1809,7 +1835,7 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
       tiered('y-auto-red-new', 'C', 20), // 托管未冻红（显式 C 投影）
       summary('x-auto-red-old', 15), // 托管未冻红（旧）
       summary('w-auto-frozen', 99), // 托管已冻红 —— 键② 已冻沉底（即便最新）
-      summary('v-human-freeze', 40), // 人冻（human + 已冻）—— 已冻道内垫在托管已冻之后
+      summary('v-human-freeze', 40), // 人冻（human + 已冻）—— 已冻道内先于托管已冻（裁定甲翻面）
     )
     const statuses: SessionStatusSnapshot = new Map([
       [sid('z-human-thaw'), status(undefined)],
@@ -1822,16 +1848,17 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
     const frozenIds = new Set(['w-auto-frozen', 'v-human-freeze'])
     // 输入断言：缺省路与显式路都读成 C（fail-open 不崩、显式不漂）。
     for (const id of sessions.ids) expect(attentionTierOf(sessions.byId[id]!)).toBe('C')
-    // 今日五层序（手算，独立于实现）：键② 未冻(z,y,x) ＞ 已冻(w,v)；未冻道
-    // 键③ 人解(z) ＞ 托管(y,x)；已冻道键③ 托管(w) ＞ 人冻(v)（拍板四区序）；
-    // 托管段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
+    // 今日五层序（手算，独立于实现）：键② 未冻(z,y,x) ＞ 已冻(v,w)；未冻段
+    // 键③ 人解(z, 双非) ＞ 托管(y,x)——本夹具投影无 managed/sessionClass →
+    // 全体 A非、轴1 定档；已冻段键③ 人冻(v) ＞ 托管已冻(w)（裁定甲翻面）；
+    // 同权限段同红 → 键⑤ 新＞旧：y(20) ＞ x(15)。
     expect(orderByResting(sessions.ids, sessions, statuses, frozenIds, tiers)).toEqual([
       sid('z-human-thaw'), sid('y-auto-red-new'), sid('x-auto-red-old'),
-      sid('w-auto-frozen'), sid('v-human-freeze'),
+      sid('v-human-freeze'), sid('w-auto-frozen'),
     ])
   })
 
-  it('ABCD 组内序 A＞B＞C＞D（键① 首判：四键其余全等仍按档位分）', () => {
+  it('ABCD 组内序 A＞B＞C＞D（键① 首判：四键其余全等仍按权限分）', () => {
     // 输入顺序 c,a,d,b —— 输出必须是 a,b,c,d，唯一差异就是注意力档位。
     const sessions = list(
       tiered('c-cold', 'C', 10), tiered('a-hot', 'A', 10),
@@ -1879,5 +1906,33 @@ describe('ABCD 五层排序（abcd-attention-landing-1206 分期2）', () => {
     // 过滤只藏行，渲染序 = 全量序的子序列（正交：不重排、不改计数）。
     expect(onlyA[0]!.sessions.map(session => session.id)).toEqual([sid('a')])
     expect(aAndC[0]!.sessions.map(session => session.id)).toEqual([sid('a'), sid('c')])
+  })
+})
+
+// ── sort-perm-4unit-1228 分期②：键③ 归档轴读面 fail-open 夹具（判据 3） ──
+describe('archiveManagedOf（键③ 归档轴，managed 投影结构读 + 类缺省 fail-open）', () => {
+  const row = (values: Record<string, JsonValue>): SessionSummary => ({
+    ...summary('row', 1),
+    projectionValues: projectionValues(values),
+  })
+
+  it('managed 投影在场：mode 定档、压过类缺省（human→托管 / bot→非托管 的反例都认）', () => {
+    expect(archiveManagedOf(row({ managed: { mode: 'managed', source: 'user', sessionType: 'human' } }))).toBe(true)
+    expect(archiveManagedOf(row({ managed: { mode: 'non-managed', source: 'user', sessionType: 'bot-worker' } }))).toBe(false)
+  })
+
+  it('managed 投影缺失 → 类缺省：bot 托管 / human·unknown 非托管（与 managed-projection 缺省同向）', () => {
+    expect(archiveManagedOf(row({ sessionClass: 'bot-boss' }))).toBe(true)
+    expect(archiveManagedOf(row({ sessionClass: 'bot-worker' }))).toBe(true)
+    expect(archiveManagedOf(row({ sessionClass: 'human' }))).toBe(false)
+    expect(archiveManagedOf(row({}))).toBe(false) // unknown → 非托管（判据 3 字面）
+    expect(archiveManagedOf(summary('bare', 1))).toBe(false) // 连 projectionValues 都没有
+  })
+
+  it('mode 畸形 / 投影非对象 → 回落类缺省（结构读不炸，最坏退化 = 轴1-only 排序）', () => {
+    expect(archiveManagedOf(row({ managed: { mode: 'weird' }, sessionClass: 'bot-worker' }))).toBe(true)
+    expect(archiveManagedOf(row({ managed: { mode: 'weird' } }))).toBe(false)
+    expect(archiveManagedOf(row({ managed: 'garbage', sessionClass: 'bot-boss' }))).toBe(true)
+    expect(archiveManagedOf(row({ managed: null, sessionClass: 'bot-boss' }))).toBe(true)
   })
 })
