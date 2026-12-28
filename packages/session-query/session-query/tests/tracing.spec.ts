@@ -84,6 +84,8 @@ class TraceHandle implements SessionHandle {
 }
 
 class TracePersistence extends SessionPersistence {
+  // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+  protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
   static entries = new Map<SessionIdType, { meta: SessionHeader; events: SessionEvent[] }>()
   static listCalls = 0
   static readCalls = 0

@@ -21,7 +21,7 @@ import type {
   SessionPageRequest,
   SessionProjectionBaseline,
 } from '../types.ts'
-import { tailPageStart } from './sessions/buffered-pages.ts'
+import { tailPageStart, tailTurnStart } from './sessions/buffered-pages.ts'
 import {
   historyEntries,
   historyRecordFirstSeq,
@@ -199,6 +199,40 @@ export class SessionEventStream extends RemoteJournalStream<
   bufferOlder(entries: readonly SessionLiveEventEntry[], firstSeq: number, hostHasMore: boolean): void {
     if (this.buffered.records.length === 0) this.buffered.hostHasMore = hostHasMore
     this.buffered.records = [...this.buffered.records, ...historyRecords(entries)]
+    this.releaseBefore(firstSeq)
+  }
+
+  /**
+   * Keep at most `maxTurns` Turns across the buffered records and `window`, evicting from the oldest end: the buffered
+   * records go first (the Host becomes their older boundary), then the window's head. One call is one tail cut over
+   * the whole retained surface, so a held Session's memory stops following its transcript length.
+   * @param window - the published window entries, oldest first.
+   * @param maxTurns - Turns the retained surface may keep.
+   * @returns how many entries the window must drop from its head; 0 when only the buffer (or nothing) changed.
+   */
+  capTail(window: readonly SessionEventLikeEntry[], maxTurns: number): number {
+    const buffered = this.buffered.records
+    // Records and window entries share one shape (history-records.ts casts them), so the cut sees one seq range.
+    const combined: readonly { readonly event: { readonly type: string } }[] = buffered.length === 0
+      ? window
+      : [...buffered, ...window]
+    const start = tailTurnStart(combined, maxTurns)
+    if (start === 0) return 0
+    const dropBuffered = Math.min(start, buffered.length)
+    if (dropBuffered > 0) {
+      this.buffered.records = buffered.slice(dropBuffered)
+      // The Host holds the records this cut just released, so older history is still reachable.
+      this.buffered.hostHasMore = true
+    }
+    return start - dropBuffered
+  }
+
+  /**
+   * Record that the published window no longer holds entries before `firstSeq`, so a later page may return them again
+   * (the tail cut's counterpart to {@link bufferOlder}'s `releaseBefore`).
+   * @param firstSeq - seq of the first entry the window still shows.
+   */
+  releaseWindowBefore(firstSeq: number): void {
     this.releaseBefore(firstSeq)
   }
 

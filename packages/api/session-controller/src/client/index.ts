@@ -41,6 +41,8 @@ export type {
   SessionProjectionSnapshot,
 } from './sessions/manager.ts'
 export type { Session } from './sessions/session.ts'
+/** Turns a held Session's tail window keeps; the startup-warm memory budget divides by its measured cost. */
+export { TAIL_WINDOW_TURNS } from './sessions/session.ts'
 export type {
   ProjectionsBaseline,
   ProjectionValueStore,

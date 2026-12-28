@@ -17,6 +17,7 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { type MessageId, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
+  SESSION_STATE_VERSION,
   SessionAlreadyExistsError,
   SessionAlreadyOwnedError,
   SessionFormatUnsupportedError,
@@ -609,6 +610,49 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         expect(await persistence.stat(brandString<SessionId>('absent-stat'))).toBeUndefined()
       } finally {
         await dispose()
+      }
+    })
+
+    it('sidecar state: absent reads undefined, writes round-trip, an absent session refuses writes', async () => {
+      const backend = await make()
+      try {
+        const { persistence } = backend
+        const absent = brandString<SessionId>('state-absent')
+        await expect(persistence.readState(absent)).resolves.toBeUndefined()
+        await expect(persistence.writeState(absent, { version: SESSION_STATE_VERSION }))
+          .rejects.toBeInstanceOf(SessionPersistenceNotFoundError)
+
+        const m = meta('state-round-trip', '/work')
+        const handle = await persistence.create(m)
+        await handle.append(oneTurnLog())
+        await handle.close()
+
+        // A stored session without a state file reads absent — the fold fallback.
+        await expect(persistence.readState(m.id)).resolves.toBeUndefined()
+
+        const state = {
+          version: SESSION_STATE_VERSION,
+          extensions: { taskRef: 'content/tech/ai/dsh/tasks.md#state-contract', plan: 'v1' },
+        }
+        await persistence.writeState(m.id, state)
+        expect(await persistence.readState(m.id)).toEqual(state)
+
+        // Each write replaces the whole file.
+        await persistence.writeState(m.id, { version: SESSION_STATE_VERSION, extensions: { plan: 'v2' } })
+        const replaced = { version: SESSION_STATE_VERSION, extensions: { plan: 'v2' } }
+        expect(await persistence.readState(m.id)).toEqual(replaced)
+
+        // The sidecar outlives the instance that wrote it, like the log.
+        if (backend.reopen !== undefined) {
+          const reopened = await backend.reopen()
+          try {
+            expect(await reopened.persistence.readState(m.id)).toEqual(replaced)
+          } finally {
+            await reopened.dispose()
+          }
+        }
+      } finally {
+        await backend.dispose()
       }
     })
   })

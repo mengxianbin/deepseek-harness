@@ -495,6 +495,8 @@ describe('SessionObservationReader cold path', () => {
     }
 
     class SwapPersistence extends SessionPersistence {
+      // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+      protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
       static readCalls = 0
 
       create(): Promise<SessionHandle> {

@@ -36,6 +36,8 @@ afterEach(async () => {
 })
 
 class HeaderPersistence extends SessionPersistence {
+  // This fake models no filesystem: sessions have no state directory, so state reads are absent.
+  protected stateDirectory(): Promise<string | undefined> { return Promise.resolve(undefined) }
   readonly headers: SessionHeader[]
 
   constructor(ctx: Context, config: { headers: SessionHeader[] }) {

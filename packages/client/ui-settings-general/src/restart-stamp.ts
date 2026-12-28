@@ -197,13 +197,21 @@ export function defaultRepositoryRoot(): string {
   return root
 }
 
+// 批3（restart-frame-lag）：进程内记忆化——`reg query` 冷 spawn（实测 170–235ms，
+// 启动期 AV/冷缓存下更重）每次 restamp 都白跑一遍：P2 合并语义里 env 部件恒取 R
+// 捕获时值（冷部件不被 fresh 覆盖），进程内重复查询对结果零影响。R 的本义 = 进程
+// 启动时捕获，进程内 env 不变 = 与跨进程语义一致。
+let registryQueryCache: string | undefined
+
 function defaultRegistryQuery(): string {
+  if (registryQueryCache !== undefined) return registryQueryCache
   try {
-    return execFileSync('reg', ['query', 'HKCU\\Environment'], { encoding: 'utf8', windowsHide: true })
+    registryQueryCache = execFileSync('reg', ['query', 'HKCU\\Environment'], { encoding: 'utf8', windowsHide: true })
   } catch {
     // No readable HKCU\Environment: the snapshot simply omits the variables.
-    return ''
+    registryQueryCache = ''
   }
+  return registryQueryCache
 }
 
 function sha256(value: string): string {

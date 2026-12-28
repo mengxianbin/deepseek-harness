@@ -36,6 +36,7 @@ import {
   markExtensionsAbsent,
   readExtensions,
   rememberExtensions,
+  rememberSidecarExtensions,
   resetExtensionsMemo,
 } from '../src/extensions.ts'
 import {
@@ -121,6 +122,30 @@ describe('extension memo', () => {
     rememberExtensions(id, { handoffState: 'v' }, 2)
     markExtensionsAbsent(id)
     expect(readExtensions(header('memo-absent'))).toEqual({ handoffState: 'v' })
+  })
+
+  it('lets a sidecar row outrank every fold and answer like one', () => {
+    // Fold first, then the sidecar write lands: the newer carrier displaces it.
+    const written = brandString<SessionId>('memo-sidecar-written')
+    rememberExtensions(written, { handoffState: 'fold' }, 5)
+    rememberSidecarExtensions(written, { handoffState: 'sidecar' })
+    expect(readExtensions(header('memo-sidecar-written', { taskRef: 'anchor' }))).toEqual({
+      taskRef: 'anchor',
+      handoffState: 'sidecar',
+    })
+
+    // After cutover no event is appended, so a stale fold — even from a much
+    // newer event seq — must never roll the sidecar row back, and a completed
+    // scan must never downgrade it to absent either.
+    const established = brandString<SessionId>('memo-sidecar-established')
+    rememberSidecarExtensions(established, { handoffState: 'sidecar' })
+    rememberExtensions(established, { handoffState: 'stale' }, 999)
+    markExtensionsAbsent(established)
+    expect(readExtensions(header('memo-sidecar-established'))).toEqual({ handoffState: 'sidecar' })
+
+    // A later sidecar write wins outright (whole-area replacement).
+    rememberSidecarExtensions(established, { handoffState: 'newer' })
+    expect(readExtensions(header('memo-sidecar-established'))).toEqual({ handoffState: 'newer' })
   })
 })
 
