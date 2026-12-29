@@ -129,6 +129,14 @@ export abstract class SessionQueryEngine extends Service {
   private _listMetadata!: ProjectionHandle<SessionListMetadata>
   private readonly _corpus: SessionCorpus
   private readonly _observations: SessionObservationReader
+  /**
+   * The one controller cold fold runs read under (session-query-hang-1228):
+   * never aborted by a caller, so a run outlives every client that asked for
+   * it and still memoizes — the property that ends the per-poll re-burn loop.
+   */
+  private readonly _foldAbort = new AbortController()
+  /** Tail of the single-flight fold chain: one cold run at a time per service. */
+  private _foldChain: Promise<unknown> = Promise.resolve()
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'sessionQuery')
@@ -326,9 +334,19 @@ export abstract class SessionQueryEngine extends Service {
    * absence (never read twice); a failed read memoizes nothing, so the row
    * falls back to the header's create-time values and the next request
    * retries — fail-closed toward "state missing", never toward a wrong value.
+   *
+   * Cold work is single-flight and detached (session-query-hang-1228): runs
+   * queue on one per-service chain, so a herd of concurrent pollers pays for
+   * one fold instead of one each, and each run reads under this service's own
+   * controller — a caller that goes away (the dispatch gate aborts at its 5s
+   * budget) stops only its own wait while the run finishes and memoizes, which
+   * is what ends the re-burn loop a memory storm used to sustain for minutes.
+   * A caller whose ids the memo already answers returns without joining the
+   * chain at all.
    * @param sessionIds - ids to establish; duplicates fold once.
    * @param options - `budget` of logs to open (default
-   * {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation.
+   * {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation,
+   * which cancels the wait, never the underlying run.
    * @returns how many ids this call established (sidecar or fold).
    */
   async foldExtensions(
@@ -342,55 +360,69 @@ export abstract class SessionQueryEngine extends Service {
         'SESSION_QUERY_INVALID_CONFIG',
       )
     }
-    const seen = new Set<SessionId>()
-    const candidates: SessionId[] = []
-    for (const sessionId of sessionIds) {
-      if (candidates.length >= budget) break
-      if (seen.has(sessionId)) continue
-      seen.add(sessionId)
-      if (hasExtensionsMemo(sessionId)) continue
-      candidates.push(sessionId)
+    if (foldCandidates(sessionIds, budget).length === 0) return 0
+    const signal = options.signal
+    if (signal?.aborted === true) {
+      throw signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
     }
-    if (candidates.length === 0) return 0
-    // Sidecar first (ext-migration-audit-1226 B): a session whose state lives
-    // in `state.json` is established from the file alone — its log never opens
-    // for this. Only sessions without a state file reach the event fold below.
-    // A state file that fails its shape contract memoizes nothing and answers
-    // from the header, the same fail-closed direction a corrupt event payload
-    // takes; without a mounted persistence the sidecar leg is simply skipped.
-    const persistence = this._corpus.persistence
-    const legacy: SessionId[] = []
-    let established = 0
-    for (const sessionId of candidates) {
-      if (persistence === undefined) {
-        legacy.push(sessionId)
-        continue
-      }
-      try {
-        const state = await persistence.readState(
-          sessionId,
-          options.signal === undefined ? {} : { signal: options.signal },
-        )
-        if (state?.extensions === undefined) {
+    const run = this._enqueueFold(sessionIds, budget)
+    return signal === undefined ? run : await raceFoldAbort(run, signal)
+  }
+
+  /**
+   * Append one fold run to the single-flight chain and return its result.
+   * Candidates are recomputed when the run actually starts, so a run queued
+   * behind an earlier one skips every id that run just established and never
+   * re-opens a memoized log.
+   * @param sessionIds - ids this run may establish.
+   * @param budget - logs this run may open.
+   * @returns this run's established count; rejects with its failure.
+   */
+  private _enqueueFold(sessionIds: readonly SessionId[], budget: number): Promise<number> {
+    const run = async (): Promise<number> => {
+      const candidates = foldCandidates(sessionIds, budget)
+      if (candidates.length === 0) return 0
+      const signal = this._foldAbort.signal
+      // Sidecar first (ext-migration-audit-1226 B): a session whose state lives
+      // in `state.json` is established from the file alone — its log never opens
+      // for this. Only sessions without a state file reach the event fold below.
+      // A state file that fails its shape contract memoizes nothing and answers
+      // from the header, the same fail-closed direction a corrupt event payload
+      // takes; without a mounted persistence the sidecar leg is simply skipped.
+      const persistence = this._corpus.persistence
+      const legacy: SessionId[] = []
+      let established = 0
+      for (const sessionId of candidates) {
+        if (persistence === undefined) {
           legacy.push(sessionId)
           continue
         }
-        validateSessionExtensions(state.extensions)
-        rememberSidecarExtensions(sessionId, state.extensions)
-        established += 1
-      } catch {
-        // Fail closed to the header answer: no memo row, retried next call.
+        try {
+          const state = await persistence.readState(sessionId, { signal })
+          if (state?.extensions === undefined) {
+            legacy.push(sessionId)
+            continue
+          }
+          validateSessionExtensions(state.extensions)
+          rememberSidecarExtensions(sessionId, state.extensions)
+          established += 1
+        } catch {
+          // Fail closed to the header answer: no memo row, retried next call.
+        }
       }
+      if (legacy.length === 0) return established
+      // One listing resolves every candidate (projectMany's own batching), so the
+      // slice costs one corpus listing rather than one per id.
+      const results = await this._corpus.projectMany(legacy, (source) => {
+        const fold = foldExtensionsFromEvents(source.events)
+        if (fold === undefined) markExtensionsAbsent(source.header.id)
+        else rememberExtensions(source.header.id, fold.extensions, fold.seq)
+      }, signal)
+      return established + results.filter(result => result.status === 'fulfilled').length
     }
-    if (legacy.length === 0) return established
-    // One listing resolves every candidate (projectMany's own batching), so the
-    // slice costs one corpus listing rather than one per id.
-    const results = await this._corpus.projectMany(legacy, (source) => {
-      const fold = foldExtensionsFromEvents(source.events)
-      if (fold === undefined) markExtensionsAbsent(source.header.id)
-      else rememberExtensions(source.header.id, fold.extensions, fold.seq)
-    }, options.signal)
-    return established + results.filter(result => result.status === 'fulfilled').length
+    const chained = this._foldChain.then(run, run)
+    this._foldChain = chained.then(() => {}, () => {})
+    return chained
   }
 
   /**
@@ -534,6 +566,52 @@ export abstract class SessionQueryEngine extends Service {
       )
     }
     return value
+  }
+}
+
+/**
+ * The ids one fold run may establish: first-occurrence order, memoized ids
+ * skipped, capped at `budget` — the same slice the pre-chain code built at
+ * entry, now rebuilt when a run actually starts.
+ * @param sessionIds - ids a caller asked to establish.
+ * @param budget - logs the run may open.
+ * @returns the candidate slice; empty when the memo already answers every id.
+ */
+function foldCandidates(sessionIds: readonly SessionId[], budget: number): SessionId[] {
+  const seen = new Set<SessionId>()
+  const candidates: SessionId[] = []
+  for (const sessionId of sessionIds) {
+    if (candidates.length >= budget) break
+    if (seen.has(sessionId)) continue
+    seen.add(sessionId)
+    if (hasExtensionsMemo(sessionId)) continue
+    candidates.push(sessionId)
+  }
+  return candidates
+}
+
+/**
+ * Wait for a queued fold run while honouring caller cancellation: the abort
+ * rejects this wait only — the run reads under the service's own controller
+ * and finishes, so the memo still lands for every later request
+ * (session-query-hang-1228: a dispatch gate that gives up at 5s must not kill
+ * the fold, or every poll re-burns the same cold logs).
+ * @param run - the queued run's promise.
+ * @param signal - caller cancellation.
+ * @returns the run's established count.
+ * @throws the abort reason when the caller cancels first.
+ */
+async function raceFoldAbort(run: Promise<number>, signal: AbortSignal): Promise<number> {
+  let rejectAbort: (reason?: unknown) => void = () => {}
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject })
+  const onAbort = (): void => {
+    rejectAbort(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'))
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await Promise.race([run, aborted])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
   }
 }
 

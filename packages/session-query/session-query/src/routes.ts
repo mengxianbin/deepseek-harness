@@ -19,7 +19,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { SESSION_EXTENSIONS_KEY_MAX, SESSION_EXTENSIONS_VALUE_MAX } from '@deepseek-ai/dsh-session'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { SESSION_QUERY_EXTENSIONS_FOLD_BUDGET, readExtensions } from './extensions.ts'
+import { SESSION_QUERY_EXTENSIONS_FOLD_BUDGET, SESSION_QUERY_FOLD_WAIT_BUDGET_MS, readExtensions } from './extensions.ts'
 import { bootTrace } from './boot-trace.ts'
 
 /** Absolute registration path for the narrow listing and lookup route. */
@@ -256,6 +256,35 @@ function toRow(header: SessionHeader, archived: boolean, running: boolean): Sess
 }
 
 /**
+ * Wait for a background fold at most SESSION_QUERY_FOLD_WAIT_BUDGET_MS, then
+ * let the request answer from the memo/header view it already has while the
+ * run keeps going (session-query-hang-1228).
+ *
+ * Losing the race is not an error: a fast fold still lands before the rows
+ * render — the handoff-archive-unify-1223 G1 carrier equivalence stays
+ * synchronous for the warm corpus the spec folds — and a slow fold is the
+ * memory-storm case the budget exists for. A late rejection is swallowed by
+ * the race handler, so a failed run never surfaces here: foldExtensions
+ * memoizes nothing on failure and the next request retries (fail-closed).
+ * The run itself is never aborted — the caller's signal is not passed in.
+ *
+ * @param fold - the fold run to wait on; `undefined` when the face is absent.
+ * @returns after the fold settles or the budget expires, whichever first.
+ */
+async function raceFoldWait(fold: Promise<unknown> | undefined): Promise<void> {
+  if (fold === undefined) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const budget = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SESSION_QUERY_FOLD_WAIT_BUDGET_MS)
+  })
+  try {
+    await Promise.race([fold.then(() => undefined, () => undefined), budget])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
  * Build the route handler.
  * @param resolveFaces - reads the host services for one request; `undefined`
  * means a required service is absent and the handler answers 503 (a read
@@ -313,10 +342,20 @@ export function makeSessionQueryHandler(
         // a restart's first list pays for a slice, later requests finish the
         // rest (unmemored ids stay candidates), and a live session this
         // process just wrote is already in the memo — O(1), no log opened.
-        await faces.foldExtensions?.(
-          [...records.map(record => record.header.id), ...onlineArchived.map(header => header.id)],
-          SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
-          controller.signal,
+        // Bounded wait, no caller signal (session-query-hang-1228): under a
+        // memory storm one cold fold runs minutes, and awaiting it in full
+        // made every 10s poll a 90s+ hang whose own disconnect aborted the
+        // fold — so the run now outlives this response (single-flight,
+        // memoizing once for every later request) and this request waits at
+        // most SESSION_QUERY_FOLD_WAIT_BUDGET_MS: a fast fold still lands
+        // before the rows render (G1 carrier equivalence), a slow one loses
+        // the race and the row renders the memo/header view it already has:
+        // stale-but-true, the pre-G1 read.
+        await raceFoldWait(
+          faces.foldExtensions?.(
+            [...records.map(record => record.header.id), ...onlineArchived.map(header => header.id)],
+            SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+          ),
         )
         for (const record of records) {
           rows.push(toRow(record.header, false, faces.isRunning(record.header.id)))
@@ -354,12 +393,20 @@ export function makeSessionQueryHandler(
         // instead materialized every archived log per request — budget 16 ⇒
         // ~50 requests to converge at 5–30s each — and blew the dispatch
         // gate's 5s budget (session-query-fold-timeout-1224).
-        await faces.foldExtensions?.(
-          headers
-            .filter(header => !archived.has(header.id) || faces.isRunning(header.id))
-            .map(header => header.id),
-          SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
-          controller.signal,
+        // Bounded wait, no caller signal (session-query-hang-1228): the filter
+        // itself needs no wait — its consumers all read `taskRef`, which
+        // lands with the session create (dsh-web dispatch create payload),
+        // so the match is exact from the header alone — while awaiting the
+        // fold in full was the 90s+ hang that starved the gate in a memory
+        // storm. The budget keeps a fast fold synchronous and caps a slow
+        // one; the run outlives the response either way.
+        await raceFoldWait(
+          faces.foldExtensions?.(
+            headers
+              .filter(header => !archived.has(header.id) || faces.isRunning(header.id))
+              .map(header => header.id),
+            SESSION_QUERY_EXTENSIONS_FOLD_BUDGET,
+          ),
         )
         for (const header of headers) {
           // Online rows: the filter reads the same merged view the row
