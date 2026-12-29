@@ -162,10 +162,12 @@ describe('B1: repetition_truncation re-sends in-band', () => {
   })
 
   it('leaves every other provider failure on the unchanged error path', async () => {
-    const adapter = new MockAdapter([{
-      type: 'finish',
-      reason: { kind: 'error', failure: { message: 'Provider exploded', code: 'PI_AI_ERROR' } },
-    }])
+    const adapter = new MockAdapter([[
+      {
+        type: 'finish',
+        reason: { kind: 'error', failure: { message: 'Provider exploded', code: 'PI_AI_ERROR' } },
+      },
+    ]])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(SessionId('b1-other-error'), { provider: 'mock', model: 'mock' })
     const errors = countErrors(ctx)

@@ -115,7 +115,10 @@ function isQueueEntry(value: unknown): value is HeavyIoQueueEntry {
  */
 export async function registerQueueEntry(
   directory: string,
-  fields: { streamId: string; command: string; ticket?: string },
+  // `| undefined` 显式收下「在场但值为 undefined」的调用形（resolveTicket 返回
+  // string | undefined）：exactOptionalPropertyTypes 下 `ticket?: string` 不收
+  // undefined；语义零变——下面的写面本就按 `!== undefined && !== ''` 判在场性。
+  fields: { streamId: string; command: string; ticket?: string | undefined },
 ): Promise<string | undefined> {
   try {
     await mkdir(directory, { recursive: true })
