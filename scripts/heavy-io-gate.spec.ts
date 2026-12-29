@@ -390,8 +390,13 @@ describe('heavy-io gate wiring', () => {
     // a61a221001 wrapped build:lib:host in the build-stamp runner and moved it
     // to `tsc -p` (the host face compiles under node's size cap, not tsc -b);
     // the lock follows the current load-bearing original.
-    expect(packageScripts['build:lib:host']).toContain('tsc -p tsconfig.host.json')
-    expect(packageScripts['build:lib:client']).toContain('tsc -b tsconfig.client.json')
+    // buildlib-band-1229 (2026-12-29): both aggregates are `noEmit` typecheck-only
+    // programs and moved to the check legs (`build:check` / `typecheck`), so the
+    // chain carries only emitting steps; the Client face compiles its references
+    // through the split `compile-referenced-projects.ts client` pass instead of
+    // one `tsc -b tsconfig.client.json` program.
+    expect(packageScripts['build:lib:host']).toContain('compile-referenced-projects.ts host-libraries')
+    expect(packageScripts['build:lib:client']).toContain('compile-referenced-projects.ts client')
   })
 
   it('appends trailing wrapper arguments so filters reach the inner command', () => {
