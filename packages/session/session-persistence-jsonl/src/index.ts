@@ -49,6 +49,7 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
+import { recordColdDecode } from './cold-read-trace.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
@@ -1024,6 +1025,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       revision,
     }
     this.memoizeStoredLog(expectedId, stored)
+    // restart-backfill-storm-1228 直证：每次真冷解码入账，满批打
+    // `cold-read-batch` 行（携 heap/rss）——回灌进度与堆爬坡的直读对齐。
+    recordColdDecode(events.length, buffer.byteLength)
     return stored
   }
 

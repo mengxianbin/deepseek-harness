@@ -47,7 +47,7 @@ import {
   RestartSignalStateUnavailableError,
   type RestartSignalJudgment,
 } from './restart-signal.ts'
-import { profilePatchSurfacePaths, restampRuntimeConfig } from './restart-stamp.ts'
+import { configReloadVouchPaths, restampRuntimeConfig } from './restart-stamp.ts'
 import { RESTART_SIGNAL_STATE_PATH } from './restart.ts'
 
 /** Ceiling for one state answer: past it the route serves the last fresh
@@ -147,7 +147,7 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   // never take the route down.
   // 谎A receipt (config-stamp-truth-1225): every restamp carries the paths
   // THIS event proves the application loaded — the settings write's document
-  // target for chain A, plus the profile patch surface a successful
+  // target for chain A, plus the patch surface (profile AND home) a successful
   // reconcile composed for chain B. Nothing else may be adopted.
   const documentReceipt = (): string[] => {
     try {
@@ -174,13 +174,17 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   // 谎B direct chain (config-stamp-truth-1225): the hand-edit chain
   // chokidar → reconcileProfilePatches → `app-boot/config-reload` applies the
   // patch surface, but the restamp used to ride only the settings relay —
-  // this listener vouches the profile patch surface directly, so an applied
-  // hand edit re-photographs R immediately (sCfgAppliedAt updates) instead of
-  // leaving the comparison lamp red on an already-applied change. Failures
-  // degrade to one stderr line, same as the settings-write listener.
+  // this listener vouches the patch surface directly, so an applied hand edit
+  // re-photographs R immediately (sCfgAppliedAt updates) instead of leaving
+  // the comparison lamp red on an already-applied change. The vouch covers
+  // every patch `readProfilePatches` composed for the event — profile patches
+  // AND the HOME patch hmr watches (残余2 扩面, config-stamp-residuals-1228):
+  // without that leg the home patch would classify `refresh` yet never adopt,
+  // and `pending-refresh` would never clear. Failures degrade to one stderr
+  // line, same as the settings-write listener.
   const offReload = ctx.on('app-boot/config-reload', () => {
     try {
-      restampRuntime([...profilePatchSurfacePaths(), ...documentReceipt()])
+      restampRuntime([...configReloadVouchPaths(), ...documentReceipt()])
     } catch (error) {
       process.stderr.write(`ui-settings-general: config restamp on reload failed: ${error instanceof Error ? error.message : String(error)}\n`)
     }

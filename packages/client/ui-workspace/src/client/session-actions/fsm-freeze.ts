@@ -78,7 +78,7 @@ export interface FrozenSessionView {
 /** sessionId → frozen view; summaries without a `frozen` projection never appear (no row to badge). */
 export type FrozenMap = ReadonlyMap<string, FrozenSessionView>
 
-/** sessionId → 档位 (summary `freezeControl`, 二值, 缺省按会话类分档); 键③ sort source. */
+/** sessionId → 权限·冻结轴 (summary `freezeControl`, 二值, 缺省按会话类分档); 键③ 轴1 sort source (2026-12-28 改称权限). */
 export type TierMap = ReadonlyMap<string, SortTier>
 
 export type WakeResult = { readonly ok: true } | { readonly ok: false; readonly message: string }
@@ -123,7 +123,7 @@ function publish(next: FrozenMap, tiers: TierMap): void {
  * @param control - the summary's `freezeControl` projection value.
  * @param sessionClass - the summary's `sessionClass` projection value (triclass, structural read).
  * @param sessionId - the row being folded; the one-shot warning's example.
- * @returns the sort tier (键③).
+ * @returns the sort tier (键③ 轴1).
  */
 function tierOfControl(control: unknown, sessionClass: unknown, sessionId: string): SortTier {
   if (control === 'human' || control === 'auto') return control
@@ -314,7 +314,7 @@ export function frozenSnapshot(): FrozenMap {
   return snapshot
 }
 
-/** The current 档位 map (键③, the same summary fold as the frozen map). */
+/** The current 权限·冻结轴 map (键③ 轴1, the same summary fold as the frozen map). */
 export function tiersSnapshot(): TierMap {
   return tierSnapshot
 }

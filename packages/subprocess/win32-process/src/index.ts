@@ -20,10 +20,14 @@ export type {
 } from './ffi.ts'
 export {
   closeHandleChecked,
+  DEFAULT_JOB_MEMORY_LIMIT_MB,
   drainPipe,
   isJobEmpty,
+  JOB_MEMORY_LIMIT_ENV,
+  jobMemoryCeilingNotice,
   pollProcessExit,
   probeCurrentTokenJobSupport,
+  queryPressedJobMemoryCeiling,
   spawnInheritedJobProcess,
   spawnCurrentTokenJobProcess,
   spawnPipedProcess,
@@ -33,6 +37,7 @@ export {
 export type {
   CurrentTokenStdioFileDescriptors,
   CurrentTokenProcessSpawnOptions,
+  JobMemoryCeilingReading,
   SpawnedJobProcess,
   SpawnedPipedProcess,
 } from './process.ts'

@@ -734,7 +734,7 @@ describe('Windows Job runner protocol owner', () => {
     expect(host.env).toEqual({ SAFE: 'bootstrap' })
   })
 
-  it.each([undefined, 'pipe'] as const)('closes every target carrier with control %s before the first Windows poll', async (control) => {
+  it.each([undefined, 'pipe'] as const)('closes stdin/stdout/control carriers before the first Windows poll, then the stderr carrier at target exit (control %s)', async (control) => {
     const events: string[] = []
     const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((callback: () => void) => {
       events.push('interval')
@@ -751,7 +751,9 @@ describe('Windows Job runner protocol owner', () => {
         }),
       })
       await runWindows(host, native, { type: 'start', cwd: 'C:\\target', env: {}, ...control === undefined ? {} : { control } })
-      expect(events).toEqual(['close:4', 'close:5', 'close:6', ...control === 'pipe' ? ['close:7'] : [], 'interval', 'poll'])
+      // fd 6 (target stderr) is held past spawn so a pressed Job memory ceiling
+      // can be reported on the command's stderr; it closes at target exit.
+      expect(events).toEqual(['close:4', 'close:5', ...control === 'pipe' ? ['close:7'] : [], 'interval', 'poll', 'close:6'])
       expect(host.sent).toEqual([{ type: 'target-exit', exitCode: 0 }])
       expect(host.exitCode).toBe(0)
     } finally {
