@@ -31,6 +31,10 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 // Type-only: the `settings/document-updated` event signature the restamp
 // wiring listens on (P2 热写后重拍).
 import type {} from '@deepseek-ai/dsh-settings'
+// Type-only: the `app-boot/config-reload` event signature the DIRECT hand-edit
+// chain listener listens on (谎B 手改链重拍, config-stamp-truth-1225) —
+// chokidar → reconcileProfilePatches → this event applies the patch surface.
+import type {} from '@deepseek-ai/dsh-app-boot'
 // Loopback fence for the anonymous exact leg (auth-anonymous-fix-1129) — same
 // probe predicate the event-loop and unit-scheduler state routes serve behind.
 import { isLoopbackProbeRequest } from '@deepseek-ai/dsh-unit-scheduler'
@@ -43,7 +47,7 @@ import {
   RestartSignalStateUnavailableError,
   type RestartSignalJudgment,
 } from './restart-signal.ts'
-import { restampRuntimeConfig } from './restart-stamp.ts'
+import { configReloadVouchPaths, restampRuntimeConfig } from './restart-stamp.ts'
 import { RESTART_SIGNAL_STATE_PATH } from './restart.ts'
 
 /** Ceiling for one state answer: past it the route serves the last fresh
@@ -63,9 +67,10 @@ export interface RestartSignalInternals {
   readonly emitChanged?: () => void
   /** Persist this process's runtime capture for the collector; defaults to the production writer. Tests observe. */
   readonly persistRuntime?: () => void
-  /** Re-photograph R's S_cfg segment after a hot settings write; defaults to
-   * the production restamp + re-persist pair. Tests observe. */
-  readonly restampRuntime?: () => void
+  /** Re-photograph R's S_cfg segment with the caller's vouched paths (谎A
+   * receipt: only the paths the event proves the application loaded); defaults
+   * to the production restamp + re-persist pair. Tests observe. */
+  readonly restampRuntime?: (vouchedPaths: readonly string[]) => void
 }
 
 /** The wire body of one judgment: the two axes plus the display seats the
@@ -140,19 +145,51 @@ export function registerRestartSignal(ctx: Context, internals: RestartSignalInte
   // service's `ownerContext` emit reaches this context regardless of which
   // fiber registered either side; failures degrade to one stderr line and
   // never take the route down.
-  const restampRuntime = internals.restampRuntime ?? ((): void => {
+  // 谎A receipt (config-stamp-truth-1225): every restamp carries the paths
+  // THIS event proves the application loaded — the settings write's document
+  // target for chain A, plus the patch surface (profile AND home) a successful
+  // reconcile composed for chain B. Nothing else may be adopted.
+  const documentReceipt = (): string[] => {
+    try {
+      const document = ctx.settings?.documentPath
+      return typeof document === 'string' && document !== '' ? [document] : []
+    } catch {
+      // No settings service in this context → nothing to vouch beyond the empty set.
+      return []
+    }
+  }
+  const restampRuntime = internals.restampRuntime ?? ((vouchedPaths: readonly string[]): void => {
     if (process.env.VITEST !== undefined && process.env.DSH_HOME === undefined) return
-    if (restampRuntimeConfig() === undefined) return
+    if (restampRuntimeConfig({ receipt: { paths: vouchedPaths } }) === undefined) return
     persistRestartSignalRuntime()
   })
   const offSettings = ctx.on('settings/document-updated', () => {
     try {
-      restampRuntime()
+      restampRuntime(documentReceipt())
     } catch (error) {
       process.stderr.write(`ui-settings-general: config restamp failed: ${error instanceof Error ? error.message : String(error)}\n`)
     }
   })
   ctx.effect(() => () => { offSettings() }, 'ui-settings-general: config restamp on settings write')
+  // 谎B direct chain (config-stamp-truth-1225): the hand-edit chain
+  // chokidar → reconcileProfilePatches → `app-boot/config-reload` applies the
+  // patch surface, but the restamp used to ride only the settings relay —
+  // this listener vouches the patch surface directly, so an applied hand edit
+  // re-photographs R immediately (sCfgAppliedAt updates) instead of leaving
+  // the comparison lamp red on an already-applied change. The vouch covers
+  // every patch `readProfilePatches` composed for the event — profile patches
+  // AND the HOME patch hmr watches (残余2 扩面, config-stamp-residuals-1228):
+  // without that leg the home patch would classify `refresh` yet never adopt,
+  // and `pending-refresh` would never clear. Failures degrade to one stderr
+  // line, same as the settings-write listener.
+  const offReload = ctx.on('app-boot/config-reload', () => {
+    try {
+      restampRuntime([...configReloadVouchPaths(), ...documentReceipt()])
+    } catch (error) {
+      process.stderr.write(`ui-settings-general: config restamp on reload failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  })
+  ctx.effect(() => () => { offReload() }, 'ui-settings-general: config restamp on patch reload')
   // The browser rides its own running-count report on the state pull (P3
   // attestation): the disposition compares it against the host count and a
   // missing or malformed body simply leaves the slot unrefreshed, which

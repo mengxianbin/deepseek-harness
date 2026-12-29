@@ -6,7 +6,7 @@ import { join, relative } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import {
-  boot, composeEntries, createRuntimeResolution,
+  boot, composeEntries, createRuntimeResolutionSliced,
   PluginPackages, type Profile,
 } from '@deepseek-ai/dsh-app-boot'
 import { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'
@@ -18,7 +18,7 @@ vi.mock('@deepseek-ai/dsh-app-boot', async (importOriginal) => {
   return {
     ...actual,
     boot: vi.fn(),
-    createRuntimeResolution: vi.fn(actual.createRuntimeResolution),
+    createRuntimeResolutionSliced: vi.fn(actual.createRuntimeResolutionSliced),
     installFailLoud: vi.fn(),
   }
 })
@@ -61,7 +61,7 @@ describe('runProfile with an application-owned profile', () => {
       await setup?.(ctx)
       throw failure
     })
-    if (stage === 'composition') vi.mocked(createRuntimeResolution).mockRejectedValueOnce(failure)
+    if (stage === 'composition') vi.mocked(createRuntimeResolutionSliced).mockRejectedValueOnce(failure)
     const profile: Profile = { skippedBundles: [],
       name: 'desktop', dir: home, patchPath: join(home, 'cordis.patch.yml'),
       patches: [], layers: [],
@@ -142,7 +142,7 @@ describe('runProfile with an application-owned profile', () => {
         patchFiles: [relative(process.cwd(), overlay)], args: ['--port', '0', '--no-open'],
       })
       expect(installProxyFromEnvironment).toHaveBeenCalledWith(environment, expect.any(Function))
-      const resolution = vi.mocked(createRuntimeResolution).mock.settledResults
+      const resolution = vi.mocked(createRuntimeResolutionSliced).mock.settledResults
         .find(result => result.type === 'fulfilled')?.value
       expect(resolution?.profileDir).toBe(home)
       expect(plugin).toHaveBeenCalledWith(PluginPackages, { resolution })

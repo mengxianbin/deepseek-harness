@@ -64,6 +64,7 @@ export { assertBundlePlatform, UnsupportedBundlePlatformError } from './bundle-p
 export {
   composeEntries,
   createRuntimeResolution,
+  createRuntimeResolutionSliced,
   ProfileRuntimeResolution,
   bundlePatchFiles,
   bundlePatchPaths,

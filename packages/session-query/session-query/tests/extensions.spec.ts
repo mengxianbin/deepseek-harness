@@ -190,6 +190,41 @@ describe('foldExtensions on the query service', () => {
     expect(readExtensions(header(session.id))).toEqual({})
   })
 
+  it('serializes concurrent cold folds: one caller pays, the rest read the memo', async () => {
+    const { ctx, engine } = await harness()
+    const session = ctx.sessions.create(brandString<SessionId>('fold-single-flight'), { meta: { cwd: '/proj' } })
+    session.append('session/extensions', { extensions: { handoffState: 'v' } }, { ignorable: true })
+
+    const [first, second] = await Promise.all([
+      engine.foldExtensions([session.id]),
+      engine.foldExtensions([session.id]),
+    ])
+
+    // Both calls saw the id unmemored at entry; the single-flight chain makes
+    // exactly one of them open the log and the other re-checks into the memo
+    // — a herd of concurrent pollers must not multiply the fold IO
+    // (session-query-hang-1228: the two-parallel-5014ms reading).
+    expect(first + second).toBe(1)
+    expect(readExtensions(header(session.id))).toEqual({ handoffState: 'v' })
+  })
+
+  it('keeps the fold running when the caller aborts — the memo still lands', async () => {
+    const { ctx, engine } = await harness()
+    const session = ctx.sessions.create(brandString<SessionId>('fold-detached'), { meta: { cwd: '/proj' } })
+    session.append('session/extensions', { extensions: { handoffState: 'v' } }, { ignorable: true })
+    const caller = new AbortController()
+
+    const pending = engine.foldExtensions([session.id], { signal: caller.signal })
+    caller.abort()
+    await expect(pending).rejects.toThrow()
+
+    // The queued run read under the service's own controller, never the
+    // caller's: a later call finds the work done instead of re-paying it
+    // (the dispatch gate's 5s abort must not restart the cold burn).
+    expect(await engine.foldExtensions([session.id])).toBe(0)
+    expect(readExtensions(header(session.id))).toEqual({ handoffState: 'v' })
+  })
+
   it('rejects a negative budget rather than folding an unbounded slice', async () => {
     const { engine } = await harness()
 
@@ -380,5 +415,59 @@ describe('narrow route extension column', () => {
 
     expect(folded.rows[0]?.extensions).toEqual({ taskRef: 'anchor' })
     expect(plain.rows[0]?.extensions).toEqual({ taskRef: 'anchor' })
+  })
+
+  it('answers list and meta without waiting for an unfinished cold fold', async () => {
+    const { faces } = makeFaces({
+      headers: [header('route-deferred', { taskRef: 'tasks.md#anchor' })],
+      // A cold fold that never settles — the memory-storm burn — must not
+      // hold the response hostage: these two modes render the memo/header
+      // view now and the background run enriches later requests
+      // (session-query-hang-1228; pre-fix this test times out awaiting it).
+      fold: () => new Promise<number>(() => {}),
+    })
+
+    const list = await rows(faces, '/api/session.query')
+    const meta = await rows(faces, `/api/session.query?meta.taskRef=${encodeURIComponent('tasks.md#anchor')}`)
+
+    expect(list.status).toBe(200)
+    expect(list.rows.map(row => row.id)).toEqual(['route-deferred'])
+    // The gate's own answer stays exact without the fold: taskRef lands with
+    // the session create, so the header alone matches (session-query-fold-timeout-1224 M1).
+    expect(meta.status).toBe(200)
+    expect(meta.rows.map(row => row.id)).toEqual(['route-deferred'])
+  })
+
+  it('keeps the response on the header fallback when the background fold fails', async () => {
+    const { faces } = makeFaces({
+      headers: [header('route-burn-failed', { taskRef: 'anchor' })],
+      fold: () => Promise.reject(new Error('storm')),
+    })
+
+    const { status, rows: answer } = await rows(faces, '/api/session.query')
+
+    // The failure memoizes nothing (the next request retries, fail-closed);
+    // it no longer turns a display read into a 500 (session-query-hang-1228).
+    expect(status).toBe(200)
+    expect(answer[0]?.extensions).toEqual({ taskRef: 'anchor' })
+  })
+
+  it('ids mode still awaits its fold before rendering the row', async () => {
+    let settled = false
+    const { faces } = makeFaces({
+      headers: [header('session-ids-await', { taskRef: 'anchor' })],
+      fold: async () => {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        settled = true
+        return 1
+      },
+    })
+
+    const { status } = await rows(faces, '/api/session.query?ids=session-ids-await')
+
+    // The post-create-key read path keeps its await contract: ids consumers
+    // (archive-verdict's handoffState) may not see a header-only answer.
+    expect(status).toBe(200)
+    expect(settled).toBe(true)
   })
 })

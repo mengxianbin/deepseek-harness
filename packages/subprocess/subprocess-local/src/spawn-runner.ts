@@ -1,12 +1,14 @@
 /** One-shot Linux exec bootstrap and Windows Job-owning subprocess runner. */
 
 import { SUBPROCESS_CONTROL_FD } from '@deepseek-ai/dsh-subprocess/control'
-import { closeSync } from 'node:fs'
+import { closeSync, writeSync } from 'node:fs'
 import {
   closeHandleChecked,
   isJobEmpty,
+  jobMemoryCeilingNotice,
   loadWin32ProcessBindings,
   pollProcessExit,
+  queryPressedJobMemoryCeiling,
   spawnCurrentTokenJobProcess,
   terminateJob,
   Win32Error,
@@ -223,6 +225,11 @@ class WindowsJobRunner {
   private api: CurrentTokenProcessBindings | undefined
   private processHandle: NativePtr | undefined
   private jobHandle: NativePtr | undefined
+  /**
+   * Held target stderr carrier (fd 6); kept until the target settles so a pressed
+   * memory ceiling can be reported on the command's own stderr.
+   */
+  private stderrCarrier: number | undefined
   private pollTimer: ReturnType<typeof setInterval> | undefined
   private startSeen = false
   private terminateRequested = false
@@ -282,7 +289,6 @@ class WindowsJobRunner {
     await new Promise<void>((resolveImmediate) => { setImmediate(resolveImmediate) })
     if (this.finished) return
     // IPC may set this field while start() is suspended above.
-    // oxlint-disable-next-line typescript/no-unnecessary-condition
     if (this.terminateRequested) {
       await this.publishTerminalResult({ type: 'error', error: windowsStartCancelledError() }, 0)
       return
@@ -314,7 +320,10 @@ class WindowsJobRunner {
       })
       this.processHandle = spawned.process
       this.jobHandle = spawned.job
-      for (const fileDescriptor of request.control === 'pipe' ? [4, 5, 6, SUBPROCESS_CONTROL_FD] : [4, 5, 6]) {
+      // fd 6 (target stderr carrier) stays open until the target settles: the
+      // pressed Job memory ceiling is reported on the command's own stderr.
+      this.stderrCarrier = 6
+      for (const fileDescriptor of request.control === 'pipe' ? [4, 5, SUBPROCESS_CONTROL_FD] : [4, 5]) {
         this.internals.closeFileDescriptor(fileDescriptor)
       }
       this.pollTimer = setInterval(() => { this.poll() }, 10)
@@ -349,6 +358,35 @@ class WindowsJobRunner {
     this.internals.terminateJob(this.api, job, 1)
   }
 
+  /**
+   * Report a pressed Job memory ceiling on the command's stderr (report-only:
+   * no kill, no freeze — 停轮等人裁定 rides on the notice line itself).
+   * Best-effort: settlement never depends on the query or the write.
+   */
+  private reportPressedJobMemoryCeiling(): void {
+    const carrier = this.stderrCarrier
+    if (carrier === undefined || this.api === undefined || this.jobHandle === undefined) return
+    try {
+      const reading = queryPressedJobMemoryCeiling(this.api, this.jobHandle)
+      if (reading === undefined) return
+      writeSync(carrier, jobMemoryCeilingNotice(reading.limitBytes, reading.peakBytes))
+    } catch (_ceilingNoticeFailed) {
+      // Observational surface only; the target result already settled.
+    }
+  }
+
+  /** Close the held stderr carrier exactly once; best-effort on teardown paths. */
+  private closeStderrCarrier(): void {
+    const carrier = this.stderrCarrier
+    if (carrier === undefined) return
+    this.stderrCarrier = undefined
+    try {
+      this.internals.closeFileDescriptor(carrier)
+    } catch (_carrierCloseFailed) {
+      // The carrier may already be gone with the runner's own teardown.
+    }
+  }
+
   private poll(): void {
     if (this.finished) return
     /* v8 ignore next -- poll is installed only after start() stores the bindings; retained as a defensive invariant guard. */
@@ -359,6 +397,8 @@ class WindowsJobRunner {
         if (exitCode !== undefined) {
           this.internals.closeHandleChecked(this.api, this.processHandle, 'ordinary direct process')
           this.processHandle = undefined
+          this.reportPressedJobMemoryCeiling()
+          this.closeStderrCarrier()
           void this.publishTerminalResult({ type: 'target-exit', exitCode })
         }
       }
@@ -415,6 +455,7 @@ class WindowsJobRunner {
   private releaseOwnedJob(): void {
     if (this.pollTimer !== undefined) clearInterval(this.pollTimer)
     this.pollTimer = undefined
+    this.closeStderrCarrier()
     const api = this.api
     if (api === undefined) return
     if (this.jobHandle !== undefined) {

@@ -254,14 +254,20 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
     expect(computeConfigStamp(dshHome, '')).toMatch(/^[0-9a-f]{64}$/)
   })
 
-  it('classifies moved parts: hot ui-* profile sections refresh; everything else restarts', () => {
-    const hot = { path: 'C:/home/profiles/web/settings.yaml', section: 'ui-theme', hash: 'a'.repeat(64) }
-    expect(classifyConfigParts([hot])).toBe('refresh')
-    expect(classifyConfigParts([hot, { path: 'C:/home/profiles/web/cordis.yml', hash: 'b'.repeat(64) }])).toBe('restart')
-    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', section: 'server', hash: 'c'.repeat(64) }])).toBe('restart')
-    // the HOME settings.yaml is not on the write path's hot surface → restart
-    expect(classifyConfigParts([{ path: 'C:/home/settings.yaml', section: 'ui-x', hash: 'd'.repeat(64) }])).toBe('restart')
-    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', hash: 'e'.repeat(64) }])).toBe('restart')
+  it('classifies moved parts: hmr-watched patch files refresh; settings.yaml and cold files restart (残余①②)', () => {
+    // The hot face IS the hmr watch face: each profile's and the HOME cordis.patch.yml.
+    const profilePatch = { path: 'C:/home/profiles/web/cordis.patch.yml', hash: 'a'.repeat(64) }
+    const homePatch = { path: 'C:/home/cordis.patch.yml', hash: 'b'.repeat(64) }
+    expect(classifyConfigParts([profilePatch])).toBe('refresh')
+    expect(classifyConfigParts([homePatch])).toBe('refresh')
+    expect(classifyConfigParts([profilePatch, homePatch])).toBe('refresh')
+    expect(classifyConfigParts([profilePatch, { path: 'C:/home/profiles/web/cordis.yml', hash: 'c'.repeat(64) }])).toBe('restart')
+    // settings.yaml (残余① 词面空转): nothing re-reads it, so NO section of it
+    // may ever feed the `pending-refresh` word — home or profile, ui-* or cold.
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', section: 'ui-theme', hash: 'd'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', section: 'server', hash: 'e'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([{ path: 'C:/home/settings.yaml', section: 'ui-x', hash: 'f'.repeat(64) }])).toBe('restart')
+    expect(classifyConfigParts([{ path: 'C:/home/profiles/web/settings.yaml', hash: '1'.repeat(64) }])).toBe('restart')
     expect(classifyConfigParts([])).toBe('restart')
   })
 
@@ -274,12 +280,14 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
     expect(movedConfigParts(before, undefined)).toEqual([])
   })
 
-  it('restamps hot surface parts after a settings write and keeps cold parts at capture values', () => {
+  it('restamps hot patch-surface parts after an applied write and keeps cold parts at capture values', () => {
     const dshHome = fixtureRoot('dsh-restart-stamp-restamp-')
     const repositoryRoot = fixtureRoot('dsh-restart-stamp-restampr-')
     writeManifest(repositoryRoot, 'a'.repeat(64))
     mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
-    writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: dark\n')
+    // The hot fixture is a patch file on the hmr watch face (残余①: settings.yaml
+    // is off that face and can no longer be the hot half of this assertion).
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
     writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.yml'), '[]\n')
     writeFileSync(join(dshHome, 'cordis.yml'), '[]\n')
     resetRestartStampForTest()
@@ -288,21 +296,28 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
       expect(captured.sCfgParts?.length).toBeGreaterThan(0)
       expect(captured.sCfgAppliedAt).toBeUndefined()
 
-      // One hot write (profile settings) plus one HAND edit of a cold file
-      // (home cordis.yml — no event fires for it).
-      writeFileSync(join(dshHome, 'profiles', 'web', 'settings.yaml'), 'ui:\n  theme: light\n')
+      // One applied patch write (profile cordis.patch.yml — hmr reconciles it)
+      // plus one HAND edit of a cold file (home cordis.yml — no event fires).
+      writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '- id: web\n')
       writeFileSync(join(dshHome, 'cordis.yml'), '[hand]\n')
       const freshParts = computeConfigParts(dshHome, '')
 
-      const restamped = restampRuntimeConfig({ dshHome, registryQuery: () => '' })
+      // 谎A receipt (config-stamp-truth-1225): the reload vouches its own
+      // patch surface — only a vouched path may adopt its fresh read.
+      const restamped = restampRuntimeConfig({
+        dshHome,
+        registryQuery: () => '',
+        receipt: { paths: [join(dshHome, 'profiles', 'web', 'cordis.patch.yml').replace(/\\/g, '/')] },
+      })
       expect(restamped).toBeDefined()
       expect(restamped?.sCfgAppliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
       // The cold hand edit keeps the comparison mismatching: the restamped
       // combined stamp must NOT equal the fresh one (a restart is still owed).
       expect(restamped?.sCfg).not.toBe(computeConfigStamp(dshHome, ''))
-      // The hot section adopted the fresh hash (已生效)…
-      const freshHot = freshParts.find(part => part.section !== undefined && part.path.replace(/\\/g, '/').includes('/profiles/'))
-      const restampedHot = restamped?.sCfgParts?.find(part => part.section !== undefined && part.path.replace(/\\/g, '/').includes('/profiles/'))
+      // The hot patch adopted the fresh hash (已生效)…
+      const patchKey = (path: string): boolean => path.replace(/\\/g, '/').endsWith('/profiles/web/cordis.patch.yml')
+      const freshHot = freshParts.find(part => patchKey(part.path))
+      const restampedHot = restamped?.sCfgParts?.find(part => patchKey(part.path))
       expect(restampedHot?.hash).toBe(freshHot?.hash)
       // …while the cold home file keeps the capture-time hash (still owed a restart).
       const coldKey = (path: string): boolean => path.replace(/\\/g, '/').endsWith('/cordis.yml')
@@ -319,5 +334,44 @@ describe('config parts (P2 枚举扩充 + 刷新粗分)', () => {
   it('restamps nothing before a capture exists', () => {
     resetRestartStampForTest()
     expect(restampRuntimeConfig({ dshHome: fixtureRoot('dsh-restart-stamp-nocache-'), registryQuery: () => '' })).toBeUndefined()
+  })
+
+  it('never adopts a hand edit and never stamps sCfgAppliedAt without an application receipt (谎A gate)', () => {
+    const dshHome = fixtureRoot('dsh-restart-stamp-receipt-')
+    const repositoryRoot = fixtureRoot('dsh-restart-stamp-receiptr-')
+    writeManifest(repositoryRoot, 'a'.repeat(64))
+    mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+    // Hot fixture = a patch file on the hmr watch face (残余①: settings.yaml is
+    // off that face, so a hand edit of it no longer exercises the hot leg).
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.yml'), '[]\n')
+    writeFileSync(join(dshHome, 'cordis.yml'), '[]\n')
+    resetRestartStampForTest()
+    try {
+      const captured = restartStamp({ repositoryRoot, dshHome, registryQuery: () => '' })
+      expect(captured.sCfgAppliedAt).toBeUndefined()
+
+      // A HAND edit of the hot surface: no event carries a receipt for it, so
+      // the restamp must keep the capture values exactly (the old unconditional
+      // restamp adopted it and stamped — the 谎A false-green this gate closes).
+      writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '- id: web\n')
+      const untouched = restampRuntimeConfig({ dshHome, registryQuery: () => '' })
+      expect(untouched).toBeDefined()
+      expect(untouched?.sCfgAppliedAt).toBeUndefined()
+      expect(untouched?.sCfg).toBe(captured.sCfg)
+
+      // A receipt that does NOT vouch the hand-edited path: adoption still
+      // refuses it (only the vouched hot part may move), while the receipt
+      // itself stamps the applied instant.
+      const partial = restampRuntimeConfig({
+        dshHome,
+        registryQuery: () => '',
+        receipt: { paths: ['C:/somewhere/else/cordis.patch.yml'] },
+      })
+      expect(partial?.sCfgAppliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+      expect(partial?.sCfg).toBe(captured.sCfg)
+    } finally {
+      resetRestartStampForTest()
+    }
   })
 })

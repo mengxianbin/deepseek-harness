@@ -17,7 +17,7 @@ import { FiberState, type Context } from '@deepseek-ai/cordis'
 import {
   boot,
   readProfilePatches,
-  createRuntimeResolution,
+  createRuntimeResolutionSliced,
   initProfile,
   installFailLoud,
   loadProfile,
@@ -228,7 +228,9 @@ async function composeProfile(
   const profile = resolvedProfile?.profile ?? prepareProfile(name, true, fromDefaultProfile)
   if (resolvedProfile !== undefined) writeFileSync(join(profile.dir, PROFILE_ROOT_FILENAME), PROFILE_ROOT_CONFIG)
   const resolutionOptions = { installAnchor: resolvedProfile?.installAnchor ?? INSTALL_ANCHOR, profile }
-  const resolution = await createRuntimeResolution(resolutionOptions)
+  // Batch-4 boot pre-warm (restart-frame-lag §11.7): the closure walk runs in 10ms/30ms event-loop
+  // slices here, so a cold boot pages the manifests in without pinning the loop; result is identical.
+  const resolution = await createRuntimeResolutionSliced(resolutionOptions)
   return { profile, resolution, overlayPaths: patchFiles.map(file => resolve(file)) }
 }
 
