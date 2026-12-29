@@ -55,6 +55,29 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* ask-answer-entry-guidance-1229: the answerable option is a real button.
+   Button reset keeps the chip's own look (修正③ forbids a stroke, so the
+   affordance is cursor + a solid hover/focus fill — background only, same
+   house token the inspect button fills with). */
+.optionGuide {
+  appearance: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .optionGuide:hover {
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.optionGuide:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  color: var(--dsw-alias-label-primary);
+}
+
 .hint {
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
   line-height: 1.5;

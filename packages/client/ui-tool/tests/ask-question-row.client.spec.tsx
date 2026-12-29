@@ -13,6 +13,14 @@
  * (ask-native-input-1128). The reveal-panel face stays
  * registered but this row never calls it.
  *
+ * ask-answer-entry-guidance-1229: while the projection still lists the call,
+ * each option renders as a button whose click runs the injected
+ * `guideAnswer` — the label lands in the composer, nothing submits (the
+ * blind spot behind 「给了回答但 ASK 不识别」: the old display-only div
+ * swallowed the click and the answer never left the browser). Not answerable
+ * → the options stay display-only chips, and the waiting detail now says
+ * where the answer goes.
+ *
  * ask-plain-panel-1130 (方案二): that readable ground is the row for every
  * ask verdict — pending, settled, cancelled, interrupted — so the question
  * half renders byte-identically before and after the answer and the
@@ -75,6 +83,8 @@ interface RowEnvironment {
   turnOutline?: readonly TurnOutlineEntry[]
   /** The injected reopen verb; absent = a panel is always there to show. */
   revealPanel?: (callId: string) => boolean
+  /** The injected composer-guide verb; absent = options stay display-only. */
+  guideAnswer?: (label: string) => boolean
 }
 
 function rowProps(block: ToolCallBlock, env: RowEnvironment = {}): Parameters<typeof AskQuestionRow>[0] {
@@ -94,6 +104,7 @@ function rowProps(block: ToolCallBlock, env: RowEnvironment = {}): Parameters<ty
     useSessions: () => undefined,
     useProjection,
     revealPanel: env.revealPanel ?? (() => true),
+    ...(env.guideAnswer === undefined ? {} : { guideAnswer: env.guideAnswer }),
   } as Parameters<typeof AskQuestionRow>[0]
   return props
 }
@@ -128,6 +139,7 @@ const TOGGLE = '提问'
 /** The panel verbs the registered toolview hands each row of one Session. */
 interface PanelFace {
   revealPanel: (callId: string) => boolean
+  guideAnswer: (label: string) => boolean
 }
 
 /** The keyed toolview declaration, as far as this spec reads it. */
@@ -138,16 +150,26 @@ interface ToolviewDeclaration {
 /** The optional panel provider, as far as this spec calls it. */
 type PanelProvider = UserQuestionPanels
 
+/** The session service the guide verb resolves its composer through. */
+interface SessionsService {
+  binding: (sessionId: string) => unknown
+}
+
 /**
  * Apply the plugin against a fake root and return the face it injects into a
  * row of Session `s1`.
  * @param get - the root's optional-service lookup.
+ * @param sessions - the session service the guide verb reads; absent = the face is never asked to guide.
  * @returns the injected panel verbs.
  */
-function injectedFace(get: (name: string) => PanelProvider | undefined): PanelFace {
+function injectedFace(
+  get: (name: string) => PanelProvider | undefined,
+  sessions?: SessionsService,
+): PanelFace {
   let declaration: ToolviewDeclaration | undefined
   askQuestionToolview.apply({
     get,
+    sessions,
     slots: {
       inject: (_name: string, callback: () => () => void) => callback(),
       register: (declared: ToolviewDeclaration) => {
@@ -512,9 +534,48 @@ describe('AskQuestionRow', () => {
     expect(area?.textContent).toContain('Which color do you prefer?')
     expect(area?.textContent).toContain('Blue')
     expect(area?.textContent).toContain('Green')
-    expect(screen.getByText('问题已提交，等待你的回答')).toBeTruthy()
+    expect(screen.getByText('问题已提交——在输入框输入你的回答并发送即可')).toBeTruthy()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
     expect(view.container.textContent).not.toContain('"question":')
+  })
+
+  it('an answerable option is a button that guides its label into the composer', () => {
+    // ask-answer-entry-guidance-1229: the click that used to land on a
+    // display-only div — the first attempt that never left the browser —
+    // now runs the injected guide verb with the option's label.
+    const args = JSON.stringify({ questions: [{
+      id: 'color',
+      question: 'Which color do you prefer?',
+      options: [{ label: 'Blue' }, { label: 'Green', description: 'the other one' }],
+    }] })
+    const guideAnswer = vi.fn(() => true)
+    render(<AskQuestionRow {...rowProps(runningCall(args), { answerable: ['c1'], guideAnswer })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Blue/ }))
+    expect(guideAnswer).toHaveBeenCalledWith('Blue')
+    expect(guideAnswer).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Green/ }))
+    expect(guideAnswer).toHaveBeenCalledWith('Green')
+    expect(guideAnswer).toHaveBeenCalledTimes(2)
+  })
+
+  it('a row with no live answer keeps its options display-only', () => {
+    // Settled (or never listed): no guide face is wired for this call, so the
+    // chips are not buttons — nothing to mislead a reader into clicking.
+    const args = JSON.stringify({ questions: [{
+      id: 'color',
+      question: 'Which color do you prefer?',
+      options: [{ label: 'Blue' }, { label: 'Green' }],
+    }] })
+    const guideAnswer = vi.fn(() => true)
+    render(<AskQuestionRow {...rowProps(resultNode(args, answers([
+      { id: 'color', selected: ['Blue'] },
+    ])), { guideAnswer })} />)
+
+    expect(screen.queryByRole('button', { name: /Blue/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Green/ })).toBeNull()
+    expect(screen.getByText(/Blue/)).toBeTruthy()
   })
 
   it('a reader who collapses the question body keeps it collapsed', () => {
@@ -716,7 +777,9 @@ describe('AskQuestionRow', () => {
 
   it('askQuestionToolview injects the toolview declaration directly', () => {
     expect(askQuestionToolview.name).toBe('ask-question-toolview')
-    expect(askQuestionToolview.inject).toEqual(['slots'])
+    // ask-answer-entry-guidance-1229: 'sessions' rides along for the guide
+    // verb — it resolves the row's composer through the session binding.
+    expect(askQuestionToolview.inject).toEqual(['slots', 'sessions'])
     const register = vi.fn((_declaration: ToolviewDeclaration, _view: unknown) => () => undefined)
     const inject = vi.fn((_name: string, callback: () => () => void) => callback())
     askQuestionToolview.apply({ slots: { inject, register }, get: () => undefined } as never)
@@ -740,12 +803,43 @@ describe('AskQuestionRow', () => {
     expect(reveal).toHaveBeenCalledWith('s1', 'c1')
   })
 
-  it('a composition with no question UI exposes only revealPanel, and it reports no panel', () => {
+  it('a composition with no question UI exposes no panel, and it reports no panel', () => {
     const face = injectedFace(() => undefined)
     // ask-panel-retire-1127: the read-only review verb is retired with the
-    // record card — the injected face is revealPanel alone.
-    expect(Object.keys(face)).toEqual(['revealPanel'])
+    // record card — the face carries revealPanel plus the guide verb
+    // (ask-answer-entry-guidance-1229); no provider → no panel to show.
+    expect(Object.keys(face)).toEqual(['revealPanel', 'guideAnswer'])
     expect(face.revealPanel('c1')).toBe(false)
+  })
+
+  it('the injected guide verb fills an idle plain composer and fails open otherwise', () => {
+    // ask-answer-entry-guidance-1229: the click's contract — take the label
+    // only when the input sits idle, never clobber a typed draft, never
+    // write into a submitting editor, and put focus back for the send.
+    const snapshot: { phase: string; draft: string } = { phase: 'plain', draft: '' }
+    const setDraft = vi.fn()
+    const focus = vi.fn()
+    const input = { state: { getSnapshot: () => snapshot }, setDraft, focus }
+    const binding = {
+      ctx: { get: (name: string) => (name === 'conversation' ? { input: { for: () => input } } : undefined) },
+    }
+    const face = injectedFace(() => undefined, { binding: () => binding })
+
+    expect(face.guideAnswer('Blue')).toBe(true)
+    expect(setDraft).toHaveBeenCalledWith('Blue')
+    expect(focus).toHaveBeenCalledTimes(1)
+
+    // A busy submit plane refuses: nothing is written into an editor in flight.
+    snapshot.phase = 'sending'
+    expect(face.guideAnswer('Green')).toBe(false)
+    expect(setDraft).toHaveBeenCalledTimes(1)
+
+    // A draft already typed is the reader's own text — it is never clobbered.
+    snapshot.phase = 'plain'
+    snapshot.draft = 'my own words'
+    expect(face.guideAnswer('Green')).toBe(false)
+    expect(setDraft).toHaveBeenCalledTimes(1)
+    expect(focus).toHaveBeenCalledTimes(1)
   })
 
   // ---- ask-pending-stem-1129 (A案 + 五条修正) acceptance ----

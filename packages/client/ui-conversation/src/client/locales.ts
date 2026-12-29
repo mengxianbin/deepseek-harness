@@ -316,7 +316,7 @@ export const zh = {
   'ask.cardRange': '第 {turn} 轮 · 问 {from}–问 {to}',
   'ask.questionOrdinal': '第 {turn} 轮 · 问 {ordinal}',
   'ask.waiting': '等待回答',
-  'ask.waitingDetail': '问题已提交，等待你的回答',
+  'ask.waitingDetail': '问题已提交——在输入框输入你的回答并发送即可',
   'ask.pending': '已继续工作，仍可回答',
   'ask.pendingDetail': '等待中的问题仍可在输入框中回答',
   'ask.reopen': '回答',
@@ -734,7 +734,7 @@ export const en = {
   'ask.cardRange': 'Turn {turn} · Q{from}–Q{to}',
   'ask.questionOrdinal': 'Turn {turn} · Q{ordinal}',
   'ask.waiting': 'waiting',
-  'ask.waitingDetail': 'Question asked; waiting for your answer.',
+  'ask.waitingDetail': 'Question submitted — type your answer in the chat input and send it.',
   'ask.pending': 'continued; answer still available',
   'ask.pendingDetail': 'These pending questions remain answerable from the composer.',
   'ask.reopen': 'Answer',
@@ -1252,7 +1252,7 @@ export const ja = {
   'terminal.expandRest': '… 残り{n}行',
   'terminal.sendInput': '(入力を送信)',
   'terminal.session': 'ターミナル {sessionId}',
-  'ask.waitingDetail': '質問を送信しました。回答をお待ちしています',
+  'ask.waitingDetail': '質問を送信しました。入力欄に回答を入力して送信してください',
   'input.swallowed.send': 'クリック間隔が短すぎます。送信は無視されました',
   'input.swallowed.stop': '操作間隔が短すぎます。停止は無視されました',
 } satisfies Record<keyof typeof en, string>
@@ -1664,7 +1664,7 @@ export const es = {
   // aligned with these English values.
   'terminal.sendInput': '(enviar entrada)',
   'terminal.session': 'Terminal {sessionId}',
-  'ask.waitingDetail': 'Pregunta enviada; esperando tu respuesta',
+  'ask.waitingDetail': 'Pregunta enviada — escribe tu respuesta en el cuadro de entrada y envíala',
   'input.swallowed.send': 'Demasiado poco tiempo entre clics; el envío se ignoró',
   'input.swallowed.stop': 'Demasiado poco tiempo entre acciones; la detención se ignoró',
   'tool.title.viewSchedule': 'Ver tarea de automatización',
@@ -2081,7 +2081,7 @@ export const fr = {
   // aligned with these English values.
   'terminal.sendInput': '(envoyer une entrée)',
   'terminal.session': 'Borne {sessionId}',
-  'ask.waitingDetail': 'Question envoyée ; en attente de votre réponse',
+  'ask.waitingDetail': 'Question envoyée — saisissez votre réponse dans le champ de saisie et envoyez-la',
   'input.swallowed.send': 'Trop peu de temps entre les clics ; l’envoi a été ignoré',
   'input.swallowed.stop': 'Trop peu de temps entre les actions ; l’arrêt a été ignoré',
   'tool.title.viewSchedule': 'Voir la tâche d\'automatisation',
@@ -2498,7 +2498,7 @@ export const de = {
   // aligned with these English values.
   'terminal.sendInput': '(Eingabe senden)',
   'terminal.session': 'Terminal {sessionId}',
-  'ask.waitingDetail': 'Frage gesendet; warte auf Ihre Antwort',
+  'ask.waitingDetail': 'Frage gesendet — geben Sie Ihre Antwort im Eingabefeld ein und senden Sie sie ab',
   'input.swallowed.send': 'Zu wenig Zeit zwischen den Klicks; der Versand wurde ignoriert',
   'input.swallowed.stop': 'Zu wenig Zeit zwischen den Aktionen; das Stoppen wurde ignoriert',
   'tool.title.viewSchedule': 'Automatisierungsaufgabe anzeigen',
@@ -2915,7 +2915,7 @@ export const ru = {
   // aligned with these English values.
   'terminal.sendInput': '(отправить ввод)',
   'terminal.session': 'Терминал {sessionId}',
-  'ask.waitingDetail': 'Вопрос отправлен; ожидаем ваш ответ',
+  'ask.waitingDetail': 'Вопрос отправлен — введите ответ в поле ввода и отправьте его',
   'input.swallowed.send': 'Слишком мало времени между кликами; отправка проигнорирована',
   'input.swallowed.stop': 'Слишком мало времени между действиями; остановка проигнорирована',
   'tool.title.viewSchedule': 'Посмотреть задачу автоматизации',
@@ -3332,7 +3332,7 @@ export const pt = {
   // aligned with these English values.
   'terminal.sendInput': '(enviar entrada)',
   'terminal.session': 'Terminal {sessionId}',
-  'ask.waitingDetail': 'Pergunta enviada; aguardando sua resposta',
+  'ask.waitingDetail': 'Pergunta enviada — digite sua resposta na caixa de entrada e envie-a',
   'input.swallowed.send': 'Tempo curto demais entre cliques; o envio foi ignorado',
   'input.swallowed.stop': 'Tempo curto demais entre ações; a parada foi ignorada',
   'tool.title.viewSchedule': 'Ver tarefa de automação',
