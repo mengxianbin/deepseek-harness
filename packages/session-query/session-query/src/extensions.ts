@@ -37,6 +37,18 @@ import { validateSessionExtensions } from '@deepseek-ai/dsh-session'
  */
 export const SESSION_QUERY_EXTENSIONS_FOLD_BUDGET = 16
 
+/**
+ * How long a list/meta request waits for its background fold before answering
+ * from the memo/header view it already has (session-query-hang-1228). A fast
+ * fold — the in-process warm corpus the G1 carrier-equivalence spec folds —
+ * lands inside this window, so those rows still render synchronously; a
+ * storm's cold fold (5–30s+, session-query-fold-timeout-1224) loses the race,
+ * the response goes out stale-but-true, and the run keeps folding for every
+ * later request. Bounds the poll's added latency to this budget instead of
+ * the fold's full duration — that full duration was the 90s+ hang.
+ */
+export const SESSION_QUERY_FOLD_WAIT_BUDGET_MS = 500
+
 /** One folded snapshot paired with the seq of the event it came from. */
 export interface ExtensionsFold {
   readonly seq: number
