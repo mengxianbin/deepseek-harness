@@ -1,7 +1,8 @@
 /* Version pipeline (version-lamp-selfconsistency-1224 · 乙案 · panel-v2-1227
    改版): the panel's three-axis expansion — the conclusion head row, nodes,
    thin dashed comparison edges, condition chips, the config activation lanes,
-   and the five-state star map. Display only; colors reuse the design-system
+   and the five-state flat row (slim boxes + per-state condition C-numbers).
+   Display only; colors reuse the design-system
    tokens, and the five-state lamp map below mirrors VersionButton's own
    (same tokens, same words — the 灯色词表 is referenced, never redefined
    here). */
@@ -427,83 +428,84 @@
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
-.stateBoxes {
+/* Five-state flat row (2026-12-29 用户裁定, 取代星图): five slim boxes in ONE
+   horizontal line — current state lit bright with a glow, the rest sunken dark
+   (明暗 = 是否当前, 色相 = 态身份; the lamp's own tokens on the cell, 词表
+   referenced, never redefined). Under each box that state's own condition
+   C-numbers, each lit in step with its own value — a lit subset reads as a
+   lit subset (亮没亮, 一眼可辨). No `[*]` hub, no radial arrows: they carried
+   no information and ate the space the old flat line did not. */
+.stateRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px 8px;
+  align-items: flex-start;
 }
 
-/* Five-state star map (panel-v2-1227 · 星图): [*] 每拍整链重判中枢 over five
-   state boxes with constant-gray arrows down to each — 非增量跳转, so no
-   state-to-state jumps are drawn. Current state lit bright with a glow
-   (凹进去); the rest sunken at 7% fill with an 85% state-colored word and a
-   dark drop shadow (突出来). State colors = the lamp's own tokens on the
-   group (词表 referenced, never redefined; 明暗 = 是否当前, 色相 = 态身份). */
-.starSvg {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin: 4px 0 2px;
+.stateCell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
 }
 
-.starHub {
-  fill: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
-  stroke: var(--dsw-alias-border-l1);
-}
+/* The per-state color, set on the cell so the box and its chips read the
+   same token (the same five the panel rows use). */
+.stateCell[data-state='OK'] { --stc: var(--dsw-alias-state-success-primary); }
+.stateCell[data-state='NEED_BUILD'] { --stc: var(--dsw-alias-state-needbuild-primary); }
+.stateCell[data-state='BUILDING'] { --stc: var(--dsw-alias-state-building-primary); }
+.stateCell[data-state='BUILD_FAILED'] { --stc: var(--dsw-alias-state-error-primary); }
+.stateCell[data-state='NEED_ACTIVATE'] { --stc: var(--dsw-alias-state-warn-primary); }
 
-.starHubTx {
-  fill: var(--dsw-alias-label-primary);
+.stateBox {
+  padding: 1px 9px;
+  border: 1px solid color-mix(in srgb, var(--stc) 35%, transparent);
+  border-radius: var(--dsw-radius-xl);
+  background: color-mix(in srgb, var(--stc) 8%, transparent);
+  color: color-mix(in srgb, var(--stc) 85%, transparent);
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
-/* The hub arrows: constant gray `#6e7681` (blue would read as BUILDING's
-   identity color and invite a flow misreading — 箭头恒灰). */
-.starArrow {
-  stroke: #6e7681;
-  stroke-width: 1.5;
-  stroke-dasharray: 4 3;
-}
-
-.starBox {
-  fill: var(--stc);
-  fill-opacity: 0.07;
-  stroke: var(--stc);
-  stroke-opacity: 0.28;
-  stroke-width: 1;
-}
-
-.boxLit {
-  fill-opacity: 0.95;
-  stroke-opacity: 1;
-  stroke-width: 2;
-  filter: drop-shadow(0 0 7px var(--stc));
-}
-
-.starText {
-  fill: var(--stc);
-  fill-opacity: 0.85;
-  font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 11.5px;
-  font-weight: 600;
-  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.6));
-}
-
-.stLit {
-  fill: #0d1117;
-  fill-opacity: 1;
+.stateBoxLit {
+  background: var(--stc);
+  color: #0d1117;
   font-weight: 800;
-  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.35));
+  filter: drop-shadow(0 0 6px var(--stc));
 }
 
-/* The per-state color, set on the group so both the box and its word read
-   the same token (the same five the panel rows use). */
-.starG[data-state='OK'] { --stc: var(--dsw-alias-state-success-primary); }
-.starG[data-state='NEED_BUILD'] { --stc: var(--dsw-alias-state-needbuild-primary); }
-.starG[data-state='BUILDING'] { --stc: var(--dsw-alias-state-building-primary); }
-.starG[data-state='BUILD_FAILED'] { --stc: var(--dsw-alias-state-error-primary); }
-.starG[data-state='NEED_ACTIVATE'] { --stc: var(--dsw-alias-state-warn-primary); }
+/* The condition C-numbers under their own state box: same pill vocabulary as
+   the block-level chips, one step smaller — dim when dark, business-primary
+   and bold when lit. */
+.stateConds {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  max-width: 132px;
+}
+
+.sCond {
+  padding: 0 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-xl);
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  font-style: normal;
+  line-height: 13px;
+  opacity: 0.55;
+}
+
+.sCond[data-lit='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 700;
+  opacity: 1;
+}
 
 /* Legend: one row per chip, lit rows brighten in step (图例同步亮暗). */
 .legend {

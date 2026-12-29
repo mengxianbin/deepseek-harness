@@ -19,8 +19,14 @@ import { appendFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-/** Decodes per emitted batch: ~50 keeps a backfill's first row within seconds. */
-const BATCH_DECODES = 50
+/**
+ * Decodes per emitted batch: ~10 keeps post-convergence windows visible —
+ * after the backfill backlog drained (12-29 实测 pass entries=0) a boot
+ * often does only 10-40 decodes, and a 50-decode threshold left those
+ * windows' ramps (窗F +1574MB) without a decode-level reading. A backfill's
+ * first row still lands within seconds (its passes do 1400+ decodes).
+ */
+const BATCH_DECODES = 10
 
 /** Running totals for the current batch (module scope: one host process). */
 let batchDecodes = 0

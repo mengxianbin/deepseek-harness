@@ -36,26 +36,26 @@ function traceLines(): Record<string, unknown>[] {
 }
 
 describe('recordColdDecode', () => {
-  it('stays quiet below the batch size and emits one row per 50 decodes', () => {
-    for (let i = 0; i < 49; i += 1) recordColdDecode(3, 1024)
+  it('stays quiet below the batch size and emits one row per 10 decodes', () => {
+    for (let i = 0; i < 9; i += 1) recordColdDecode(3, 1024)
     expect(traceLines()).toHaveLength(0)
     recordColdDecode(5, 2048)
     const rows = traceLines()
     expect(rows).toHaveLength(1)
     expect(rows[0]!.label).toBe('cold-read-batch')
-    expect(rows[0]!.reads).toBe(50)
-    expect(rows[0]!.events).toBe(49 * 3 + 5)
-    expect(rows[0]!.readsTotal).toBe(50)
+    expect(rows[0]!.reads).toBe(10)
+    expect(rows[0]!.events).toBe(9 * 3 + 5)
+    expect(rows[0]!.readsTotal).toBe(10)
     expect(typeof rows[0]!.heapMB).toBe('number')
     expect(typeof rows[0]!.rssMB).toBe('number')
     expect(typeof rows[0]!.durMs).toBe('number')
     expect(typeof rows[0]!.boot).toBe('string')
     // 第二批照常累计（totals 跨批连续）
-    for (let i = 0; i < 50; i += 1) recordColdDecode(1, 512)
+    for (let i = 0; i < 10; i += 1) recordColdDecode(1, 512)
     const rows2 = traceLines()
     expect(rows2).toHaveLength(2)
-    expect(rows2[1]!.readsTotal).toBe(100)
-    expect(rows2[1]!.eventsTotal).toBe(49 * 3 + 5 + 50)
+    expect(rows2[1]!.readsTotal).toBe(20)
+    expect(rows2[1]!.eventsTotal).toBe(9 * 3 + 5 + 10)
   })
 
   it('fails open when the trace file cannot be written', () => {
