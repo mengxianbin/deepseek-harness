@@ -198,6 +198,9 @@ function prefixes(path: string): readonly string[] {
 }
 
 function compileResolution(resolution: RuntimeResolution): CompiledResolution {
+  // New resolution era: drop the routing-phase query memo together with the route tables rebuilt
+  // below, so the memo lives exactly as long as one compiled resolution (restart-frame-lag §11.7).
+  clearQueryMemo()
   return {
     entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: canonicalPath(entry.packageDir) }])),
     profilesDir: resolution.profilesDir,
@@ -239,6 +242,30 @@ function findInterceptionLayer(path: string, resolution: CompiledResolution): In
   return { kind: 'linked' }
 }
 
+/**
+ * Batch-4 A-case memo tables for the routing-phase filesystem queries on the boot critical path
+ * (restart-frame-lag 详情档 §11.7): positive hits only — a negative result must never block a package
+ * that appears later — and every table empties inside {@link compileResolution}, the same
+ * whole-rebuild lifetime the route tables live on, so the memo never outlives a resolution era.
+ *
+ * Deliberately absent: {@link readPeerNames}. Its only caller is the linked-importer route, whose
+ * contract re-reads the peer manifest on every query (profile-resolution.spec: "No memo holds for a
+ * linked importer" — a dev/HMR rewrite of a linked manifest must take effect without a new router),
+ * so caching it there would trade a warm read for a stale route. Design §11.7's "readPeerNames 全量"
+ * line is corrected accordingly (AGENTS #5: test is the spec, design amends first).
+ */
+const nativePackageDirMemo = new Map<string, string>()
+const localPackageCandidateMemo = new Map<string, string>()
+const selfReferenceMemo = new Map<string, string>()
+const packageImportsMemo = new Map<string, { specifier: string; parentURL: string }>()
+
+function clearQueryMemo(): void {
+  nativePackageDirMemo.clear()
+  localPackageCandidateMemo.clear()
+  selfReferenceMemo.clear()
+  packageImportsMemo.clear()
+}
+
 /** Package names a directory's current manifest lists as peers; an unreadable manifest lists none. */
 function readPeerNames(directory: string): ReadonlySet<string> {
   try {
@@ -273,24 +300,37 @@ function profileChild(path: string, treePrefix: string): string {
 }
 
 function nativePackageDir(parent: string, name: string): string | undefined {
+  const key = parent + '\0' + name
+  const cached = nativePackageDirMemo.get(key)
+  if (cached !== undefined) return cached
   for (const searchPath of createRequire(parent).resolve.paths(name) as string[]) {
     const candidate = join(searchPath, name)
-    if (existsSync(join(candidate, 'package.json'))) return candidate
+    if (existsSync(join(candidate, 'package.json'))) {
+      nativePackageDirMemo.set(key, candidate)
+      return candidate
+    }
   }
   return undefined
 }
 
 function localPackageCandidate(searchPath: string, name: string, flavor: 'esm' | 'cjs'): string | undefined {
+  const key = searchPath + '\0' + name + '\0' + flavor
+  const cached = localPackageCandidateMemo.get(key)
+  if (cached !== undefined) return cached
   const candidate = join(searchPath, name)
   const stat = statSync(candidate, { throwIfNoEntry: false })
   const found = flavor === 'esm'
     ? stat?.isDirectory() === true
     : stat !== undefined
       || ['.js', '.json', '.node'].some(extension => existsSync(candidate + extension))
-  return found ? candidate : undefined
+  if (!found) return undefined
+  localPackageCandidateMemo.set(key, candidate)
+  return candidate
 }
 
 function selfReferenceName(parent: string): string | false | null {
+  const cached = selfReferenceMemo.get(parent)
+  if (cached !== undefined) return cached
   let current = dirname(parent)
   while (true) {
     const manifestPath = join(current, 'package.json')
@@ -302,9 +342,11 @@ function selfReferenceName(parent: string): string | false | null {
         // Only Node decides whether this request consumes an invalid package manifest.
         return null
       }
-      return typeof manifest.name === 'string' && manifest.exports != null
-        ? manifest.name
-        : false
+      if (typeof manifest.name === 'string' && manifest.exports != null) {
+        selfReferenceMemo.set(parent, manifest.name)
+        return manifest.name
+      }
+      return false
     }
     /* v8 ignore next -- scoped module requests normally find an owning manifest before node_modules. */
     if (basename(current) === 'node_modules') return false
@@ -317,6 +359,10 @@ function selfReferenceName(parent: string): string | false | null {
 function packageImportsTarget(
   parent: string, request: string, conditions: Iterable<string>,
 ): { specifier: string; parentURL: string } | undefined {
+  const conditionList = [...conditions]
+  const key = parent + '\0' + request + '\0' + conditionList.join('\0')
+  const cached = packageImportsMemo.get(key)
+  if (cached !== undefined) return cached
   let current = dirname(parent)
   while (true) {
     const manifestPath = join(current, 'package.json')
@@ -331,12 +377,14 @@ function packageImportsTarget(
       }
       try {
         const target = resolvePackageImports(manifest, request, {
-          conditions: [...conditions],
+          conditions: conditionList,
           unsafe: true,
         })?.[0]
-        return target !== undefined && barePackageName(target) !== undefined
+        const found = target !== undefined && barePackageName(target) !== undefined
           ? { specifier: target, parentURL: pathToFileURL(manifestPath).href }
           : undefined
+        if (found !== undefined) packageImportsMemo.set(key, found)
+        return found
       } catch (_error) {
         // The native resolver retains missing mappings and unmatched-condition diagnostics.
         /* v8 ignore next -- native resolution cannot report MODULE_NOT_FOUND before selecting a valid mapping */
