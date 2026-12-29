@@ -235,6 +235,7 @@ describe('SessionObservationReader cold path', () => {
     expect(observed.events.map(event => event.type)).toEqual(['turn/start', 'user/message', 'turn/end'])
     // In-memory synthesis carries no closedAt: nothing was durably written,
     // so there is no append wall clock to record (repair-close-time-1213).
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- expect.anything() is any; matcher target is any.
     expect(observed.events[2]).not.toMatchObject({ data: { reason: { closedAt: expect.anything() } } })
     expect(observed.events[0]).toBe(restoredSource?.[0])
     expect(Object.isFrozen(restoredSource?.[0]?.data)).toBe(false)

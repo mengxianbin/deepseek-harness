@@ -61,7 +61,7 @@ function header(id: string, extensions?: Record<string, string>): SessionHeader 
   }
 }
 
-function event<K extends SessionEvent['type']>(type: K, seq: number, data: unknown): SessionEvent {
+function event(type: SessionEvent['type'], seq: number, data: unknown): SessionEvent {
   return { type, seq: SessionSeq(seq), time: seq + 1, data } as SessionEvent
 }
 
@@ -249,7 +249,7 @@ function response(): { res: ServerResponse; status: () => number; body: () => st
   let ended = false
   const res = {
     writeHead(value: number): void { status = value },
-    end(value = ''): void { body = String(value); ended = true },
+    end(value = ''): void { body = value; ended = true },
     on(): void {},
     get writableEnded(): boolean { return ended },
   } as unknown as ServerResponse

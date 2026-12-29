@@ -52,6 +52,14 @@ pnpm run typecheck
 
 Setup is complete when `pnpm run typecheck` exits successfully.
 
+The script and CI run the checker under plain `node`, and CI's Node is `^24.22.3`. Plain `node` does not read the base `paths` map: a workspace specifier resolves through its package `exports` map to `lib/index.js` and needs that build output, while `tsx` honours `paths` and resolves `src` with none. The two forms are therefore equivalent on a checkout that has built its workspace libraries, and only the `tsx` form runs without them:
+
+```sh
+pnpm exec tsx scripts/build.ts --scope typecheck
+```
+
+A local Node below the package `engines` range still runs the plain script; pnpm reports an unsupported-engine warning.
+
 ## Contributor reference
 
 ### TypeScript project layout

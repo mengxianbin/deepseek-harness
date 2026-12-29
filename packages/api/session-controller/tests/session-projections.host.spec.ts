@@ -544,13 +544,15 @@ describe('session.list projections column', () => {
     // The merged registry also folds the fork's durable-cause units, so the
     // pinned set is the summary keys in registration order. `attentionTier`
     // (abcd-attention-landing-1206) registers after the list's own units, so
-    // it rides last.
+    // it rides last; `deliberateStop` (statusdot-gap-h-1122) registers
+    // between `lastTurnOutcome` and `lastReceipt`.
     expect(Object.keys(row?.projections?.values ?? {})).toEqual(
       [
         'sessionListMetadata',
         'turnBoundary',
         'conversationContinuation',
         'lastTurnOutcome',
+        'deliberateStop',
         'lastReceipt',
         'attentionTier',
       ],

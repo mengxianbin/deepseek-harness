@@ -325,15 +325,25 @@ function profileDependencyNames(manifest: ProfileManifest): string[] {
     ...Object.keys(manifest.optionalDependencies ?? {})]
 }
 
-/** Resolve the installation packages that the runtime resolver supplies to every profile. */
-function collectInstallationScopePackages(
-  installAnchor: string, skippedBundles: ReadonlySet<string>,
-): {
+/** The installation-scope package tables a runtime resolution is composed from. */
+interface InstallationScope {
   packageNames: ReadonlySet<string>
   packageDirs: ReadonlyMap<string, string>
   declarers: ReadonlyMap<string, string>
   versions: ReadonlyMap<string, string | undefined>
-} {
+}
+
+/**
+ * BFS over the installation's resolvable dependency graph, yielding once per discovered dependency so a
+ * driver can spread the walk across event-loop slices (restart-frame-lag 批4 §11.7). The sync driver
+ * below and the sliced boot driver share this one walk: same order, same reads, same result.
+ * @param installAnchor - absolute package.json path of the running installation.
+ * @param skippedBundles - bundle packages whose manifest a missing bundle selection still reads.
+ * @returns the walked tables for {@link composeRuntimeResolution}.
+ */
+function* installationScopeWalk(
+  installAnchor: string, skippedBundles: ReadonlySet<string>,
+): Generator<void, InstallationScope, void> {
   // Real declaring paths keep workspace symlinks under node_modules from disabling tsx path mappings.
   const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor))
   const appManifest = readPackageManifest(canonicalAnchor)
@@ -357,6 +367,7 @@ function collectInstallationScopePackages(
     // dependencies, yet out-of-tree plugins import them directly.
     /* v8 ignore next -- a real app manifest always declares dependencies */
     for (const dep of profileDependencyNames(next.manifest)) {
+      yield
       if (links.has(dep)) continue
       const dir = packageDirFromAnchor(next.anchor, dep)
       // A declared-but-uninstalled dependency cannot be a loader-visible
@@ -379,6 +390,26 @@ function collectInstallationScopePackages(
   return { packageNames: new Set(links.keys()), packageDirs: links, declarers, versions }
 }
 
+/** Resolve the installation packages that the runtime resolver supplies to every profile. */
+function collectInstallationScopePackages(
+  installAnchor: string, skippedBundles: ReadonlySet<string>,
+): InstallationScope {
+  const walk = installationScopeWalk(installAnchor, skippedBundles)
+  for (;;) {
+    const step = walk.next()
+    if (step.done) return step.value
+  }
+}
+
+/**
+ * Slice doctrine for the boot-time closure walk: one 10ms work budget before a real 30ms timer gap — the
+ * same 10ms/30ms 口径 as session-persistence's `storage-contract.ts:124-168` (`SLICE_WORK_BUDGET_MS` /
+ * `sliceGap`), kept local because app-boot must not depend on session-persistence.
+ */
+const SCOPE_WALK_WORK_BUDGET_MS = 10
+
+const SCOPE_WALK_GAP_MS = 30
+
 /** Inputs for {@link createRuntimeResolution}. */
 export interface RuntimeResolutionOptions {
   /** Absolute package.json path of the running dsh installation. */
@@ -390,19 +421,22 @@ export interface RuntimeResolutionOptions {
 }
 
 /**
- * Compute the runtime resolution without writing module-resolution files.
+ * Compose the immutable resolution from a walked installation scope plus the profile-scope reads.
  * @param options - installation anchor, optional loaded profile, and Harness home.
+ * @param home - the caller's resolved Harness home.
+ * @param manifest - the profile manifest already read by the caller, so read order matches the walk.
+ * @param scope - the walked installation-scope tables.
  * @returns the complete immutable runtime resolution.
  */
-export async function createRuntimeResolution(
+function composeRuntimeResolution(
   options: RuntimeResolutionOptions,
-): Promise<ProfileRuntimeResolution> {
-  const { installAnchor, profile, home = resolveDshHome() } = options
+  home: string,
+  manifest: ProfileManifest | undefined,
+  scope: InstallationScope,
+): ProfileRuntimeResolution {
+  const { installAnchor, profile } = options
   const profilesDir = join(home, PROFILES_DIR)
-  const manifest = readOptionalProfileManifest(profile)
-  const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(
-    installAnchor, new Set(profile?.skippedBundles.map(skipped => skipped.packageName)),
-  )
+  const { packageNames, packageDirs, declarers, versions } = scope
   const profileDeclarers = new Map<string, string>()
   const profileVersions = new Map<string, string | undefined>()
   const localPackageNames = profile === undefined ? [] : installedProfilePackageNames(profile, manifest)
@@ -410,8 +444,7 @@ export async function createRuntimeResolution(
     ? new Map<string, string>()
     : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions)
   const linkedRoots = profile === undefined ? [] : linkedProfileRoots(profile, profilesDir)
-  // The Promise return type is the pre-stable API; construction has no asynchronous step.
-  return await Promise.resolve(new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home }, {
+  return new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home }, {
     profilesDir,
     profileDir: profile?.dir,
     localPackageNames: Object.freeze(localPackageNames),
@@ -426,7 +459,60 @@ export async function createRuntimeResolution(
         declarer: profileDeclarers.get(name) as string, scope: 'profile' as const,
       })),
     ]),
-  }))
+  })
+}
+
+/**
+ * Compute the runtime resolution without writing module-resolution files.
+ * @param options - installation anchor, optional loaded profile, and Harness home.
+ * @returns the complete immutable runtime resolution.
+ */
+export async function createRuntimeResolution(
+  options: RuntimeResolutionOptions,
+): Promise<ProfileRuntimeResolution> {
+  const { installAnchor, profile, home = resolveDshHome() } = options
+  const manifest = readOptionalProfileManifest(profile)
+  const scope = collectInstallationScopePackages(
+    installAnchor, new Set(profile?.skippedBundles.map(skipped => skipped.packageName)),
+  )
+  // The Promise return type is the pre-stable API; construction has no asynchronous step.
+  return await Promise.resolve(composeRuntimeResolution(options, home, manifest, scope))
+}
+
+/**
+ * {@link createRuntimeResolution} with the installation-scope closure walk spread across event-loop
+ * slices (restart-frame-lag 批4 §11.7): the BFS yields after every 10ms of work behind a real 30ms timer
+ * gap, so a cold boot pages every closure manifest in without pinning the loop, and the synchronous
+ * table-composition segment that follows consumes the walked tables directly — the boot critical path
+ * never repeats the walk. Same inputs, same tables, same result and error vocabulary as the sync path;
+ * the router-era query memo (resolver.ts) still empties at router construction, so its refill rides the
+ * pages this walk warmed. Boot's composeProfile calls this; successor recomputes keep the sync path.
+ * @param options - installation anchor, optional loaded profile, and Harness home.
+ * @returns the complete immutable runtime resolution.
+ */
+export async function createRuntimeResolutionSliced(
+  options: RuntimeResolutionOptions,
+): Promise<ProfileRuntimeResolution> {
+  const { installAnchor, profile, home = resolveDshHome() } = options
+  const manifest = readOptionalProfileManifest(profile)
+  const walk = installationScopeWalk(
+    installAnchor, new Set(profile?.skippedBundles.map(skipped => skipped.packageName)),
+  )
+  let scope: InstallationScope
+  let sliceStart = performance.now()
+  for (;;) {
+    const step = walk.next()
+    if (step.done) {
+      scope = step.value
+      break
+    }
+    if (performance.now() - sliceStart >= SCOPE_WALK_WORK_BUDGET_MS) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, SCOPE_WALK_GAP_MS) })
+      sliceStart = performance.now()
+    }
+  }
+  // The Promise return type is the pre-stable API; construction has no asynchronous step.
+  return await Promise.resolve(composeRuntimeResolution(options, home, manifest, scope))
 }
 
 /** Inputs a {@link ProfileRuntimeResolution} reuses to compute its successor. */
