@@ -4,7 +4,8 @@
  * the pipeline display seat's own spec: the conclusion head row (status
  * word + summary + the zero-button action position), the three axes (host /
  * client code layers + the independent config axis with its activation
- * lanes), the five-state star map, the display-seat note (判据③), and the
+ * lanes), the five-state row (slim boxes + per-state condition chips), the
+ * display-seat note (判据③), and the
  * fail-soft + wire-validator legs. The unavailable-repos explanation block
  * and the four-step reading guide left the panel (their copy lives in the
  * ticket's details document) — this spec proves they are gone.
@@ -108,7 +109,7 @@ const SEAT_PENDING: RestartPipeline = {
 }
 
 describe('Version pipeline panel seat', () => {
-  it('renders fixture ① head row + host/client code axes: chips, edges, star map, seat note (判据②③)', () => {
+  it('renders fixture ① head row + host/client code axes: chips, edges, five-state row, seat note (判据②③)', () => {
     render(<VersionButton {...base} signal={{ host: hostNeedBuild, client: clientOk, pipeline: SEAT }} />)
     const panel = openPanel()
     const pipeline = panel.querySelector('[data-pipeline]')
@@ -146,10 +147,17 @@ describe('Version pipeline panel seat', () => {
     expect(hostAxis.querySelector('[data-edge="3"]')).toBeNull()
     expect(hostAxis.querySelector('[data-node="config"]')).toBeNull()
 
-    // Star map: NEED_BUILD lit, legend row for C5 lit in step.
+    // Five-state row: NEED_BUILD lit, legend row for C5 lit in step — and the
+    // box carries its OWN condition C-numbers (C2/C4/C5 for NEED_BUILD), each
+    // lit in step with its own value (亮没亮一眼可辨, 2026-12-29 用户裁定).
     expect(hostAxis.querySelector('[data-state="NEED_BUILD"]')!.getAttribute('data-lit')).toBe('true')
     expect(hostAxis.querySelector('[data-state="OK"]')!.getAttribute('data-lit')).toBe('false')
     expect(hostAxis.querySelector('[data-legend-condition="C5"]')!.getAttribute('data-lit')).toBe('true')
+    const needBuildCell = hostAxis.querySelector('[data-state="NEED_BUILD"]')!
+    expect(Array.from(needBuildCell.querySelectorAll('[data-state-cond]'))
+      .map(el => el.getAttribute('data-state-cond'))).toEqual(['C2', 'C4', 'C5'])
+    expect(needBuildCell.querySelector('[data-state-cond="C5"]')!.getAttribute('data-lit')).toBe('true')
+    expect(needBuildCell.querySelector('[data-state-cond="C2"]')!.getAttribute('data-lit')).toBe('false')
 
     // Node cards: hash8 · freeze stamp (the freshness signal).
     const currentNode = hostAxis.querySelector('[data-node="current"]')!
@@ -157,13 +165,18 @@ describe('Version pipeline panel seat', () => {
     // textContent joins the divs without spaces, so no trailing \b here.
     expect(currentNode.textContent).toMatch(/\d{6}\.\d{6}/)
 
-    // Client leg: agree lit, edge ① green, browser gate on, star map OK lit.
+    // Client leg: agree lit, edge ① green, browser gate on, five-state row
+    // OK lit — the OK box carries only C8, lit in step.
     expect(clientAxis.querySelectorAll('[data-condition]')).toHaveLength(8)
     expect(clientAxis.querySelector('[data-condition="C8"]')!.getAttribute('data-lit')).toBe('true')
     expect(clientAxis.querySelector('[data-condition="C6"]')!.getAttribute('data-lit')).toBe('false')
     expect(clientAxis.querySelector('[data-edge="1"]')!.getAttribute('data-lit')).toBe('green')
     expect(clientAxis.querySelector('[data-gate]')!.getAttribute('data-gate')).toBe('on')
-    expect(clientAxis.querySelector('[data-state="OK"]')!.getAttribute('data-lit')).toBe('true')
+    const okCell = clientAxis.querySelector('[data-state="OK"]')!
+    expect(okCell.getAttribute('data-lit')).toBe('true')
+    expect(Array.from(okCell.querySelectorAll('[data-state-cond]'))
+      .map(el => el.getAttribute('data-state-cond'))).toEqual(['C8'])
+    expect(okCell.querySelector('[data-state-cond="C8"]')!.getAttribute('data-lit')).toBe('true')
 
     // Config axis (panel-v2-1227): both nodes printed, comparison ① green,
     // both lanes applied, both chips dark.

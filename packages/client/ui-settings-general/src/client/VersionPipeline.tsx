@@ -7,8 +7,9 @@
  * release), the independent CONFIG axis (现读 ↔ 生效戳 ① plus the two
  * activation lanes whose items are the moved parts, owner-tagged), thin
  * dashed constant-gray comparison edges (lines only carry connection), the
- * C-chips, and the five-state star map ([*] 每拍整链重判中枢 → five state
- * arrows, current state lit, 明暗双态 in the lamp's own tokens).
+ * C-chips, and the five-state row (five slim state boxes in one flat
+ * horizontal line, current state lit, each box carrying its own condition
+ * C-numbers lit one by one, 明暗双态 in the lamp's own tokens).
  *
  * Everything here is DISPLAY: the seat rides the wire post-judge
  * (`signal.pipeline`, collected from the same inputs the judgment consumed)
@@ -20,7 +21,7 @@
  * details document): the unavailable-repos explanation block, the four-step
  * reading guide, and the row-number notes.
  *
- * The state words shown in the star map are the machine vocabulary itself
+ * The state words shown in the state row are the machine vocabulary itself
  * (the same strings as `data-lamp-state`); all copy comes through `t`.
  */
 import clsx from 'clsx'
@@ -62,38 +63,39 @@ type EdgeLit = 'green' | 'yellow' | 'off'
  * config-axis ids on the config axis). */
 type NodeId = 'current' | 'baseline' | 'runtime' | 'baked' | 'release' | 'cfgNow' | 'effective'
 
-/** The five states in star-map order (the machine vocabulary, verbatim;
+/** The five states in row order (the machine vocabulary, verbatim;
  * 相邻叙事 = 要构建 → 在建 → 失败 → 待激活 → 正常, 回执 preview-verdict-2/3). */
 const FIVE_STATES = ['NEED_BUILD', 'BUILDING', 'BUILD_FAILED', 'NEED_ACTIVATE', 'OK'] as const
 
 /** Condition chips of the HOST axis in C-number order — the code-layer
  * operands only; the config comparison rides the config axis's own chips
- * (panel-v2-1227 拆轴). */
+ * (panel-v2-1227 拆轴). Fourth field = the state this condition leads to
+ * (the row prints each chip under its own state box). */
 const HOST_CHIPS = [
-  ['C1', 'building', 'version.pipeline.cond.building'],
-  ['C2', 'fresh-missing', 'version.pipeline.cond.fresh-missing'],
-  ['C3', 'build-failed', 'version.pipeline.cond.build-failed'],
-  ['C4', 'stamps-unavailable', 'version.pipeline.cond.stamps-unavailable'],
-  ['C5', 'source-moved', 'version.pipeline.cond.source-moved'],
-  ['C6', 'runtime-moved', 'version.pipeline.cond.runtime-moved'],
-  ['C7', 'agree', 'version.pipeline.cond.agree'],
+  ['C1', 'building', 'version.pipeline.cond.building', 'BUILDING'],
+  ['C2', 'fresh-missing', 'version.pipeline.cond.fresh-missing', 'NEED_BUILD'],
+  ['C3', 'build-failed', 'version.pipeline.cond.build-failed', 'BUILD_FAILED'],
+  ['C4', 'stamps-unavailable', 'version.pipeline.cond.stamps-unavailable', 'NEED_BUILD'],
+  ['C5', 'source-moved', 'version.pipeline.cond.source-moved', 'NEED_BUILD'],
+  ['C6', 'runtime-moved', 'version.pipeline.cond.runtime-moved', 'NEED_ACTIVATE'],
+  ['C7', 'agree', 'version.pipeline.cond.agree', 'OK'],
 ] as const
 
 /** Condition chips of the CLIENT axis: the server's seven plus the browser
  * half's own `baked-mismatch` (C7) — the one condition the wire never carries. */
 const CLIENT_CHIPS = [
-  ['C1', 'building', 'version.pipeline.cond.building'],
-  ['C2', 'fresh-missing', 'version.pipeline.cond.fresh-missing'],
-  ['C3', 'build-failed', 'version.pipeline.cond.build-failed'],
-  ['C4', 'baseline-missing', 'version.pipeline.cond.baseline-missing'],
-  ['C5', 'stamps-unavailable', 'version.pipeline.cond.stamps-unavailable'],
-  ['C6', 'source-moved', 'version.pipeline.cond.source-moved'],
-  ['C7', 'baked-mismatch', 'version.pipeline.cond.baked-mismatch'],
-  ['C8', 'agree', 'version.pipeline.cond.agree'],
+  ['C1', 'building', 'version.pipeline.cond.building', 'BUILDING'],
+  ['C2', 'fresh-missing', 'version.pipeline.cond.fresh-missing', 'NEED_BUILD'],
+  ['C3', 'build-failed', 'version.pipeline.cond.build-failed', 'BUILD_FAILED'],
+  ['C4', 'baseline-missing', 'version.pipeline.cond.baseline-missing', 'NEED_BUILD'],
+  ['C5', 'stamps-unavailable', 'version.pipeline.cond.stamps-unavailable', 'NEED_BUILD'],
+  ['C6', 'source-moved', 'version.pipeline.cond.source-moved', 'NEED_BUILD'],
+  ['C7', 'baked-mismatch', 'version.pipeline.cond.baked-mismatch', 'NEED_ACTIVATE'],
+  ['C8', 'agree', 'version.pipeline.cond.agree', 'OK'],
 ] as const
 
-/** One chip: `[C-number, condition id, copy key]`. */
-type ChipSpec = readonly [string, string, CopyKey]
+/** One chip: `[C-number, condition id, copy key, target state]`. */
+type ChipSpec = readonly [string, string, CopyKey, RestartSignalState]
 
 /** One instant as a local `YYMMDD.HHMMSS` stamp — the node hash line's
  * freshness signal (display only; an unreadable time simply drops the stamp). */
@@ -194,62 +196,53 @@ function ConfigLane(props: {
   )
 }
 
-/** The five-state star map: `[*]` 每拍整链重判中枢 over five state boxes
- * with constant-gray arrows down to each (非增量跳转 — no state-to-state
- * jumps drawn), current state lit bright with a glow, the rest sunken dark.
- * State colors = the lamp's own tokens (词表 referenced, never redefined). */
-function StarMap(props: {
-  t: Translate
+/** The five-state row: five slim state boxes in ONE flat horizontal line
+ * (相邻叙事 left → right), current state lit bright with a glow, the rest
+ * sunken dark — no hub, no radial arrows (2026-12-29 用户裁定: 「every tick」
+ * 中枢与斜线零信息量、占位大, 撤). Under each box the conditions that lead
+ * to THAT state, each C-number lit in step with its own value — so a lit
+ * subset reads as a lit subset (亮没亮, 一眼可辨). State colors = the lamp's
+ * own tokens (词表 referenced, never redefined). */
+function StateRow(props: {
   state: RestartSignalState
+  chips: readonly ChipSpec[]
+  litOf: (condition: string) => boolean
 }) {
-  const { t, state } = props
-  const boxWidth = 150
-  const gap = 15
-  const total = FIVE_STATES.length * boxWidth + (FIVE_STATES.length - 1) * gap
-  const offsetX = (900 - total) / 2
-  const boxY = 92
-  const boxHeight = 44
+  const { state, chips, litOf } = props
   return (
-    <svg
-      className={css.starSvg}
-      viewBox="0 0 900 150"
-      preserveAspectRatio="xMidYMid meet"
-      role="img"
-      aria-label={t('version.pipeline.states')}
-    >
-      <rect className={css.starHub} x={360} y={4} width={180} height={30} rx={6} />
-      <text className={css.starHubTx} x={450} y={24} textAnchor="middle">{t('version.pipeline.star.hub')}</text>
-      {FIVE_STATES.map((name, index) => {
-        const x = offsetX + index * (boxWidth + gap)
+    <div className={css.stateRow} data-state-row="">
+      {FIVE_STATES.map((name) => {
         const lit = name === state
         return (
-          <g key={name} className={css.starG} data-state={name} data-lit={lit ? 'true' : 'false'}>
-            <line
-              className={css.starArrow}
-              x1={450} y1={34}
-              x2={x + boxWidth / 2} y2={boxY - 4}
-            />
-            <rect
-              className={clsx(css.starBox, lit && css.boxLit)}
-              x={x} y={boxY} width={boxWidth} height={boxHeight} rx={6}
-            />
-            <text
-              className={clsx(css.starText, lit && css.stLit)}
-              x={x + boxWidth / 2} y={boxY + boxHeight / 2 + 4}
-              textAnchor="middle"
-            >
-              {name}
-            </text>
-          </g>
+          <div
+            key={name}
+            className={css.stateCell}
+            data-state={name}
+            data-lit={lit ? 'true' : 'false'}
+          >
+            <span className={clsx(css.stateBox, lit && css.stateBoxLit)}>{name}</span>
+            <span className={css.stateConds}>
+              {chips.filter(([, , , target]) => target === name).map(([id, condition]) => (
+                <i
+                  key={id}
+                  className={css.sCond}
+                  data-state-cond={id}
+                  data-lit={litOf(condition) ? 'true' : 'false'}
+                >
+                  {id}
+                </i>
+              ))}
+            </span>
+          </div>
         )
       })}
-    </svg>
+    </div>
   )
 }
 
-/** The collapsed five-state section: the star map, every condition's legend
- * row lit in step with its chip (图例同步亮暗), and the re-judge note. The
- * chips themselves live at block level, once. */
+/** The collapsed five-state section: the flat state row, every condition's
+ * legend row lit in step with its chip (图例同步亮暗), and the re-judge note.
+ * The chips themselves live at block level, once. */
 function StateDiagram(props: {
   t: Translate
   state: RestartSignalState
@@ -261,7 +254,7 @@ function StateDiagram(props: {
     <details className={css.states}>
       <summary className={css.statesSummary}>{t('version.pipeline.states')}</summary>
       <div className={css.statesBody}>
-        <StarMap t={t} state={state} />
+        <StateRow state={state} chips={chips} litOf={litOf} />
         <div className={css.legend}>
           {chips.map(([id, condition, key]) => {
             const lit = litOf(condition)
