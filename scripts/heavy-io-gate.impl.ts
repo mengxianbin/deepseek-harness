@@ -115,6 +115,7 @@ import {
 import { detectCheckout } from './prepush-typecheck.ts'
 import { recordShard, recordWait, shardEndingOf } from './heavy-io-timeslice.ts'
 import { resolveRegimeThresholds } from './heavy-io-tiers.ts'
+import { SELF_GATING_SCRIPT_PATHS } from './heavy-io-selfgate.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -735,6 +736,14 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
  * bare numerics, and stops at a chain separator. The heuristic prefers
  * under-counting (a miscounted value-flag can only keep a command essential =
  * today's semantics; over-deferring an essential command is the 打回 direction).
+ *
+ * 输入源旗类（driver-tier-admit-1230 · 1227 §二推荐②乙 逐项落码）：已知值旗表扩出
+ * 输入源旗 `--files-from` / `--config-from` —— 其值是**输入清单不是目标位置参**，不
+ * 计数（`--stdin` 为布尔旗，起首 `-` 支已跳过）。旧行为 = 值被误计为位置参、恰因
+ * 巧合捡中 row5（1227 §〇环5 实证「本形恰因这个巧合被 row5 捡到」）；归一后 row5
+ * 回到「真定向扫」语义，输入源形的白日 defer 由行10 档位判（N2 前置）承载 = 判定
+ * 归位、准入结果不变（行10 同批补 `oxlint --files-from` 备选，保裸 oxlint 输入源形
+ * 白日仍 defer）。
  * @param command - Full command string.
  * @param from - Offset to start scanning at (just past the oxlint token).
  * @returns the positional arguments seen (capped at 3 — enough for the ≥2 / ≥1 tests).
@@ -749,7 +758,7 @@ function oxlintPositionals(command: string, from: number): string[] {
       skipNext = false
       continue
     }
-    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from)$/.test(token)) {
+    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from|--files-from|--config-from)$/.test(token)) {
       skipNext = true
       continue
     }
@@ -1184,10 +1193,27 @@ export async function fullScanAdmission(
   command: string,
   env: NodeJS.ProcessEnv,
 ): Promise<AdmissionVerdict | undefined> {
+  return fullScanAdmissionJudged(command, env, nightScopedFormRow(command, env))
+}
+
+/**
+ * 判定序本体（档位判前置 · 判一次，driver-tier-admit-1230 · ②③）：夜跑行的档位判
+ * 结果由调用方一次判好传入 —— `admissionVerdict` 复用同一结果驱动 N2 腿与史录 tier，
+ * 同一命令不二次读矩阵；导出的 2 参 `fullScanAdmission` 是外部（spec/代理）包装，
+ * 自行判一次后进本函数，语义与旧行为逐字一致。
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @param nightRow - 已判好的档位命中行（undefined = 无命中或识别 fail-open）。
+ * @returns a nightly-defer verdict (S1–S4, N1 or N2), or undefined when admission may continue.
+ */
+async function fullScanAdmissionJudged(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  nightRow: string | undefined,
+): Promise<AdmissionVerdict | undefined> {
   const nowMs = fullScanNowMs(env)
   // 丙前置：矩阵 §三 夜跑行先判——白日 defer（N2 信号原字面）；夜窗内命中 = 放行
   // 继续走既有序（S1–S4/N1 对夜窗形原样判定 = 今日语义）。
-  const nightRow = nightScopedFormRow(command, env)
   if (nightRow !== undefined && !inNightlyWindow(nowMs)) {
     return {
       kind: 'nightly',
@@ -1238,7 +1264,10 @@ export const NIGHT_FORM_ROWS: Readonly<Record<string, RegExp>> = {
   // 行10 形态扩（题②乙 · lint-admit-build-1228 · 母单五裁 2026-12-28）：驱动串之外
   // 补叶子输入源形——`run-oxlint.ts --files-from/--stdin` 与裸 `oxlint --stdin`（管道尾）
   // 同属行10「全仓 lint」作业面（输入源旗 = 批量输入语义）；row10 档位语义零改。
-  '10': /lint-chunks\.mjs|run-oxlint\.ts\s+[^\n|&;]*--(?:files-from|stdin)\b|\boxlint\s+--stdin\b/,
+  // 本单补 `oxlint --files-from` 备选（driver-tier-admit-1230 · §二乙 输入源旗归位）：
+  // 位置参计数器不再把 `--files-from` 的值计为目标后，裸 oxlint 输入源形的 N1 row4
+  // 巧合网消失 → 由行10 档位判接住，**白日 defer 结果不变**（信号 N1→N2 = 判定归位）。
+  '10': /lint-chunks\.mjs|run-oxlint\.ts\s+[^\n|&;]*--(?:files-from|stdin)\b|\boxlint\s+--(?:stdin|files-from)\b/,
   '12': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w-])/,
   '13': /run-slow-lane|test:slowlane/,
   '14b': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:lib(?::(?:host|client))?(?![\w-])/,
@@ -1336,6 +1365,52 @@ function nightScopedFormRow(command: string, env: NodeJS.ProcessEnv): string | u
   return undefined
 }
 
+/* ── 驱动形入册判定清单（driver-tier-admit-1230 · 1227 §二推荐②乙「命令先归一到
+ * 脚本身份」逐项落码）──
+ * 判定输入 = **驱动形**（本清单脚本身份命中，边界感知 = heavy-io-selfgate 同款先例）
+ * ∧ **命令形**（NIGHT_FORM_ROWS 矩阵行正则命中）——两者合成档位命中的史录条件，
+ * 不再只看驱动串裸匹配（旧行10 `/lint-chunks\.mjs/` 串匹配只作准入判定面、不作史录面）。
+ * 清单基底 = `SELF_GATING_SCRIPT_PATHS`（heavy-io-selfgate 单源，keep-in-sync 面共用），
+ * 按 `git grep -n "enterHeavyIoGate(" -- 'scripts/*.ts'` 实调补两员：
+ *   · `scripts/restart-signal/build-stamp.ts` —— 第 7 个自闸调用方（selfgate 清单漏册
+ *     面归 #heavy-bareface-gate-1202，本清单按实调补齐；其文件零接触）；
+ *   · `lint-chunks.mjs` —— 全仓 lint 三片驱动（未入库形在 `.tmp/`，毕业面归
+ *     #test-lint-granularity-1214；名字唯一 → 任意路径拼法同判，见下）。
+ * 语义边界：清单只定「这条史录是不是驱动形」（史录面 = acquire/defer 两态 tier 字段），
+ * ⛔ 不参与准入判定 —— N2/S1–S4/N1 判定语义、带数值、票口全部零动。 */
+export const DRIVER_FORM_REGISTRY: readonly string[] = [
+  ...SELF_GATING_SCRIPT_PATHS,
+  'scripts/restart-signal/build-stamp.ts',
+  'lint-chunks.mjs',
+]
+
+function escapeRegExpLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 名字唯一、无同名他物的驱动：任意路径拼法同判（`.tmp/lint-chunks.mjs` 未入库形）。 */
+const DRIVER_FORM_ANY_PATH: readonly RegExp[] = [/lint-chunks\.mjs/]
+
+/** 边界感知匹配（selfgate 同款字符类）：`scripts/x.ts` 与裸 `x.ts` 两种拼法都入判。 */
+const DRIVER_FORM_MATCHERS: readonly RegExp[] = DRIVER_FORM_REGISTRY.flatMap((path) => {
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  const names = base === path ? [path] : [path, base]
+  return names.map(
+    name => new RegExp(`(?:^|[\\s"'(\`])${escapeRegExpLiteral(name)}(?:\\s|$|["'\`])`, 'u'),
+  )
+})
+
+/**
+ * 驱动形判定：命令是否调用入册驱动脚本（驱动形入册判定清单命中）。
+ * 用途 = 档位命中的史录面（acquire/defer 两态 tier 字段的驱动形条件）；⛔ 不参与准入判定。
+ * @param command - The gated command string.
+ * @returns true when the command invokes a registered driver script.
+ */
+export function isDriverFormCommand(command: string): boolean {
+  return DRIVER_FORM_MATCHERS.some(pattern => pattern.test(command))
+    || DRIVER_FORM_ANY_PATH.some(pattern => pattern.test(command))
+}
+
 /**
  * Observation-only snapshot of the lock holder a passthrough jumps past.
  * This is a logging input, not a gate decision: it never influences whether the
@@ -1354,13 +1429,40 @@ async function holderCommandForAudit(env: NodeJS.ProcessEnv): Promise<string> {
 }
 
 /** What admission does with one command, judged without side effects. */
-type AdmissionVerdict =
+export type AdmissionVerdict =
   | { readonly kind: 'ci' }
   | { readonly kind: 'off' }
   | { readonly kind: 'held' }
   | { readonly kind: 'refused'; readonly detail: string }
   | { readonly kind: 'nightly'; readonly signal: string; readonly detail: string }
   | { readonly kind: 'queue' }
+
+/**
+ * 单次 admission 判定的产物（admission 判一次 · driver-tier-admit-1230 · ③）：
+ * 判定结论 + 档位判命中行 —— 一次判定贯穿该腿，acquire/defer 两态史录共用同一结果。
+ */
+export interface JudgedAdmission {
+  /** 判定结论（既有 AdmissionVerdict 语义零改）。 */
+  readonly verdict: AdmissionVerdict
+  /**
+   * 档位判命中的矩阵行号（驱动形 ∧ 行命中才非空，见 `tierRecordOf`）；
+   * 判定发生在 acquire 之前（enterHeavyIoGate 先判后锁）。
+   */
+  readonly tier: string | undefined
+}
+
+/**
+ * 档位命中的史录值（档位判前置的落史面）：驱动形（入册清单）∧ 矩阵行命中 → 行号；
+ * 其余一律 undefined（不落 tier 字段 = 非驱动形/无命中行的历史行逐字节不变）。
+ * ⛔ 只作史录，不参与准入判定。
+ * @param command - The gated command string.
+ * @param nightRow - 已判好的档位命中矩阵行（undefined = 无命中 / 识别 fail-open）。
+ * @returns the tier field value, or undefined when no driver-form tier hit exists.
+ */
+function tierRecordOf(command: string, nightRow: string | undefined): string | undefined {
+  if (nightRow === undefined) return undefined
+  return isDriverFormCommand(command) ? nightRow : undefined
+}
 
 /**
  * Judge admission for one command — the single source used both by
@@ -1371,13 +1473,18 @@ type AdmissionVerdict =
  * frozen (heavy-freeze-1130); the full-scan insert only sits between the
  * full-cold ticket and the passthroughs, leaving their relative order intact.
  * No history writes and no throws: callers render the verdict.
+ *
+ * 判一次 + 档位判前置（driver-tier-admit-1230 · ②③）：本函数是**单点判定** ——
+ * 矩阵行的档位判在此判一次，结果随 `JudgedAdmission` 一并带出：N2 腿复用同一结果
+ * （不二次读矩阵），acquire/defer 两态史录的 tier 字段也取自这一判。返回值从裸
+ * verdict 升为 `{ verdict, tier }`，判定顺序与各 kind 语义逐字零改。
  * @param command - The command string to judge.
  * @param env - Environment supplying CI / ticket / passthrough settings.
- * @returns the verdict with the ticket detail when refused.
+ * @returns the judged admission (verdict + tier hit) with the ticket detail when refused.
  */
-async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
+async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promise<JudgedAdmission> {
   // CI = 授权环境：全量检查是 CI 本职，一律透传（token 不适用）。
-  if (env.CI === 'true') return { kind: 'ci' }
+  if (env.CI === 'true') return { verdict: { kind: 'ci' }, tier: undefined }
   // 三级准入（fullcheck-token 2026-11-14 → 短效硬切 2026-11-27
   // fullcheck-token-short-1127）：全-冷命令 default-deny——排队前拒绝（不是
   // 排队），history 留 refused 行供审计。授权载体 = 短效 ticket 文件
@@ -1388,16 +1495,19 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
   // 合法嵌套不受影响（ticket 文件全机同落点，子树各查各的仍同证）。
   if (isFullColdCommand(command)) {
     const ticket = await fullcheckTicketStatus(env)
-    if (!ticket.ok) return { kind: 'refused', detail: ticket.detail }
+    if (!ticket.ok) return { verdict: { kind: 'refused', detail: ticket.detail }, tier: undefined }
   }
+  // 档位判前置（driver-tier-admit-1230 · ②）：矩阵行在本点判一次 —— 早于任何
+  // acquire（enterHeavyIoGate 先判后锁），结果同时喂 N2 腿与史录 tier（判一次）。
+  const nightRow = nightScopedFormRow(command, env)
   // full-scan admission（heavyio-admit-gate-1214 · 母判据 §十一 S1–S4）：内容
   // 准入同样置于 off/held 透传之前——与全-冷同款教训（leaked bypass env ≠
   // 授权）。冻结三件的相对序不变，此处只在全-冷与透传之间插入一节。
-  const scan = await fullScanAdmission(command, env)
-  if (scan !== undefined) return scan
+  const scan = await fullScanAdmissionJudged(command, env, nightRow)
+  if (scan !== undefined) return { verdict: scan, tier: tierRecordOf(command, nightRow) }
   const reason = passthroughReason(env)
-  if (reason !== undefined) return { kind: reason }
-  return { kind: 'queue' }
+  if (reason !== undefined) return { verdict: { kind: reason }, tier: undefined }
+  return { verdict: { kind: 'queue' }, tier: tierRecordOf(command, nightRow) }
 }
 
 /**
@@ -1423,11 +1533,11 @@ const freezeLegacyPlaintextLogged = new Set<string>()
  * order and is recorded once as `freeze-pass`.
  * @param command - The command string about to be admitted.
  * @param env - Environment supplying state / token / history / poll settings.
- * @returns the ordinary admission verdict once frozen state no longer applies.
+ * @returns the ordinary judged admission (verdict + tier hit) once frozen state no longer applies.
  * @throws On hold timeout: `heavy-io-gate:`-prefixed message (exit 2 on the
  *   CLI paths, propagates non-zero in-process) — never a silent success.
  */
-async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
+async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Promise<JudgedAdmission> {
   const history = historyFile(env)
   const stateFile = freezeStatePath(env)
   const startedAt = Date.now()
@@ -1527,6 +1637,13 @@ export interface HeavyIoLease {
 export interface HeavyIoGateOptions extends HeavyIoAcquireOptions {
   /** Stream id for fair-queue rotation (default: this process). */
   readonly streamId?: string
+  /**
+   * 已判一次的 admission 结果（admission 判一次 · driver-tier-admit-1230 · ③）：
+   * 包装形 `main` 在 stage-chain 决策点已对同一命令判过一次，带进来 = 本腿沿用
+   * 那次判定、不再二判（一次判定贯穿该腿）；缺省 = 本函数内判一次（self-gate 直调形）。
+   * 两种形都先判后锁 —— 判定恒发生在 acquire 之前。
+   */
+  readonly preAdjudged?: JudgedAdmission
 }
 
 /**
@@ -1549,7 +1666,11 @@ export async function enterHeavyIoGate(
   env: NodeJS.ProcessEnv = process.env,
   options: HeavyIoGateOptions = {},
 ): Promise<HeavyIoLease | undefined> {
-  const verdict = await freezeAwareAdmission(command, env)
+  // admission 判一次（driver-tier-admit-1230 · ③）：preAdjudged 在场 = 本腿沿用
+  // main 入口那次判定（不二判）；缺省 = 在此判一次。两形都先判后锁 —— 判定恒在
+  // acquire 之前（档位判前置 · ②），tier 结果随判定带出、供 defer/acquire 两态史录。
+  const judged = options.preAdjudged ?? await freezeAwareAdmission(command, env)
+  const verdict = judged.verdict
   if (verdict.kind === 'ci') {
     recordHistory(historyFile(env), 'passthrough', command, {
       reason: 'ci',
@@ -1586,6 +1707,8 @@ export async function enterHeavyIoGate(
       signal: verdict.signal,
       detail: verdict.detail,
       queue,
+      // 档位命中随 defer 落史（驱动形 ∧ 行命中才带；判定在 acquire 前已一次判好）。
+      ...(judged.tier !== undefined ? { tier: judged.tier } : {}),
     })
     throw new Error(
       `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
@@ -1608,7 +1731,7 @@ export async function enterHeavyIoGate(
   // P1/P2 计量与票粒度（heavy-io-timeslice-1220）：一任务一票，pid 仅兜底。
   const streamId = resolveStreamId(env, options)
   const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
-  await waitForHeavyIoLock(directory, command, env, options)
+  await waitForHeavyIoLock(directory, command, env, options, judged.tier)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
   // Admission nudge (heavy-io-stage-split-1129 · one-shot, zero timers): a
   // broad command that no channel declared. Advice only — the job has already
@@ -1686,7 +1809,8 @@ export async function enterHeavyIoGate(
       // 预算尽：本片随 relinquish 记账（正常收口）→ 回队尾重新排队。
       await relinquish('正常收口')
       currentCommand = nextCommand
-      await waitForHeavyIoLock(directory, nextCommand, env, options)
+      // 同腿复用入口那次档位判（一次判定贯穿该腿 —— 不二次判、tier 随腿带过）。
+      await waitForHeavyIoLock(directory, nextCommand, env, options, judged.tier)
       if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
       acquiredAt = Date.now()
       quantumStartedAt = acquiredAt
@@ -1713,6 +1837,9 @@ async function waitForHeavyIoLock(
   command: string,
   env: NodeJS.ProcessEnv,
   options: HeavyIoGateOptions = {},
+  // 档位判命中行（入口一次判定的产物，随腿带入）：acquire 行的 tier 字段 =
+  // 判定发生在 acquire 之前的落史证明（档位判前置 · driver-tier-admit-1230 · ②）。
+  tier: string | undefined = undefined,
 ): Promise<number> {
   const history = historyFile(env)
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
@@ -1772,7 +1899,7 @@ async function waitForHeavyIoLock(
       // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单轮排队
       // = 一次登记→拿锁（startedAt 落在 registerQueueEntry 之后）。
       recordWait(env, { streamId, command, waitMs: Date.now() - startedAt })
-      recordHistory(history, 'acquire', command)
+      recordHistory(history, 'acquire', command, tier !== undefined ? { tier } : {})
       return startedAt
     }
     // Observation pre-read: breakStaleHeavyIoLock answers only yes/no (its
@@ -2070,20 +2197,24 @@ export async function main(): Promise<void> {
   // full-cold refusal (judged here, before any expansion — expansion can never
   // weaken admission: no escape hatch). The freeze layer wraps this judgment:
   // a hold timeout surfaces here as the same stackless exit 2 the refusal uses.
-  let verdict: AdmissionVerdict
+  // admission 判一次（driver-tier-admit-1230 · ③）：这里就是本腿的**单点判定** ——
+  // 结果直接传给 enterHeavyIoGate（preAdjudged），包装形不再二判（旧行为 = main 判
+  // 一次 + enter 再判一次 = 同命令双判）；staged 链各段 leader 进闸时判各自的段命令
+  // （异命令 = 各判一次，非重复）。
+  let judged: JudgedAdmission
   try {
-    verdict = await freezeAwareAdmission(command, process.env)
+    judged = await freezeAwareAdmission(command, process.env)
   } catch (error) {
     process.stderr.write(`${(error as Error).message}\n`)
     process.exit(2)
   }
-  if (plan.stages.length > 0 && verdict.kind === 'queue') {
+  if (plan.stages.length > 0 && judged.verdict.kind === 'queue') {
     await runStagedMain(plan, command)
     return
   }
   let lease: HeavyIoLease | undefined
   try {
-    lease = await enterHeavyIoGate(command, process.env, { declared: plan.declared })
+    lease = await enterHeavyIoGate(command, process.env, { declared: plan.declared, preAdjudged: judged })
   } catch (error) {
     // Full-cold refusal (and any enter failure): print the message without a
     // stack dump and exit 2 — the queue was never entered.

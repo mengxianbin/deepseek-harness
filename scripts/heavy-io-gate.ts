@@ -75,6 +75,8 @@ export const {
   dutyMatrixPath,
   dutyMatrixNightRows,
   enterHeavyIoGate,
+  DRIVER_FORM_REGISTRY,
+  isDriverFormCommand,
 } = target
 
 export type {
@@ -83,6 +85,8 @@ export type {
   FullScanForm,
   HeavyIoLease,
   HeavyIoGateOptions,
+  AdmissionVerdict,
+  JudgedAdmission,
 } from './heavy-io-gate.impl.ts'
 
 // CLI 入口（与 impl 原守卫同形）：argv[1] = 本代理时跑主实现的 main（impl 自身

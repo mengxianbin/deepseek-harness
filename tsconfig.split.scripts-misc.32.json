@@ -58,6 +58,7 @@
     "scripts/heavy-io-face.spec.ts",
     "scripts/heavy-io-selfgate.spec.ts",
     "scripts/heavy-io-selfgate.ts",
+    "scripts/heavy-io-driver-admit.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "scripts/typecheck-split.ts",
     "website/.vitepress/theme/css.d.ts",
