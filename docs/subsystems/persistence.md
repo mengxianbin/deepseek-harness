@@ -461,6 +461,34 @@ abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<S
  * @returns one snapshot per stored session.
  */
 abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+/**
+ * Read one stored session's overwritable sidecar state (`state.json` in the
+ * session directory) without opening its event log.
+ *
+ * Absence is a normal result: a session whose state file does not exist —
+ * every session written before sidecar state existed — reads as
+ * `undefined`, and its state comes from the transcript fold instead.
+ * @param id - the stored session to observe.
+ * @param options - optional cancellation.
+ * @returns the frozen state, or `undefined` when the session or its state file is absent.
+ * @throws {SessionFormatUnsupportedError} when the file carries a state version this build does not read.
+ * @throws {SessionPersistenceCorruptionError} when the file fails the state schema.
+ */
+async readState(id: SessionId, options?: SessionPersistenceStateOptions): Promise<SessionStateFile | undefined>
+
+/**
+ * Replace one stored session's overwritable sidecar state in one atomic
+ * step, creating the session directory when it is absent. Each call
+ * replaces the whole file: callers serialize per session, because an
+ * interleaved writer's update is lost.
+ * @param id - the stored session whose state is replaced.
+ * @param state - the complete next state; it must carry {@link SESSION_STATE_VERSION}.
+ * @param options - optional cancellation.
+ * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+ * @throws {TypeError} when `state` fails the schema or is not losslessly JSON-serializable.
+ */
+async writeState(id: SessionId, state: SessionStateFile, options?: SessionPersistenceStateOptions): Promise<void>
 ```
 
 Types: [SessionId](core.md)
