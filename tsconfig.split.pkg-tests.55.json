@@ -51,7 +51,8 @@
     "scripts/parallelism.ts",
     "packages/experimental/client-ui-claude-code-mods/src/index.ts",
     "packages/experimental/session-inspector/src/index.ts",
-    "packages/session/message-quotes/src/index.ts"
+    "packages/session/message-quotes/src/index.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

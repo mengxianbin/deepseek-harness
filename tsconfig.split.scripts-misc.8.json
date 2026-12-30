@@ -66,7 +66,8 @@
     "scripts/heavy-io-gate.ts",
     "scripts/heavy-io-queue.ts",
     "scripts/heavy-io-tiers.ts",
-    "scripts/prepush-typecheck.ts"
+    "scripts/prepush-typecheck.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

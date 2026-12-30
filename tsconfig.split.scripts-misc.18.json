@@ -58,7 +58,8 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/gen-module-graph.ts",
     "scripts/package-dependency-policy.ts",
-    "scripts/package-source-uses.worker.ts"
+    "scripts/package-source-uses.worker.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
