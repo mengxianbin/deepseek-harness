@@ -9,6 +9,8 @@ import type {
   AskUserQuestionAnswer, AskUserQuestionAnswerAttachmentSource, AskUserQuestionItem, UserQuestionState,
 } from '@deepseek-ai/dsh-user-questions/types'
 import type { createQuestionDraftStore } from '../draft-store.ts'
+// Input-level audit marker (input-action-audit-1230): the submit-attempt seat.
+import { recordInputAuditEvent } from '@deepseek-ai/dsh-client-ui-primitives'
 
 declare module '@deepseek-ai/dsh-client-ui-session/client' {
   interface SessionPendingInteractionMap {
@@ -402,6 +404,11 @@ export class PendingQuestion {
    *   follows carries the attachments to the model either way.
    */
   answer(answer: QuestionAnswer, sources?: readonly AskUserQuestionAnswerAttachmentSource[]): Promise<void> {
+    // Input-level audit marker (input-action-audit-1230): record the submit
+    // attempt at the function entry — every answer path (waterfall, continued
+    // RPC, card, plain-send divert) funnels through here. Read-only: the
+    // marker never touches the returned promise or the settlement itself.
+    recordInputAuditEvent({ kind: 'send-attempt', source: 'card' })
     const waterfall = this.#waterfall
     if (waterfall !== undefined) {
       return settlePendingComposer(() => { waterfall.resolve(answer) }, 'pending question settlement failed')

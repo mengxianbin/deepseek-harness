@@ -141,3 +141,12 @@ export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './Quo
 export { formatQuoteText } from './markdown/quote-text.ts'
 
 export type { MarkdownMenuTarget } from './markdown/MarkdownDelegate.tsx'
+
+export {
+  INPUT_AUDIT_BATCH_PATH, classifyAuditKey, describeAuditTarget, installInputAudit,
+  inputAuditQueueSnapshot, recordInputAuditEvent, resetInputAuditForTest, takeInputAuditEventsForTest,
+} from './input-audit.ts'
+export type {
+  AuditKeyClass, AuditTargetDescriptor, CompositionPhase, InputAuditEvent, InputAuditEventInput,
+  InputAuditKind, InputAuditQueueSnapshot, InputAuditTransport, PageAuditState,
+} from './input-audit.ts'

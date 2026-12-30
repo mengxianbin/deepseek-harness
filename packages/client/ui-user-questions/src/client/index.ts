@@ -39,6 +39,7 @@ import type { UserQuestionPanels } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { composerEnterDisplay, composerEnterGestures, type ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
+import { installInputAudit, recordInputAuditEvent } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import {
   createWaterfallRequest, PendingQuestion,
@@ -413,6 +414,20 @@ function assemblePlainAnswer(
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-user-questions: dictionaries')
+  // Input-level audit (input-action-audit-1230): the read-only pre-send action
+  // sampler observes the whole document; this plugin owns the ask answer
+  // paths — the surface the audit blind spot was born on — so it carries the
+  // mount. The disposer rides the plugin lifetime.
+  ctx.effect(
+    () => {
+      // Node-environment suites (browser-plugin) apply this plugin without a
+      // DOM; the sampler is a browser-only surface, so there is nothing to
+      // install and the effect simply resolves to no disposer.
+      if (typeof document === 'undefined') return
+      return installInputAudit(document)
+    },
+    'ui-user-questions: input audit',
+  )
   // The answer field consumes the shared composer gesture pair; its advance
   // row joins the shortcut reference from the same bindings, so the panel
   // shows what the keys actually do instead of leaving them to experiment.
@@ -546,6 +561,10 @@ export function apply(ctx: ClientContext): void {
         // these parts on its own face, so putting them on the reply too would
         // admit them a second time — duplicate attachments on one message.
         const { answer, sources } = assemblePlainAnswer(row.questions, text, attachments)
+        // Input-level audit marker (input-action-audit-1230): the parked
+        // settle submits through the Remote directly, bypassing
+        // PendingQuestion.answer — record this attempt too (read-only).
+        recordInputAuditEvent({ kind: 'send-attempt', source: 'parked', sessionId })
         const result = await ctx.remote.userQuestions.answer(sessionId, row.callId, answer, sources)
         return result.ok
       } catch {
