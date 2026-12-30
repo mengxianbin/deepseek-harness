@@ -422,8 +422,8 @@ export function apply(ctx: ClientContext): void {
     () => {
       // Node-environment suites (browser-plugin) apply this plugin without a
       // DOM; the sampler is a browser-only surface, so there is nothing to
-      // install and the effect simply resolves to no disposer.
-      if (typeof document === 'undefined') return
+      // install and the effect resolves to a no-op disposer.
+      if (typeof document === 'undefined') return () => undefined
       return installInputAudit(document)
     },
     'ui-user-questions: input audit',
