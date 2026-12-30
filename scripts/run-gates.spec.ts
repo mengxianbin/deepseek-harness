@@ -13,6 +13,7 @@ import {
   runGate,
   runGateWithRetry,
   runGates,
+  shouldWrapRawLeaf,
   taskkillArgs,
   type Gate,
   type GateResult,
@@ -300,7 +301,12 @@ describe('gate graph validation', () => {
       'tsx scripts/heavy-io-gate.ts "npm run build:bench && npm run build:web && npm run test:bench:built"',
     )
     expect(scripts['build:bench']).toBe(
-      'npm run build:native-system && npm run build:lib && tsdown --config-loader native --config benchmarks/tsdown.config.ts',
+      // heavy-bareface-gate-1202 (2026-12-30): the benchmark tsdown leg was the
+      // last raw command of this chain — wrapped mid-chain (not entry-wrapped:
+      // no whole-run hold, each leg keeps its own bounded slice) so the face
+      // journals per leg; the two leading legs already gate through the
+      // build-stamp runner / their own keys.
+      'npm run build:native-system && npm run build:lib && tsx scripts/heavy-io-gate.ts "tsdown --config-loader native --config benchmarks/tsdown.config.ts"',
     )
     expect(scripts['build:native-system']).toBe('tsx native/system/scripts/build.ts --host-addon-only')
     expect(scripts['test:bench:built']).toBe('tsx scripts/heavy-io-gate.ts "tsx scripts/run-bench-suite.ts"')
@@ -1639,5 +1645,37 @@ describe('Windows tree termination', () => {
 
   it('terminates the root alone when no descendant was captured', () => {
     expect(taskkillArgs(100, [])).toEqual([['/PID', '100', '/T', '/F']])
+  })
+})
+
+describe('raw-leaf gate wrap (heavy-bareface-gate-1202 分片裁定)', () => {
+  const leaf = (displayCommand: string): Gate => ({
+    id: 'fixture',
+    label: displayCommand,
+    displayCommand,
+    command: 'unused',
+    args: [],
+  })
+
+  it('wraps raw pnpm tool runs through the gate CLI', () => {
+    expect(shouldWrapRawLeaf(leaf('pnpm exec vitest run'))).toBe(true)
+    expect(shouldWrapRawLeaf(leaf('pnpm exec tsx scripts/run-ci-bench.ts'))).toBe(true)
+    expect(shouldWrapRawLeaf(leaf('pnpm --filter @deepseek-ai/dsh-desktop exec install-electron'))).toBe(true)
+  })
+
+  it('defers package-script lines to their key, self-gating scripts to their own lease', () => {
+    // run 形包外层会把键的 stage 展开压成单持 → 必须让键自己闸。
+    expect(shouldWrapRawLeaf(leaf('pnpm run test'))).toBe(false)
+    expect(shouldWrapRawLeaf(leaf('DSH_SNAPSHOT=replay pnpm run test:web:built'))).toBe(false)
+    expect(shouldWrapRawLeaf(leaf('npm run build:bench && npm run build:web'))).toBe(false)
+    // 自闸脚本 = 量子换手持锁方（lib-shard-1209），外层单持会冻结插队窗口。
+    expect(
+      shouldWrapRawLeaf(leaf('pnpm exec tsx scripts/compile-referenced-projects.ts host-contracts')),
+    ).toBe(false)
+  })
+
+  it('leaves non-pnpm-family lines (test fixtures, foreign invokers) alone', () => {
+    expect(shouldWrapRawLeaf(leaf('run fixture'))).toBe(false)
+    expect(shouldWrapRawLeaf(leaf('node -e setInterval(() => {}, 1000)'))).toBe(false)
   })
 })

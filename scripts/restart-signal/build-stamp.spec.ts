@@ -17,6 +17,14 @@ import { combineVersionHash } from './version-label.ts'
 
 const temporary: string[] = []
 const originalLabelHome = process.env.DSH_BUILD_STAMP_DSH_HOME
+// heavy-bareface-gate-1202: the runner now takes the heavy-IO lock around each
+// raw segment — isolate lock / history / die-log per test so a stamp case never
+// contends with a real holder or writes this machine's gate account.
+const originalGateEnv = {
+  DSH_HEAVY_IO_LOCK_DIR: process.env.DSH_HEAVY_IO_LOCK_DIR,
+  DSH_HEAVY_IO_HISTORY: process.env.DSH_HEAVY_IO_HISTORY,
+  DSH_HEAVY_IO_DIELOG: process.env.DSH_HEAVY_IO_DIELOG,
+}
 
 // E案生效版本: the opening step's label capture scans the linked cohort in the
 // pinned data home — isolate it per test (the seam build-stamp documents), so
@@ -25,11 +33,20 @@ const originalLabelHome = process.env.DSH_BUILD_STAMP_DSH_HOME
 beforeEach(() => {
   process.env.DSH_BUILD_STAMP_DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-build-stamp-home-'))
   temporary.push(process.env.DSH_BUILD_STAMP_DSH_HOME)
+  const gateHome = mkdtempSync(join(tmpdir(), 'dsh-build-stamp-gate-'))
+  temporary.push(gateHome)
+  process.env.DSH_HEAVY_IO_LOCK_DIR = gateHome
+  process.env.DSH_HEAVY_IO_HISTORY = join(gateHome, 'history.log')
+  process.env.DSH_HEAVY_IO_DIELOG = join(gateHome, 'die.log')
 })
 
 afterEach(() => {
   if (originalLabelHome === undefined) Reflect.deleteProperty(process.env, 'DSH_BUILD_STAMP_DSH_HOME')
   else process.env.DSH_BUILD_STAMP_DSH_HOME = originalLabelHome
+  for (const [key, value] of Object.entries(originalGateEnv)) {
+    if (value === undefined) Reflect.deleteProperty(process.env, key)
+    else process.env[key] = value
+  }
   for (const root of temporary.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 

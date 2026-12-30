@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { fileURLToPath } from 'node:url'
 import { parseBenchPhase } from './bench-phase.ts'
 import { CLIENT_BUILD_PROFILE_SELECTOR } from './client-build-environment.ts'
 import { COVERAGE_EXEMPT_ENV, coverageExemptHeavySuites } from './coverage-exempt.ts'
@@ -16,6 +17,7 @@ import { COVERAGE_PARTITIONS_ENV, COVERAGE_SHARD_ENV, parseCoveragePartitionCoun
 import { killAuditRef, memorySnapshot, recordDie } from './die-log.ts'
 import { LOCAL_TEST_PARALLELISM_CAP, defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { pnpmInvocation } from './pnpm-invocation.ts'
+import { isSelfGatingCommand } from './heavy-io-selfgate.ts'
 
 /** A named aggregate exposed by the gate runner. */
 export type Mode =
@@ -1403,6 +1405,58 @@ function gateFailed(state: GateState | undefined): boolean {
   return state === 'failed' || state === 'skipped'
 }
 
+const GATE_SCRIPT_PATH = fileURLToPath(new URL('./heavy-io-gate.ts', import.meta.url))
+const TSX_CLI_PATH = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url))
+
+/**
+ * Drop leading `VAR=value ` assignments so the invoker verb is visible; the
+ * gate CLI re-applies them (splitEnvAssignments) when it runs the inner.
+ * @param command - Leaf display command.
+ * @returns The command without its env-assignment prefix.
+ */
+function stripEnvPrefixes(command: string): string {
+  return command.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/u, '')
+}
+
+/**
+ * Whether this leaf spawns through the heavy-io gate (heavy-bareface-gate-1202
+ * 分片裁定, ask q-heavy-bareface 2026-12-30): raw `pnpm exec …` / `pnpm --filter
+ * … exec …` tool runs have no package key owning their gating, so the leaf
+ * itself takes one bounded lock hold — the gate then applies admission, the
+ * sidecar stage table (per-stage split where declared) and CI/off/held
+ * passthrough exactly as for a package-key wrapper. Three shapes stay
+ * unwrapped: a `pnpm|npm|yarn … run <key>` line defers to that key's own
+ * gate (wrapping it would hold the outer lock across the key's staged run and
+ * defeat stage expansion), a self-gating script owns its lease with quantum
+ * handoffs (heavy-io-selfgate.ts), and a non-pnpm-family line is a test
+ * fixture or a foreign invoker the key layer does not claim.
+ * @param gate - Leaf about to spawn.
+ * @returns Whether to route the leaf through the gate CLI.
+ */
+export function shouldWrapRawLeaf(gate: Gate): boolean {
+  const bare = stripEnvPrefixes(gate.displayCommand)
+  if (!/^(?:npm|pnpm|yarn)\s/u.test(bare)) return false
+  const afterInvoker = bare.replace(/^(?:npm|pnpm|yarn)\s+(?:--\S+\s+)*/u, '')
+  if (/^run\s/u.test(afterInvoker)) return false
+  if (isSelfGatingCommand(bare)) return false
+  return true
+}
+
+/**
+ * The spawn coordinates for one leaf: unchanged unless the raw-leaf wrap
+ * applies, in which case the gate CLI runs the display command as its inner
+ * (leading `pnpm exec ` dropped so sidecar stage patterns written against the
+ * bare tool form still match; `pnpm --filter … exec …` keeps the full line
+ * because the filter scopes the invocation).
+ * @param gate - Leaf about to spawn.
+ * @returns Command and argv for `spawn`.
+ */
+function leafInvocation(gate: Gate): { command: string; args: string[] } {
+  if (!shouldWrapRawLeaf(gate)) return { command: gate.command, args: gate.args }
+  const inner = gate.displayCommand.replace(/^pnpm exec\s+/u, '')
+  return { command: process.execPath, args: [TSX_CLI_PATH, GATE_SCRIPT_PATH, inner] }
+}
+
 /**
  * Execute one gate through the real shell-free child-process boundary.
  * @param gate - command and scheduler environment to execute.
@@ -1428,7 +1482,8 @@ export async function runGate(gate: Gate, signal?: AbortSignal): Promise<GateRes
     exitCode: number | null
     signalCode: NodeJS.Signals | null
   }>((resolveExit) => {
-    const child = spawn(gate.command, gate.args, {
+    const invocation = leafInvocation(gate)
+    const child = spawn(invocation.command, invocation.args, {
       cwd: root,
       env: { ...process.env, ...gate.env },
       stdio: ['pipe', 'pipe', 'pipe'],

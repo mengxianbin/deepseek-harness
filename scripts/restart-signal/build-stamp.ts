@@ -40,6 +40,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, parse, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { enterHeavyIoGate } from '../heavy-io-gate.ts'
+import { isSelfGatingCommand } from '../heavy-io-selfgate.ts'
 import {
   type BuildFace,
   currentToolchain,
@@ -306,13 +308,74 @@ function parseRunArguments(args: readonly string[]): RunArguments {
   return { faces: parseFaces(values.faces), root: values.root, command: command }
 }
 
-function runChild(command: string, environment: NodeJS.ProcessEnv): number {
-  const result = spawnSync(command, { shell: true, stdio: 'inherit', env: environment })
-  if (result.error !== undefined) throw result.error
-  return result.status ?? 1
+/**
+ * Split a stamped chain into execution segments (heavy-bareface-gate-1202).
+ * Only `&&` chains split — `||`, `;`, `|` change execution semantics, so a
+ * command carrying them stays one segment (gated whole) instead of being
+ * reinterpreted as a sequence.
+ * @param command - Shell chain handed to the runner.
+ * @returns Ordered segments, empty-command filtered.
+ */
+function executionSegments(command: string): string[] {
+  if (/(?:\|\||[;|])/u.test(command)) return [command]
+  return command
+    .split(/\s+&&\s+/u)
+    .map(segment => segment.trim())
+    .filter(segment => segment !== '')
 }
 
-function main(args: readonly string[]): number {
+/**
+ * Whether this segment takes the machine-wide heavy-IO lock around its spawn.
+ *
+ * 分片裁定（ask q-heavy-bareface 2026-12-30「统一是统一分片」）: each segment =
+ * one bounded hold with a release→re-queue window between segments, never one
+ * hold over the whole chain. Two shapes stay unwrapped on purpose:
+ * - a package-script invocation (`npm|pnpm|yarn … run <key>`) defers the gate
+ *   decision to that key — wrapping it would span the key's own staged run
+ *   under one outer hold and defeat the sidecar stage expansion;
+ * - a self-gating script (heavy-io-selfgate.ts) owns its lease, per quantum
+ *   with handoffs (lib-shard-1209); an outer hold would freeze those windows.
+ * @param segment - One execution segment.
+ * @returns Whether the segment is spawned under its own gate lease.
+ */
+function gateSegment(segment: string): boolean {
+  if (isSelfGatingCommand(segment)) return false
+  if (/^(?:npm|pnpm|yarn)\s+(?:--\S+\s+)*(?:run\s+)/u.test(segment)) return false
+  return true
+}
+
+/**
+ * Execute the chain segment by segment, each raw segment under its own
+ * heavy-IO lease. `process.env` is the lease sink so a hold marks
+ * `DSH_HEAVY_IO_HELD=1` for the segment's children (nested wrappers pass
+ * through) and the release restores it before the next segment queues —
+ * the same in-process sink contract typecheck-split / compile-referenced
+ * projects use. Exit semantics match `A && B && C`: the first non-zero
+ * segment stops the chain and becomes the runner's exit code (which drives
+ * the failed-stamp path in `main` unchanged).
+ * @param command - Shell chain handed to the runner.
+ * @param environment - Stamped child environment (STAMP_ACTIVE / version label).
+ * @returns The chain's exit code.
+ */
+async function runChild(command: string, environment: NodeJS.ProcessEnv): Promise<number> {
+  for (const segment of executionSegments(command)) {
+    const lease = gateSegment(segment) ? await enterHeavyIoGate(segment, process.env) : undefined
+    try {
+      // Env rebuilt per segment: a hold set on process.env after the lease was
+      // taken must reach this spawn (absent keys in `environment` do not
+      // override), so in-segment gate wrappers see HELD and pass through.
+      const result = spawnSync(segment, { shell: true, stdio: 'inherit', env: { ...process.env, ...environment } })
+      if (result.error !== undefined) throw result.error
+      const status = result.status ?? 1
+      if (status !== 0) return status
+    } finally {
+      await lease?.release('正常收口')
+    }
+  }
+  return 0
+}
+
+async function main(args: readonly string[]): Promise<number> {
   const parsed = parseRunArguments(args)
   if (stampActive()) return runChild(parsed.command, process.env)
   const root = parsed.root ?? repositoryRoot(process.cwd())
@@ -323,7 +386,7 @@ function main(args: readonly string[]): number {
     throw new Error(`restart-signal: --faces auto found no owning face for ${process.cwd()}; the package is not in either face set`)
   }
   const versionLabel = beginBuild(root, faces)
-  const code = runChild(parsed.command, {
+  const code = await runChild(parsed.command, {
     ...process.env,
     [STAMP_ACTIVE_ENV]: '1',
     // E案生效版本: hand this build's frozen label to its own children — the
@@ -357,7 +420,7 @@ function main(args: readonly string[]): number {
 
 if (import.meta.main) {
   try {
-    process.exitCode = main(process.argv.slice(2))
+    process.exitCode = await main(process.argv.slice(2))
   } catch (error) {
     process.stderr.write(`restart-signal: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 1
