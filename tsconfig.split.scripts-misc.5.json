@@ -59,7 +59,8 @@
     "packages/session/message-quotes/src/index.ts",
     "scripts/project-doc-site.ts",
     "scripts/heavy-io-timeslice.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-gate.impl.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -73,7 +73,8 @@
     "scripts/package-source-uses.worker.ts",
     "scripts/workspace-package-globs.ts",
     "scripts/heavy-io-timeslice.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-gate.impl.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

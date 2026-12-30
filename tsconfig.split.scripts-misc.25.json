@@ -59,7 +59,11 @@
     "website/.vitepress/theme/table-filter.ts",
     "website/.vitepress/theme/media-viewer.ts",
     "website/.vitepress/code-groups.ts",
-    "scripts/heavy-io-timeslice.ts"
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/die-log.ts",
+    "scripts/heavy-io-gate.impl.ts",
+    "scripts/heavy-io-gate.ts",
+    "scripts/heavy-io-tiers.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

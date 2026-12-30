@@ -71,7 +71,8 @@
     "scripts/markdown.ts",
     "scripts/desktop-archive-workflow-test.ts",
     "scripts/heavy-io-timeslice.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-gate.impl.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

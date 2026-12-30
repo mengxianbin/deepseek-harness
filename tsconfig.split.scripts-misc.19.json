@@ -77,7 +77,8 @@
     "packages/test-support/remote-mock/src/index.ts",
     "scripts/compile-referenced-projects.ts",
     "scripts/heavy-io-timeslice.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-gate.impl.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
