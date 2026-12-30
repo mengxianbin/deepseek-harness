@@ -9,9 +9,10 @@ import { Context, FiberState, getTraceable, Service, symbols } from '@deepseek-a
 import type { Fiber } from '@deepseek-ai/cordis'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isPromise } from 'node:util/types'
+import type { Branded } from '@deepseek-ai/dsh-brand'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import type { Session, SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { installTurnArchiveAdmission } from './archive-admission.ts'
 import type { Agent, TurnBoundaryProjection } from './types.ts'
@@ -153,6 +154,32 @@ export interface ResumeAgentOptions {
    * or owner disposal unwinds the transaction while preserving pending inbox input.
    */
   readonly setup?: AgentSetup
+  /**
+   * A balanced log the caller already observed for this identity, offered so a
+   * resume that just read the same stored revision skips its own full read
+   * (revive-bigtx-resume-lag-1229 第0档 preRead). The loop still opens the
+   * write handle first; it re-`stat`s the store and accepts this prefix only
+   * when the revision matches, otherwise falling back to reading the log in
+   * full — a stale or partial offer never changes resume behavior.
+   */
+  readonly preRead?: ResumePreRead
+}
+
+/**
+ * One caller-observed stored cut offered to {@link ResumeAgentOptions.preRead}.
+ * `revision` is the opaque `SessionPersistenceRevision` token the observing
+ * persistence service reported for `events` (declared structurally here so
+ * `@deepseek-ai/dsh-agent` keeps no persistence dependency).
+ */
+export interface ResumePreRead {
+  /** Durable source revision the events were read at; the loop re-checks it after taking the write handle. */
+  readonly revision: Branded<'SessionPersistenceRevision'>
+  /** Balanced cut: stored events followed by the observer's in-memory interrupted-turn closers. */
+  readonly events: readonly SessionEvent[]
+  /** How many leading events of {@link events} are stored; the tail is synthetic closers. */
+  readonly persistedEventCount: SessionLogOffset
+  /** Aliasing state carried from the operation that produced the cut. */
+  readonly eventState: SessionSeedEventState
 }
 
 /**
