@@ -108,6 +108,14 @@ interface AskQuestionPanelInjected {
    * @returns whether a panel for that call was there to show.
    */
   revealPanel: (callId: string) => boolean
+  /**
+   * Copy one option's label into the session's composer and put focus back
+   * there — the click guides the text, it never submits (the plain send in
+   * the input stays the answering entry, ask-native-input-1128).
+   * @param label - the option's label text.
+   * @returns whether the composer took the text (idle plain draft, nothing clobbered).
+   */
+  guideAnswer: (label: string) => boolean
 }
 
 type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & InjectFace<AskQuestionPanelInjected>
@@ -129,7 +137,7 @@ type AskQuestionRowProps = ToolCallViewProps & PropsLocale<'conversation'> & Inj
  * opens.
  */
 export function AskQuestionRow({
-  callId, toolName, block, inspect, useDisclosure, useProjection, t,
+  callId, toolName, block, inspect, useDisclosure, useProjection, t, guideAnswer,
 }: AskQuestionRowProps) {
   const model = toolRowModel(toolName, block)
   // The number this card prints: which Turn issued the call, and its place
@@ -270,7 +278,8 @@ export function AskQuestionRow({
   // or absent argument record leaves only the raw record itself to fall back on.
   if (questionRow && questions.length > 0) return (
     <QuestionToolRow t={t} summary={summary} state={state} inspect={inspect}
-      questions={questions} hint={hint} ordinal={ordinal} range={range} />
+      questions={questions} hint={hint} ordinal={ordinal} range={range}
+      answerable={answerable} guideAnswer={guideAnswer} />
   )
   return (
     <ToolRow
@@ -292,7 +301,7 @@ export function AskQuestionRow({
 /** Registers the ask-user-question conversation row. */
 export const askQuestionToolview = {
   name: 'ask-question-toolview',
-  inject: ['slots'],
+  inject: ['slots', 'sessions'],
   apply(ctx: Context): void {
     ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
       name: 'tool.call.toolview', key: 'ask_user_question', locale: NS,
@@ -300,6 +309,24 @@ export const askQuestionToolview = {
       // provides no panel, and the row then falls back to its own record.
       inject: (sessionId): AskQuestionPanelInjected => ({
         revealPanel: callId => ctx.get('userQuestionPanels')?.reveal(sessionId, callId) ?? false,
+        // ask-answer-entry-guidance-1229: an answerable option click lands in
+        // the composer, never on the wire — fill only while the input sits
+        // idle (plain phase, empty draft: a draft already typed is the
+        // reader's own text and is never clobbered), then return focus there
+        // so the send key answers. Fail-open: no binding / busy phase → the
+        // click does nothing rather than half-filling a submitting editor.
+        guideAnswer: (label) => {
+          const binding = ctx.sessions.binding(sessionId)
+          const input = binding === undefined
+            ? undefined
+            : binding.ctx.get('conversation')?.input.for(binding.ctx)
+          if (input === undefined) return false
+          const snapshot = input.state.getSnapshot()
+          if (snapshot.phase !== 'plain' || snapshot.draft.trim() !== '') return false
+          input.setDraft(label)
+          input.focus()
+          return true
+        },
       }),
     }, AskQuestionRow))
   },

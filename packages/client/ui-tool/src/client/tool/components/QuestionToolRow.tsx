@@ -19,6 +19,10 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
   readonly ordinal: AskCardOrdinal | undefined
   /** The numbers this card's questions carry in their Turn, when the outline can derive them. */
   readonly range: AskQuestionRange | undefined
+  /** Whether the live projection still takes an answer for this call. */
+  readonly answerable: boolean
+  /** Guide one option's label into the session composer; absent = no composer to guide into. */
+  readonly guideAnswer?: (label: string) => boolean
 }
 
 /**
@@ -40,11 +44,18 @@ type QuestionToolRowProps = Pick<ToolRowProps, 't' | 'summary' | 'state' | 'insp
  * stroke; stems and options render through Markdown, unclipped; the row opens
  * by default so a stem reads without interaction, local state owning the
  * toggle so the stem survives a seat reset the disclosure hook would collapse.
+ *
+ * ask-answer-entry-guidance-1229: while the call is still answerable, each
+ * option is a real button that copies its label INTO the composer and returns
+ * focus there — it guides, it never submits, so the plain send stays the
+ * answering entry and a stray click can't fire an answer. Not answerable →
+ * the display-only chip it has always been (the blind spot this row closes:
+ * a click on a div landed nowhere and the answer never left the browser).
  * @param props - Question transcript, readable items, closing line, and disclosure state.
  * @returns The question's summary, readable question area, and record jump.
  */
 export function QuestionToolRow({
-  t, summary, state, inspect, questions, hint, ordinal, range,
+  t, summary, state, inspect, questions, hint, ordinal, range, answerable, guideAnswer,
 }: QuestionToolRowProps) {
   const [open, setOpen] = useState(true)
   const toggle = useCallback(() => {
@@ -101,14 +112,30 @@ export function QuestionToolRow({
                 </div>
                 {item.options !== undefined && item.options.length > 0 && (
                   <div className={questionCss.options}>
-                    {item.options.map((option, optionIndex) => (
-                      <div key={`${option.label}-${optionIndex}`} className={questionCss.option}>
+                    {item.options.map((option, optionIndex) => {
+                      // ask-answer-entry-guidance-1229: an answerable option is
+                      // a button — the click fills the composer (never submits:
+                      // ask-native-input-1128 keeps the plain send as THE
+                      // answering entry), so the answer stops dying on a
+                      // display-only div. No live answer on offer → the
+                      // read-only chip, exactly as before.
+                      const guide = answerable && guideAnswer !== undefined
+                        ? () => { guideAnswer(option.label) }
+                        : undefined
+                      const body = <>
                         <MarkdownText text={option.label} labels={labels} />
                         {option.description !== undefined && option.description !== '' && (
                           <MarkdownText text={option.description} labels={labels} />
                         )}
-                      </div>
-                    ))}
+                      </>
+                      return guide === undefined ? (
+                        <div key={`${option.label}-${optionIndex}`} className={questionCss.option}>{body}</div>
+                      ) : (
+                        <button key={`${option.label}-${optionIndex}`} type="button"
+                          className={`${questionCss.option} ${questionCss.optionGuide}`}
+                          onClick={guide}>{body}</button>
+                      )
+                    })}
                   </div>
                 )}
               </div>

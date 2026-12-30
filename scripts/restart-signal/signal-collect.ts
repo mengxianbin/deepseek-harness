@@ -557,7 +557,7 @@ function lastLinkedEvent(repositoryRoot: string, linkedRepo: string): 'dispatch'
 function readLinkedAccount(
   repositoryRoot: string,
   linkedRepo: string,
-): { readonly failures: number | undefined; readonly outcome: string; readonly deferred: boolean } | undefined {
+): { readonly failures: number | undefined; readonly outcome: string | null; readonly deferred: boolean } | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(join(repositoryRoot, STAMP_DIR, LINKED_STATE_FILE), 'utf8'))

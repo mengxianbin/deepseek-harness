@@ -61,7 +61,10 @@ const auditEnv = {
 }
 
 const artifactGraph = {
-  'native': [],
+  // treepeak-web-tsc-1222 ① / ask q-batch3-lever 按推荐 2026-12-24：native addon 串行到
+  // Typert 之后（两链头曾重叠 = 全跑树峰地板）。本字面量在 71d39091cb 落码后仍留 `[]`，
+  // HEAD 上即红（与 buildlib-band-1229 无关，2026-12-29 施工时对齐）。
+  'native': ['host-typert'],
   'host-typert': [],
   'host-src': ['native', 'host-typert'],
   'host-bundle-1': ['host-src'],

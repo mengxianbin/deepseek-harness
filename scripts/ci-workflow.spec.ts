@@ -213,9 +213,18 @@ describe('CI workflow', () => {
       .replace(/"$/, '')
       .split(' && ')
     expect(hostSteps[0]).toBe('tsx scripts/compile-referenced-projects.ts host-libraries')
-    expect(hostSteps).toContain('node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -p tsconfig.host.json')
-    expect(hostSteps.at(-1)).toBe('pnpm --filter @deepseek-ai/dsh-desktop run bundle')
-    expect(scripts.scripts['build:lib:client']).toContain('tsc -b tsconfig.client.json')
+    // buildlib-band-1229 (2026-12-29): both aggregates (`tsconfig.host.json`,
+    // `tsconfig.client.json`) are `noEmit: true` typecheck-only programs, so they
+    // produced nothing while dragging the whole-run tree peak to the 4.7G/3.6G
+    // aggregate program. They stay on the check legs (`build:check` = `tsc -p`
+    // both faces, `typecheck` = `tsc -b` both faces); the chain keeps every
+    // emitting step, and Client package output still builds through the split
+    // referenced-projects pass.
+    expect(hostSteps).toEqual([
+      'tsx scripts/compile-referenced-projects.ts host-libraries',
+      'pnpm --filter @deepseek-ai/dsh-desktop run bundle',
+    ])
+    expect(scripts.scripts['build:lib:client']).toContain('compile-referenced-projects.ts client')
     expect(scripts.scripts.typecheck).toBe('node --experimental-transform-types scripts/build.ts --scope typecheck')
   })
 
