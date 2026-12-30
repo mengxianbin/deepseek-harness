@@ -52,8 +52,9 @@ function ceilingApi(
   const setCalls: Buffer[] = []
   const setInformationJobObject = vi.fn((_job: NativePtr, cls: number, information: Buffer) => {
     expect(cls).toBe(JobObjectExtendedLimitInformation)
-    setCalls.push(Buffer.from(information))
-    return setImpl(setCalls.length - 1, setCalls[setCalls.length - 1])
+    const recorded = Buffer.from(information)
+    setCalls.push(recorded)
+    return setImpl(setCalls.length - 1, recorded)
   })
   const api = {
     createJobObjectW: vi.fn(() => 50n),
