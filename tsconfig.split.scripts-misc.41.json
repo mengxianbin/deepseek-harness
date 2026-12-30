@@ -60,7 +60,8 @@
     "packages/experimental/session-inspector/src/index.ts",
     "packages/session/message-quotes/src/index.ts",
     "scripts/markdown.ts",
-    "scripts/repo-files.ts"
+    "scripts/repo-files.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

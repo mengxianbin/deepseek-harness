@@ -1025,6 +1025,17 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
 @Remote('rename') rename(request: SessionRenameRequest): Promise<SessionRenameValue>
 
 /**
+ * Merge extension key-values into one Session's extension area
+ * (handoff-archive-unify-1223 G1): overwrite the carried keys, leave every
+ * other key alone, commit the whole merged snapshot as a durable
+ * `session/extensions` event. In-process callers reach it as
+ * `ctx.sessionController.updateExtensions(...)`.
+ * @param request - Session identity and the keys to overwrite.
+ * @returns the complete merged area and the durable event position that committed it.
+ */
+@Remote('updateExtensions') updateExtensions(request: SessionUpdateExtensionsRequest): Promise<SessionUpdateExtensionsValue>
+
+/**
  * Fork one cold-readable exact event prefix into a new Session. An omitted
  * boundary selects the latest completed-turn prefix; an open cut receives
  * synthetic fork closers.

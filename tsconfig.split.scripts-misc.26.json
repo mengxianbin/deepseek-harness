@@ -61,7 +61,14 @@
     "website/.vitepress/theme/page-markdown-actions.ts",
     "website/.vitepress/theme/table-filter.ts",
     "scripts/project-doc-site.ts",
-    "scripts/heavy-io-timeslice.ts"
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-freeze.ts",
+    "scripts/heavy-io-gate.impl.ts",
+    "scripts/heavy-io-gate.ts",
+    "scripts/heavy-io-queue.ts",
+    "scripts/heavy-io-tiers.ts",
+    "scripts/prepush-typecheck.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

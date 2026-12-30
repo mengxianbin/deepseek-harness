@@ -61,7 +61,13 @@
     "website/.vitepress/theme/image-viewer.ts",
     "website/.vitepress/theme/media-viewer.ts",
     "website/.vitepress/theme/index.ts",
-    "scripts/heavy-io-timeslice.ts"
+    "scripts/heavy-io-timeslice.ts",
+    "scripts/heavy-io-gate.impl.ts",
+    "scripts/heavy-io-gate.ts",
+    "scripts/heavy-io-queue.ts",
+    "scripts/heavy-io-tiers.ts",
+    "scripts/prepush-typecheck.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
