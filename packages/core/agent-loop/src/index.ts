@@ -27,7 +27,7 @@ import type {
 import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { interruptedTurnClosers, SessionLogOffset, SessionPreparation } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -919,14 +919,47 @@ export class AgentLoop extends Service implements AgentFactory {
             id,
             (abandoned) => { void abandoned.close() },
           )
+          // A caller that just observed this identity may offer its cut
+          // (revive-bigtx-resume-lag-1229 第0档 preRead): accept it only when
+          // the store still reports the revision it was read at — stat is
+          // metadata-only, and any failure or mismatch falls through to the
+          // full read below, byte-for-byte the behavior before the offer
+          // existed (fail-open; stale offers never change resume behavior).
+          let offered: SessionEvent[] | undefined
+          let offeredState: SessionSeedEventState | undefined
+          const preRead = options.preRead
+          if (preRead !== undefined) {
+            try {
+              const snapshot = await persistence.stat(id, { signal: fused })
+              if (snapshot !== undefined && snapshot.revision === preRead.revision) {
+                // The offer's stored prefix IS the raw log; its tail is the
+                // observer's synthetic closers, dropped here so the repair
+                // below recomputes them with this resume's clock — the
+                // append and seed stay identical to the full-read path.
+                offered = preRead.events.slice(0, Number(preRead.persistedEventCount))
+                offeredState = preRead.eventState
+              }
+            } catch {
+              // A stat the backend cannot answer simply means "offer not
+              // provable": read the log in full instead.
+            }
+          }
+          let persisted: readonly SessionEvent[]
+          let eventState: SessionSeedEventState
+          if (offered !== undefined && offeredState !== undefined) {
+            persisted = offered
+            eventState = offeredState
+          } else {
+            const coldRead = await handle.read(0, undefined, { signal: fused })
+            persisted = coldRead.events
+            eventState = coldRead.eventState
+          }
+          fused.throwIfAborted()
+          hadRealInput = hasRealUserInput(persisted)
           // Semantic crash repair is the agent layer's job: persistence hands
           // back the physically valid log; an interrupted final turn receives
           // synthetic closers (missing tool errors, step/end, turn/end) that
           // are appended through the same handle as an ordinary batch.
-          const coldRead = await handle.read(0, undefined, { signal: fused })
-          fused.throwIfAborted()
-          const persisted = coldRead.events
-          hadRealInput = hasRealUserInput(persisted)
           // closedAt = this resume's append wall clock: the closer's `time`
           // stays the last real event, the reason records when the durable
           // write actually happened (repair-close-time-1213).
@@ -936,7 +969,7 @@ export class AgentLoop extends Service implements AgentFactory {
             seed: [...persisted, ...closers],
             meta: structuredClone(handle.header),
             inheritedEventCount: handle.inheritedEventCount,
-            eventState: coldRead.eventState,
+            eventState,
           }))
           stored = { handle, storedCount: persisted.length + closers.length }
           await this.appendUnstoredSuffix(stored, preparation.session)

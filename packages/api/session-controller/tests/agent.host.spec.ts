@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionStore, { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { SESSION_FORMAT_VERSION, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
@@ -271,21 +271,25 @@ describe('ApiSession Agent lookup and recovery', () => {
     })
   })
 
-  it('requires projected observations before activation', async () => {
+  it('replays the preset projection when an observation carries none', async () => {
     const { agents } = await harness()
-    const meta = header('unprojected-observation')
+    const meta = { ...header('unprojected-observation'), agentPreset: 'standard' }
     const observed = {
       source: 'prepared',
       header: meta,
-      events: [],
-      cursor: -1,
+      events: [{ type: 'agent-preset/selected', seq: SessionSeq(0), time: 1, data: { agentPreset: 'minimal' } }],
+      cursor: 0,
       retain: vi.fn(),
       [Symbol.dispose]: vi.fn(),
     } as unknown as SessionObservation
 
-    expect(() => agents.presetForObservation(observed)).toThrow(
-      'Agent activation requires a projected Session observation',
-    )
+    // A projection-less observation (projectionMode 'none') never throws: the
+    // agentPreset projection replays from its two inputs — init from the
+    // creation header, last `agent-preset/selected` wins (the definition in
+    // agent-preset-registry/session.ts), over the same events.
+    expect(agents.presetForObservation(observed)).toBe('minimal')
+    // …and with no selection event the creation header is the init value.
+    expect(agents.presetForObservation({ ...observed, events: [] } as SessionObservation)).toBe('standard')
   })
 })
 
