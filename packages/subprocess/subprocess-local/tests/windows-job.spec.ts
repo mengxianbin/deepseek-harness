@@ -508,7 +508,7 @@ describe('层2 核验：session bash ordinary spawn 走 Job runner', () => {
       env: { SESSION_ID: 'ddb698c9-003b-420d-b26e-a2e5bddcc923' },
     }
     const spawn = vi.fn(() => child)
-    const result = launchWindowsJob(shellSpec, { ...shellSpec.env }, {
+    const result = launchWindowsJob(shellSpec, { ...shellSpec.env } as Record<string, string>, {
       spawn: spawn as never,
       runnerInvocation: ['C:\\node.exe', 'C:\\runner.js'],
       captureDescendants: vi.fn(() => []),
