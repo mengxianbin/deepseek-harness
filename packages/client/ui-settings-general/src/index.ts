@@ -6,6 +6,7 @@ import type { Volatile, Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
 import { registerAutoBuild } from './auto-build-dispatch.ts'
+import { registerInputAudit } from './input-audit-host.ts'
 import { registerRestart } from './restart-host.ts'
 import { registerRestartDisposition } from './restart-disposition-host.ts'
 import { registerRestartSignal } from './restart-signal-host.ts'
@@ -51,5 +52,8 @@ export function apply(ctx: Context): void {
     registerRestart(webCtx)
     registerRestartSignal(webCtx)
     registerServerStartedAt(webCtx)
+    // Input-level audit (input-action-audit-1230): the pre-send action batch
+    // route; the browser sampler ships to it from ui-user-questions' mount.
+    registerInputAudit(webCtx)
   })
 }
