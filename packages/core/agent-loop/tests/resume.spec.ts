@@ -8,13 +8,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionLogOffset, SessionSeq, Session, type SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionLogOffset, SessionSeq, Session, interruptedTurnClosers, type SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
-import { SessionAlreadyExistsError, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
+import AgentRegistry, { type Agent, type ResumePreRead } from '@deepseek-ai/dsh-agent'
+import { SessionAlreadyExistsError, SessionPersistenceRevision, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import AgentLoop, { RESUME_WAKE_STAGGER_MS } from '@deepseek-ai/dsh-agent-loop'
@@ -1676,4 +1676,146 @@ describe('resume wake: a queue a restart left behind opens its own turn', () => 
     await second.dispose()
     await ctx.fiber.dispose()
   }, RESUME_WAKE_STAGGER_MS * 2 + 15_000)
+})
+
+describe('resume preRead offer (revive-bigtx-resume-lag-1229 第0档)', () => {
+  /** The balanced cut an observing caller offers, shaped exactly as session-controller builds it. */
+  async function offerFor(ctx: Context, sessionId: SessionId): Promise<ResumePreRead> {
+    const snapshot = await ctx.sessionPersistence.stat(sessionId)
+    if (snapshot === undefined) throw new Error(`fixture session "${sessionId}" is not stored`)
+    const handle = await ctx.sessionPersistence.open(sessionId, 'read')
+    try {
+      const read = await handle.read()
+      return {
+        revision: snapshot.revision,
+        events: [...read.events, ...interruptedTurnClosers(read.events)],
+        persistedEventCount: SessionLogOffset(read.events.length),
+        eventState: read.eventState,
+      }
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /** Count every SessionHandle.read the persistence seam hands out while `body` runs. */
+  async function countReadsDuring(ctx: Context, body: () => Promise<void>): Promise<number> {
+    let reads = 0
+    const originalOpen = ctx.sessionPersistence.open.bind(ctx.sessionPersistence) as
+      (...args: never[]) => Promise<SessionHandle>
+    vi.spyOn(ctx.sessionPersistence, 'open').mockImplementation((async (...args: never[]) => {
+      const handle = await originalOpen(...args)
+      const originalRead = handle.read.bind(handle) as (...readArgs: never[]) => Promise<unknown>
+      handle.read = ((...readArgs: never[]) => {
+        reads += 1
+        return originalRead(...readArgs)
+      }) as SessionHandle['read']
+      return handle
+    }) as SessionHandle extends never ? never : typeof ctx.sessionPersistence.open)
+    try {
+      await body()
+    } finally {
+      vi.restoreAllMocks()
+    }
+    return reads
+  }
+
+  it('a matching preRead offer skips the recovery read and resumes identically', async () => {
+    const sessionId = brandString<SessionId>('preread-match')
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+    ])
+    const offer = await offerFor(seedCtx, sessionId)
+    await seedCtx.fiber.dispose()
+
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    let resumed: Awaited<ReturnType<typeof ctx.agents.resume>> | undefined
+    const reads = await countReadsDuring(ctx, async () => {
+      resumed = await ctx.agents.resume({ resumeSessionId: sessionId, preRead: offer })
+    })
+    expect(reads).toBe(0)
+    expect(resumed!.agent.session.snapshotEvents().map(event => event.type))
+      .toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    await resumed!.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('a stale preRead offer falls back to the full read', async () => {
+    const sessionId = brandString<SessionId>('preread-stale')
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+    ])
+    const offer = await offerFor(seedCtx, sessionId)
+    await seedCtx.fiber.dispose()
+
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    let resumed: Awaited<ReturnType<typeof ctx.agents.resume>> | undefined
+    const reads = await countReadsDuring(ctx, async () => {
+      resumed = await ctx.agents.resume({
+        resumeSessionId: sessionId,
+        preRead: { ...offer, revision: SessionPersistenceRevision('stale-revision') },
+      })
+    })
+    // Unprovable freshness = the offer is dropped: one full read, same log.
+    expect(reads).toBe(1)
+    expect(resumed!.agent.session.snapshotEvents().map(event => event.type))
+      .toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    await resumed!.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('a stat failure drops the offer and resumes through the full read', async () => {
+    const sessionId = brandString<SessionId>('preread-stat-fail')
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+    ])
+    const offer = await offerFor(seedCtx, sessionId)
+    await seedCtx.fiber.dispose()
+
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    vi.spyOn(ctx.sessionPersistence, 'stat').mockRejectedValue(new Error('stat unavailable'))
+    let resumed: Awaited<ReturnType<typeof ctx.agents.resume>> | undefined
+    const reads = await countReadsDuring(ctx, async () => {
+      resumed = await ctx.agents.resume({ resumeSessionId: sessionId, preRead: offer })
+    })
+    expect(reads).toBe(1)
+    expect(resumed!.agent.session.snapshotEvents().map(event => event.type))
+      .toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    await resumed!.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('a matching offer still crash-repairs an interrupted turn exactly once, durably', async () => {
+    const sessionId = brandString<SessionId>('preread-interrupted')
+    const { ctx: seedCtx, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seedCtx, sessionId, [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+    ])
+    // The observer's cut already carries its in-memory closers; the loop must
+    // drop that tail, recompute with its own clock, and append exactly once.
+    const offer = await offerFor(seedCtx, sessionId)
+    expect(offer.events.map(event => event.type)).toEqual(['turn/start', 'turn/end'])
+    expect(Number(offer.persistedEventCount)).toBe(1)
+    await seedCtx.fiber.dispose()
+
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    let resumed: Awaited<ReturnType<typeof ctx.agents.resume>> | undefined
+    const reads = await countReadsDuring(ctx, async () => {
+      resumed = await ctx.agents.resume({ resumeSessionId: sessionId, preRead: offer })
+    })
+    expect(reads).toBe(0)
+    await resumed!.dispose()
+
+    const stored = await readStoredEvents(ctx, sessionId)
+    expect(stored.map(event => event.type)).toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    expect(stored[1]).toMatchObject({
+      data: { reason: { kind: 'interrupted', closedAt: expect.any(Number) } },
+    })
+    await ctx.fiber.dispose()
+  })
 })

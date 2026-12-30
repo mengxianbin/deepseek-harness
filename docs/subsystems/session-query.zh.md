@@ -465,6 +465,37 @@ async readTitleSnapshot( sessionId: SessionId, signal?: AbortSignal, ): Promise<
 async readTitleSnapshots( sessionIds: readonly SessionId[], signal?: AbortSignal, ): Promise<SessionTitleObservationResult[]>
 
 /**
+ * Fold the durable extension snapshot of each id into the shared read memo
+ * (handoff-archive-unify-1223 G1; sidecar transition ext-migration-audit-1226 B):
+ * the sidecar `state.json` establishes an id without opening its log, and only
+ * sessions written before that migration fall back to folding their
+ * `session/extensions` events — one authority per session, never both.
+ *
+ * Only ids the memo does not already answer for are read, and at most
+ * `budget` logs open per call: a restart's first full-list request pays for a
+ * bounded slice and later requests finish the rest, instead of one cold scan
+ * of the whole corpus. A completed scan without state memoizes the
+ * absence (never read twice); a failed read memoizes nothing, so the row
+ * falls back to the header's create-time values and the next request
+ * retries — fail-closed toward "state missing", never toward a wrong value.
+ *
+ * Cold work is single-flight and detached (session-query-hang-1228): runs
+ * queue on one per-service chain, so a herd of concurrent pollers pays for
+ * one fold instead of one each, and each run reads under this service's own
+ * controller — a caller that goes away (the dispatch gate aborts at its 5s
+ * budget) stops only its own wait while the run finishes and memoizes, which
+ * is what ends the re-burn loop a memory storm used to sustain for minutes.
+ * A caller whose ids the memo already answers returns without joining the
+ * chain at all.
+ * @param sessionIds - ids to establish; duplicates fold once.
+ * @param options - `budget` of logs to open (default
+ * {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation,
+ * which cancels the wait, never the underlying run.
+ * @returns how many ids this call established (sidecar or fold).
+ */
+async foldExtensions( sessionIds: readonly SessionId[], options: { readonly budget?: number; readonly signal?: AbortSignal } = {}, ): Promise<number>
+
+/**
  * List lightweight raw-log event records for one logical session.
  * @param sessionId - live-preferred session id to read.
  * @returns event records in ascending seq order.

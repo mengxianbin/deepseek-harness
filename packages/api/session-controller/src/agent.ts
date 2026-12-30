@@ -4,7 +4,7 @@ import type {} from '@deepseek-ai/dsh-fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions, AgentSetup, ResumePreRead } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -318,7 +318,11 @@ export class ApiSessionAgentController {
   private async resume(sessionId: SessionId, supplied?: SessionObservation): Promise<Agent> {
     if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
     try {
-      using observation = await this.ctx.sessionQuery.observeSession(sessionId)
+      // projectionMode 'none': this path needs the header, the events, and
+      // the preset — never a projection snapshot — so the observation skips
+      // the unit fold and presetForObservation replays it exactly
+      // (revive-bigtx-resume-lag-1229 第0档 step 3).
+      using observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' })
       return await this.resumeObserved(sessionId, observation)
     } catch (error: unknown) {
       if (error instanceof SessionQueryError
@@ -347,13 +351,30 @@ export class ApiSessionAgentController {
     // One journal line after a successful resume: the attach path is how a Web
     // client pulls an existing Session back to life, and the Host log kept no
     // record of which session rose when. stdout lands in dsh-web.log.
+    const preRead = this.preReadFor(observation)
     const resumed = await this.ctx.agents.resume({
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(),
       setup: composition.setup,
+      ...preRead === undefined ? {} : { preRead },
     })
     auditLine(`resumed session ${sessionId} reason=attach`)
     return resumed.agent
+  }
+
+  /**
+   * Offer an observation's cut to resume so it skips its own full log read
+   * (revive-bigtx-resume-lag-1229 第0档 preRead).
+   * @param observation - exact Session observation produced for this activation.
+   * @returns the verifiable cut, or undefined for live/lossy observations that carry no durable revision.
+   */
+  private preReadFor(observation: SessionObservation): ResumePreRead | undefined {
+    const { source, revision, persistedEventCount, eventState, events } = observation
+    if (source !== 'prepared'
+      || revision === undefined
+      || persistedEventCount === undefined
+      || eventState === undefined) return undefined
+    return { revision, events, persistedEventCount, eventState }
   }
 
   private async inOrder<Value>(sessionId: SessionId, operation: () => Promise<Value>): Promise<Value> {
@@ -384,12 +405,15 @@ export class ApiSessionAgentController {
     }
     let observation: SessionObservation
     try {
-      observation = await this.ctx.sessionQuery.observeSession(sessionId)
+      // No projection snapshot needed: the reusable verdict reads header and
+      // events, and composition comes from the request (第0档 step 3).
+      observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' })
     } catch (error: unknown) {
       if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
       return this.createAgent(sessionId, request.cwd, await this.composeAgent(request.agentPreset), request.attach, request.extensions)
     }
     let reusable: boolean
+    let preRead: ResumePreRead | undefined
     {
       using observed = observation
       if (hasApiSessionSubagentOwner({ header: observed.header })) {
@@ -399,6 +423,9 @@ export class ApiSessionAgentController {
         throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd)
       }
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
+      // Captured while the lease is live; the cut itself is an immutable
+      // frozen array, so the offer outlives this block's dispose.
+      preRead = this.preReadFor(observed)
     }
     const composition = await this.composeAgent(request.agentPreset)
     if (!reusable) return this.createMinted(request.cwd, composition, request.attach, request.extensions)
@@ -408,6 +435,7 @@ export class ApiSessionAgentController {
         resumeSessionId: sessionId,
         agentOptions: this.agentOptions(),
         setup: this.reuseSetup(composition),
+        ...preRead === undefined ? {} : { preRead },
       })
       auditLine(`resumed session ${sessionId} reason=claim`)
       return resumed.agent
@@ -553,14 +581,23 @@ export class ApiSessionAgentController {
   }
 
   /**
-   * Read the current Agent preset from an all-projections observation.
-   * @param observation - exact Session observation carrying its projection snapshot.
-   * @returns the current preset, or undefined when the capability is absent.
+   * Read the current Agent preset from an observation: the projection when
+   * one is present, otherwise an exact replay of that projection from its
+   * two inputs (init from the creation header, last `agent-preset/selected`
+   * wins — agent-preset-registry/session.ts) over the same events, so a
+   * projection-less observation never throws and never pays the unit fold
+   * (revive-bigtx-resume-lag-1229 第0档 step 3).
+   * @param observation - exact Session observation.
+   * @returns the current preset, or undefined when the session records none.
    */
   presetForObservation(observation: SessionObservation): string | undefined {
-    if (observation.projections === undefined) {
-      throw new Error('api-session: Agent activation requires a projected Session observation')
+    if (observation.projections !== undefined) {
+      return observation.projections.values.agentPreset ?? undefined
     }
-    return observation.projections.values.agentPreset ?? undefined
+    let preset = observation.header.agentPreset ?? null
+    for (const event of observation.events) {
+      if (event.type === 'agent-preset/selected') preset = event.data.agentPreset
+    }
+    return preset ?? undefined
   }
 }

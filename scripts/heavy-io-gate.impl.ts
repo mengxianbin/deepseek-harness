@@ -866,8 +866,22 @@ function fullScanBandKey(command: string): string | undefined {
     // family already defers it.
     return undefined
   }
-  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?([\w:.-]+)/i.exec(command)
-  if (key !== null) return `key:${key[1]}`
+  // pnpm-exec-band-key-1230: `exec`/`dlx` are launcher verbs, not package
+  // names. Bare `pnpm exec <tool>` must pool under `<tool>` — the old capture
+  // put every exec-form run into one heterogeneous key:exec pool whose
+  // inflated p95 false-S2'd light forms (the tsdown batch shards: their own
+  // pool p95 ≈927MB is in-band while key:exec read 1374+). `pnpm run X` is
+  // untouched (run flag present → key:X, even a script literally named
+  // `exec`); no target after the launcher → no pool (fail-open, 无账不判).
+  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:(run)\s+)?([\w:.-]+)/i.exec(command)
+  if (key !== null) {
+    if (key[1] === undefined && /^(?:exec|dlx)$/i.test(key[2])) {
+      const tail = command.slice(key.index + key[0].length)
+      const tool = tail.split(/\s+/).find(token => token !== '' && !token.startsWith('-'))
+      return tool === undefined ? undefined : `key:${tool}`
+    }
+    return `key:${key[2]}`
+  }
   const script = /(?:^|[\s&])((?:[\w.@-]+\/)*[\w.@-]+\.(?:ts|mjs|js))(?:\s+--scope\s+([\w-]+))?/.exec(command)
   if (script !== null) {
     return script[2] === undefined ? `script:${script[1]}` : `script:${script[1]}:${script[2]}`

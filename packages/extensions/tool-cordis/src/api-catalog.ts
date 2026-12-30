@@ -3492,6 +3492,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the accepted title and durable event sequence.',
       },
       {
+        signature: '@Remote(\'updateExtensions\') updateExtensions(request: SessionUpdateExtensionsRequest): Promise<SessionUpdateExtensionsValue>',
+        description: 'Merge extension key-values into one Session\'s extension area (handoff-archive-unify-1223 G1): overwrite the carried keys, leave every other key alone, commit the whole merged snapshot as a durable `session/extensions` event. In-process callers reach it as `ctx.sessionController.updateExtensions(...)`.',
+        parameters: [{ name: 'request', description: 'Session identity and the keys to overwrite.' }],
+        returns: 'the complete merged area and the durable event position that committed it.',
+      },
+      {
         signature: '@Remote(\'fork\') async fork(request: SessionForkRequest): Promise<SessionForkValue>',
         description: 'Fork one cold-readable exact event prefix into a new Session. An omitted boundary selects the latest completed-turn prefix; an open cut receives synthetic fork closers.',
         parameters: [{ name: 'request', description: 'source Session, optional exact inclusive event boundary, and migration preflight choice.' }],
@@ -3658,6 +3664,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'List every stored session visible to this process, in no promised order.',
         parameters: [{ name: 'options', description: 'optional cancellation.' }],
         returns: 'one snapshot per stored session.',
+      },
+      {
+        signature: 'async readState(id: SessionId, options?: SessionPersistenceStateOptions): Promise<SessionStateFile | undefined>',
+        description: 'Read one stored session\'s overwritable sidecar state (`state.json` in the session directory) without opening its event log.\n\nAbsence is a normal result: a session whose state file does not exist — every session written before sidecar state existed — reads as `undefined`, and its state comes from the transcript fold instead.',
+        parameters: [{ name: 'id', description: 'the stored session to observe.' }, { name: 'options', description: 'optional cancellation.' }],
+        returns: 'the frozen state, or `undefined` when the session or its state file is absent.',
+        throws: ['{SessionFormatUnsupportedError} when the file carries a state version this build does not read.', '{SessionPersistenceCorruptionError} when the file fails the state schema.'],
+      },
+      {
+        signature: 'async writeState(id: SessionId, state: SessionStateFile, options?: SessionPersistenceStateOptions): Promise<void>',
+        description: 'Replace one stored session\'s overwritable sidecar state in one atomic step, creating the session directory when it is absent. Each call replaces the whole file: callers serialize per session, because an interleaved writer\'s update is lost.',
+        parameters: [{ name: 'id', description: 'the stored session whose state is replaced.' }, { name: 'state', description: 'the complete next state; it must carry {@link SESSION_STATE_VERSION}.' }, { name: 'options', description: 'optional cancellation.' }],
+        throws: ['{SessionPersistenceNotFoundError} when the session does not exist.', '{TypeError} when `state` fails the schema or is not losslessly JSON-serializable.'],
       },
     ],
   },
@@ -3848,6 +3867,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Fold titles for unique sessions from one cancellable corpus observation.\n\nResults preserve first-occurrence input order. Operational failures stay isolated per session, while cancellation rejects the complete operation.',
         parameters: [{ name: 'sessionIds', description: 'live or persisted session ids to observe.' }, { name: 'signal', description: 'optional cancellation shared by all source reads.' }],
         returns: 'one fulfilled or rejected result per unique requested id.',
+      },
+      {
+        signature: 'async foldExtensions( sessionIds: readonly SessionId[], options: { readonly budget?: number; readonly signal?: AbortSignal } = {}, ): Promise<number>',
+        description: 'Fold the durable extension snapshot of each id into the shared read memo (handoff-archive-unify-1223 G1; sidecar transition ext-migration-audit-1226 B): the sidecar `state.json` establishes an id without opening its log, and only sessions written before that migration fall back to folding their `session/extensions` events — one authority per session, never both.\n\nOnly ids the memo does not already answer for are read, and at most `budget` logs open per call: a restart\'s first full-list request pays for a bounded slice and later requests finish the rest, instead of one cold scan of the whole corpus. A completed scan without state memoizes the absence (never read twice); a failed read memoizes nothing, so the row falls back to the header\'s create-time values and the next request retries — fail-closed toward "state missing", never toward a wrong value.\n\nCold work is single-flight and detached (session-query-hang-1228): runs queue on one per-service chain, so a herd of concurrent pollers pays for one fold instead of one each, and each run reads under this service\'s own controller — a caller that goes away (the dispatch gate aborts at its 5s budget) stops only its own wait while the run finishes and memoizes, which is what ends the re-burn loop a memory storm used to sustain for minutes. A caller whose ids the memo already answers returns without joining the chain at all.',
+        parameters: [{ name: 'sessionIds', description: 'ids to establish; duplicates fold once.' }, { name: 'options', description: '`budget` of logs to open (default {@link SESSION_QUERY_EXTENSIONS_FOLD_BUDGET}) and caller cancellation, which cancels the wait, never the underlying run.' }],
+        returns: 'how many ids this call established (sidecar or fold).',
       },
       {
         signature: 'async listEvents(sessionId: SessionId): Promise<SessionEventRecord[]>',
@@ -9740,7 +9765,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResumeAgentOptions',
-    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n    readonly preRead?: ResumePreRead;\n}',
+  },
+  {
+    name: 'ResumePreRead',
+    declaration: 'export interface ResumePreRead {\n    readonly revision: Branded<\'SessionPersistenceRevision\'>;\n    readonly events: readonly SessionEvent[];\n    readonly persistedEventCount: SessionLogOffset;\n    readonly eventState: SessionSeedEventState;\n}',
   },
   {
     name: 'ReviewDecision',
@@ -10040,7 +10069,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionCreateRequest',
-    declaration: 'export interface SessionCreateRequest {\n    readonly workspaceId?: WorkspaceId;\n    readonly cwd?: string;\n    readonly sessionId?: SessionId;\n    readonly agentPreset?: string;\n}',
+    declaration: 'export interface SessionCreateRequest {\n    readonly workspaceId?: WorkspaceId;\n    readonly cwd?: string;\n    readonly sessionId?: SessionId;\n    readonly agentPreset?: string;\n    readonly extensions?: Readonly<Record<string, string>>;\n}',
   },
   {
     name: 'SessionCreateValue',
@@ -10192,11 +10221,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionHeader',
-    declaration: 'export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
+    declaration: 'export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n    readonly extensions?: Readonly<Record<string, string>>;\n}',
   },
   {
     name: 'SessionHeaderMeta',
-    declaration: 'export interface SessionHeaderMeta {\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly createdAt?: number;\n    readonly isSeeded?: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
+    declaration: 'export interface SessionHeaderMeta {\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly createdAt?: number;\n    readonly isSeeded?: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n    readonly extensions?: Readonly<Record<string, string>>;\n}',
   },
   {
     name: 'SessionHealthCounts',
@@ -10300,7 +10329,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionObservation',
-    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly events: readonly SessionEvent[];\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    retain(): SessionObservation;\n}',
+    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly eventState?: SessionSeedEventState;\n    readonly events: readonly SessionEvent[];\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    retain(): SessionObservation;\n}',
   },
   {
     name: 'SessionObservationOptions',
@@ -10349,6 +10378,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionPersistenceSnapshot',
     declaration: 'export interface SessionPersistenceSnapshot {\n    readonly header: SessionHeader;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly revision: SessionPersistenceRevision;\n    readonly eventCount?: number;\n    readonly sizeBytes?: number;\n    readonly location?: SessionLocation;\n}',
+  },
+  {
+    name: 'SessionPersistenceStateOptions',
+    declaration: 'export interface SessionPersistenceStateOptions {\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'SessionPersistenceStatOptions',
@@ -10539,6 +10572,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionState {\n    readonly cursor: number;\n    readonly active: boolean;\n    readonly running: boolean;\n    readonly queue: readonly SessionQueuedItem[] | null;\n    readonly pendingInput: readonly SessionPendingInput[];\n}',
   },
   {
+    name: 'SessionStateFile',
+    declaration: 'export interface SessionStateFile {\n    readonly version: number;\n    readonly extensions?: Readonly<Record<string, string>>;\n    readonly rev?: number;\n}',
+  },
+  {
     name: 'SessionStateRequest',
     declaration: 'export interface SessionStateRequest {\n    readonly sessionId: SessionId;\n}',
   },
@@ -10613,6 +10650,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionTitleUserMessage',
     declaration: 'export interface SessionTitleUserMessage {\n    readonly seq: SessionSeq;\n    readonly text: string;\n}',
+  },
+  {
+    name: 'SessionUpdateExtensionsRequest',
+    declaration: 'export interface SessionUpdateExtensionsRequest {\n    readonly sessionId: SessionId;\n    readonly extensions: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'SessionUpdateExtensionsValue',
+    declaration: 'export interface SessionUpdateExtensionsValue {\n    readonly extensions: Readonly<Record<string, string>>;\n    readonly seq: number;\n}',
   },
   {
     name: 'SessionUpdateQueueRequest',

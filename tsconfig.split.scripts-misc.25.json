@@ -63,7 +63,8 @@
     "scripts/die-log.ts",
     "scripts/heavy-io-gate.impl.ts",
     "scripts/heavy-io-gate.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeedEventState, SessionSeqCursor } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
@@ -27,6 +27,13 @@ export interface SessionObservation extends Disposable {
    * omits it; every live event is stored or drained before a sharing fork.
    */
   readonly persistedEventCount?: SessionLogOffsetType
+  /**
+   * Aliasing state of {@link events} for a cold prepared observation — the
+   * cut a consumer may hand back for restoration without another copy or
+   * freeze pass. A live observation omits it (revive-bigtx-resume-lag-1229
+   * 第0档 preRead carries it to resume).
+   */
+  readonly eventState?: SessionSeedEventState
   /**
    * Immutable contiguous events at {@link cursor}. A live observation
    * materializes this array on first read, so a consumer that reads only the
@@ -61,6 +68,8 @@ export interface SessionObservationOptions {
  */
 interface PreparedEntry {
   readonly persistedEventCount: SessionLogOffsetType
+  /** Aliasing state of `events` exactly as the cold read produced them. */
+  readonly eventState: SessionSeedEventState
   /** Stable service identity whose `stat` produced this revision; proxy references are not instance identities. */
   readonly persistenceIdentity: symbol
   /** Durable revision observed by `stat` immediately before the log read. */
@@ -149,6 +158,7 @@ export class SessionObservationReader {
         }
         entry = {
           persistedEventCount: loaded.persistedEventCount,
+          eventState: loaded.eventState,
           persistenceIdentity: persistence.identity,
           revision: snapshot.revision,
           session,
@@ -263,6 +273,7 @@ export class SessionObservationReader {
         header: entry.session.header,
         inheritedEventCount: entry.session.inheritedEventCount,
         persistedEventCount: entry.persistedEventCount,
+        eventState: entry.eventState,
         events: entry.events,
         cursor: entry.events.at(-1)?.seq ?? -1,
         revision: entry.revision,

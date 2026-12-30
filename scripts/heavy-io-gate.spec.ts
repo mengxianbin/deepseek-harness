@@ -1185,6 +1185,25 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(fullScanForm('node -e "process.exit(7)"')).toBeNull()
   })
 
+  it('strips pnpm/npm/yarn exec|dlx launcher verbs from the band key (pnpm-exec-band-key-1230)', () => {
+    // The launcher verb is not a package name: bare `pnpm exec <tool>` pools
+    // under `<tool>` — never the heterogeneous key:exec whose inflated p95
+    // false-S2'd light forms (the tsdown batch shards).
+    expect(fullScanForm('pnpm exec tsdown --config-loader native --env.DSH_TSDOWN_BATCH 1/9')).toEqual({ kind: 'band', key: 'key:tsdown' })
+    expect(fullScanForm('npm exec tsc --noEmit')).toEqual({ kind: 'band', key: 'key:tsc' })
+    expect(fullScanForm('yarn dlx create-vite')).toEqual({ kind: 'band', key: 'key:create-vite' })
+    expect(fullScanForm('pnpm exec tsx scripts/foo.ts')).toEqual({ kind: 'band', key: 'key:tsx' })
+    // `pnpm run X` semantics untouched — even a script literally named exec.
+    expect(fullScanForm('pnpm run exec')).toEqual({ kind: 'band', key: 'key:exec' })
+    // Launcher with no target after it → no pool (fail-open, 无账不判).
+    expect(fullScanForm('pnpm exec')).toBeNull()
+    expect(fullScanForm('pnpm exec --version')).toBeNull()
+    // S1 family / band-vitest checks all run before the package-manager line:
+    // bare `vitest run` is family 'test', the spec-path targeted form is null.
+    expect(fullScanForm('pnpm exec vitest run scripts/x.spec.ts')).toBeNull()
+    expect(fullScanForm('pnpm exec vitest run')).toEqual({ kind: 'full', family: 'test' })
+  })
+
   it('excludes the pure .oxlintrc.staged.json command form from the S1/N2 faces (lint-s1n2-pathmis-1222)', async () => {
     // 缺陷原形（lefthook staged 形 + 位置参含 scripts/build.ts / typecheck-split.ts）。
     const staged = 'run-oxlint.ts --config .oxlintrc.staged.json --fix --no-error-on-unmatched-pattern scripts/build.ts scripts/typecheck-split.ts'
