@@ -1061,6 +1061,10 @@ function reportOf(doc: AlertInboxDocument, now: number): AlertInboxReport {
       count: entry.attempts,
       unread: entry.unread,
       archived: entry.archived,
+      // readside-1231 缺口② 丙裁定 (2026-12-31): publish the delivery stamp the
+      // document already holds — the Recent list filters `deliveredAt !== null`
+      // (未投递不进列表); read side only, writer shape untouched.
+      deliveredAt: entry.deliveredAt,
       // 改判 G (2026-11-30): the row accordion's detail payload — publish the
       // facts the document already holds; the writer shape stays untouched.
       startedAt: entry.startedAt,

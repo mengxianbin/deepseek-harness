@@ -322,6 +322,9 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     expect(view?.heal).toBeNull()
     expect(view?.escalated).toBe(false)
     expect(view?.resolution).toBeNull()
+    // 投递戳 (readside-1231 缺口② 丙裁定): 发布面带上文档已持有的 deliveredAt —
+    // Recent 列表靠它过滤「未投递不进列表」; 读侧扩字段, 写者形状不动.
+    expect(view?.deliveredAt).toBe(start)
     // The six-field baseline stays intact (改判 A/B shapes ride along).
     expect(view?.id).toBeDefined()
     expect(view?.cause).toBe('zero-token')
@@ -329,6 +332,24 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     expect(view?.unread).toBe(true)
     expect(view?.archived).toBe(false)
     expect(typeof view?.lastAt).toBe('number')
+  })
+
+  it('readside② 丙 读侧: 未投递族 report.entries 发布 deliveredAt=null (Recent 过滤依据, 分支A内部族)', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-'))
+    vi.stubEnv('DSH_HOME', home)
+    const start = 1_700_000_000_000
+    // 没有 stopped 的失败 = 只聚类不投递 (投递门槛设计, 分支 A) — 发布面必须
+    // 如实带 null, Recent 才滤得掉 (缺了字段 = 过滤静默放行 = 缺口②回潮).
+    writeFileSync(
+      join(home, 'session-revive-v2-state.json'),
+      JSON.stringify(stateOf({ 'sess-1': { lastFailureAt: start, lastFailureForm: 'zero-token', lastFailureTokens: 100, stopped: null, lastSuccessAt: 0 } })),
+      'utf8',
+    )
+    const report = syncAlertInbox(start)
+    expect(report?.entries).toHaveLength(1)
+    expect(report?.entries[0]?.deliveredAt).toBeNull()
+    expect(report?.entries[0]?.unread).toBe(false)
+    expect(report?.unread).toBe(0) // 未投递不亮红信封 (徽标计数同源照旧)
   })
 })
 

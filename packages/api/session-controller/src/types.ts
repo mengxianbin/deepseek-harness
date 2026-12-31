@@ -1194,6 +1194,13 @@ export interface AlertInboxEntryView {
   readonly unread: boolean
   /** Archived = human 已读 (right column within 24h; never a physical delete). */
   readonly archived: boolean
+  /**
+   * 投递时刻 (alert-inbox-readside-1231 缺口② 丙裁定, 2026-12-31): null = 从未
+   * 投递红信封 — Recent 列表以它过滤「未投递不进列表」。Read side only: the
+   * writer document already holds this field, reportOf just publishes it
+   * (改判 G 发布面扩展同先例); 红绿谓词 `unread && !archived` 不动.
+   */
+  readonly deliveredAt: number | null
 
   // ── 改判 G (2026-11-30, detail view): everything the row's accordion needs.
   // Read side only — the writer document (foldAlertInbox / alert-inbox.json)

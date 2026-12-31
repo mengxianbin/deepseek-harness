@@ -46,16 +46,19 @@ const NOW = Date.now()
 const panelEntries: AlertInboxEntryView[] = [
   {
     id: 'fam-storm', cause: 'restart-storm', lastAt: NOW - 60_000, count: 6, unread: true, archived: false,
+    deliveredAt: NOW - 60_000,
     startedAt: NOW - 3 * 60 * 60 * 1000, endedAt: null, attempts: 6, tokens: 1_200, sessionCount: 3,
     heal: null, escalated: false, resolution: null,
   },
   {
     id: 'fam-death', cause: 'host-death-unknown', lastAt: NOW - 30 * 60 * 60 * 1000, count: 1, unread: true, archived: false,
+    deliveredAt: NOW - 30 * 60 * 60 * 1000,
     startedAt: NOW - 31 * 60 * 60 * 1000, endedAt: null, attempts: 1, tokens: 0, sessionCount: 1,
     heal: null, escalated: false, resolution: null,
   },
   {
     id: 'fam-read', cause: 'zero-token', lastAt: NOW - 120_000, count: 3, unread: false, archived: true,
+    deliveredAt: NOW - 120_000,
     startedAt: NOW - 2 * 60 * 60 * 1000, endedAt: NOW - 100_000, attempts: 3, tokens: 0, sessionCount: 1,
     heal: 'manual', escalated: false, resolution: { at: NOW - 90_000, ref: 'content/tech/ai/dsh/tasks.md#example' },
   },
@@ -213,6 +216,42 @@ describe('AlertInboxBadge', () => {
     expect(document.body.textContent).not.toContain('宿主死因不明')
     const recentRows = document.querySelectorAll('[data-alert-inbox-tabpanel="recent"] [data-alert-inbox-entry]')
     expect(recentRows.length).toBe(2)
+  })
+
+  it('缺口② 丙裁定 (readside-1231): 未投递条目 deliveredAt=null 不进最近24h 列表——未读 tab 与徽标计数照旧', () => {
+    // 分支 A 设计如此的内部族 (deliveredAt=null) 对读者不可见于 Recent 列表,
+    // 但红绿谓词 (unread && !archived) 与 24h 窗语义都不动 — 两侧各钉一行.
+    const entries: AlertInboxEntryView[] = [
+      ...panelEntries,
+      {
+        ...panelEntries[0]!,
+        id: 'fam-undelivered',
+        cause: 'spend-no-progress',
+        lastAt: NOW - 5_000,
+        deliveredAt: null,
+        unread: true,
+        archived: false,
+      },
+    ]
+    const state: SessionHealthState = {
+      report: { ...base, alertInbox: { at: NOW, unread: 3, escalated: 0, total: 4, entries } },
+    }
+    render(<AlertInboxBadge useSessionHealth={selector => selector(state)} t={t} />)
+    // 徽标计数 = 发布面 unread (3), 投递门不碰它 (红绿谓词不动).
+    expect(document.querySelector('[data-alert-inbox-count]')?.textContent).toBe('3')
+    fireEvent.click(document.querySelector('[data-alert-inbox-open]') as HTMLElement)
+    // 最近24h: 窗内 3 条 (fam-storm / fam-read / fam-undelivered), 未投递被滤掉 → 2 行 + 计数 2.
+    fireEvent.click(document.querySelector('[data-alert-inbox-tab="recent"]') as HTMLElement)
+    const recentPanel = document.querySelector('[data-alert-inbox-tabpanel="recent"]')
+    expect(recentPanel?.querySelectorAll('[data-alert-inbox-entry]').length).toBe(2)
+    expect(document.querySelector('[data-alert-inbox-tab="recent"]')?.textContent).toBe('最近 24h (2)')
+    expect(recentPanel?.textContent).not.toContain(zh['alertInbox.cause.spend-no-progress'])
+    expect(recentPanel?.textContent).toContain(zh['alertInbox.cause.restart-storm'])
+    // 未读 tab 照旧含未投递条目 (红绿谓词 unread && !archived 不加投递门) → 3 行.
+    fireEvent.click(document.querySelector('[data-alert-inbox-tab="unread"]') as HTMLElement)
+    const unreadPanel = document.querySelector('[data-alert-inbox-tabpanel="unread"]')
+    expect(unreadPanel?.querySelectorAll('[data-alert-inbox-entry]').length).toBe(3)
+    expect(unreadPanel?.textContent).toContain(zh['alertInbox.cause.spend-no-progress'])
   })
 
   it('反裁切: 面板对话框带 .panel 类 + 源字面宽度（单栏全宽行，768px 反裁切约束随双栏退役）', () => {
@@ -454,6 +493,7 @@ describe('AlertInboxBadge 改判 G 行内详情展开', () => {
       count: 1,
       unread: true,
       archived: false,
+      deliveredAt: NOW - index * 1_000,
       startedAt: NOW - 3_600_000,
       endedAt: null,
       attempts: 1,
