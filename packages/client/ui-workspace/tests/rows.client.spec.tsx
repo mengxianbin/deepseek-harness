@@ -755,13 +755,14 @@ describe('workspace browser rows', () => {
     wakeup.unmount()
   })
 
-  it('names a shutdown-cut stop 停机打断 on the amber seat, off the red face (被打断入黄·statusdot-cut-amber-1230)', () => {
+  it('names a shutdown-cut stop 停机打断 instead of 上轮失败 (聚合红·子原因入详情)', () => {
     const cut = renderStatusRow({ completed: true, completionOutcome: 'failed', completionInterrupted: true })
     expect(screen.getByText('停机打断')).toBeTruthy()
     expect(screen.queryByText('上轮失败')).toBeNull()
+    // 黄只归 ASK（statusdot-amber-revert-1231）：被打断落红座，不占 warning 黄座。
     const cutRow = screen.getByRole('treeitem')
-    expect(cutRow.querySelector('[data-state="warning"]')).not.toBeNull()
-    expect(cutRow.querySelector('[data-state="error"]')).toBeNull()
+    expect(cutRow.querySelector('[data-state="error"]')).not.toBeNull()
+    expect(cutRow.querySelector('[data-state="warning"]')).toBeNull()
     cut.unmount()
 
     // An ordinary turn failure keeps its own wording and the red face.

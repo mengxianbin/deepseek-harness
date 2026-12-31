@@ -673,23 +673,16 @@ function sessionBaseStatuses(
   // the row is not itself running (失败 ⟺ 停轮未读带 `!running` 闸): a re-run
   // still wears the ongoing ring, and neither a running subagent nor a live
   // job may cover the red face. The red dot embeds ✕ (勾成了/叹号等你/叉败了,
-  // 五态定稿 §二). A shutdown cut — own turn, killed subagent, or killed job —
-  // is an external interruption rather than the row's own failure, so since
-  // statusdot-cut-amber-1230 it takes the amber warning seat under its own
-  // name 停机打断 instead of the red face (红只给真异常, the same 红纯度 line
-  // gap-H drew for 主动中止); the recovery differs (resume vs retry), which is
-  // why its wording stays distinct from the ordinary 上轮失败. The losing
-  // wake-up and both busy arrangements ride the hover card as secondary lines.
+  // 五态定稿 §二); a shutdown cut — own turn, killed subagent, or killed job —
+  // names itself 停机打断 instead of the ordinary 上轮失败, because the
+  // recovery differs (resume vs retry). The losing wake-up and both busy
+  // arrangements ride the hover card as secondary lines.
   if (!node.running && node.completed && node.completionOutcome === 'failed') {
-    if (node.completionInterrupted === true) {
-      return ranked({
-        state: 'warning',
-        label: t('status.workInterrupted'),
-      }, subagents, jobs, wakeup)
-    }
     return ranked({
       state: 'error',
-      label: t('status.turnFailed'),
+      label: node.completionInterrupted === true
+        ? t('status.workInterrupted')
+        : t('status.turnFailed'),
     }, subagents, jobs, wakeup)
   }
   if (node.running) {
