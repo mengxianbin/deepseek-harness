@@ -34,7 +34,7 @@ import type {
   ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionRowActionProps,
 } from '../contract/slots.ts'
-import { isStaleSeal, type SealCriterion, type SessionSealInfo } from './seal.ts'
+import { isStaleSeal, type FourTupleDim, type SealCriterion, type SealReadings, type SessionSealInfo } from './seal.ts'
 import css from '../rows/Rows.module.css'
 import browserCss from '../rows/WorkspaceBrowser.module.css'
 
@@ -107,6 +107,11 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
   const seal = request.seal
   const criteria = seal?.criteria
   const forced = seal !== undefined && !isStaleSeal(seal)
+  // archive-dialog-detail-1230: the red confirmation leads with one plain
+  // headline and the four-dim list; the legacy status line only speaks when
+  // neither of them is explaining the row (timeout rows keep it).
+  const showHeadline = forced && seal?.verdict === 'UNSEALED'
+  const showDims = forced && seal?.readings !== undefined
   // The reason field grows to its content (archive-seal-criteria-1205): the
   // force reason outgrew one line long before it outgrew the dialog, and a
   // clipped field hides exactly the text the operator is reviewing.
@@ -160,7 +165,13 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
         </>
       )}
     >
-      {seal !== undefined && criteria === undefined && (
+      {showHeadline && (
+        <div className={browserCss.sealHeadline}>{t('archive.seal.headline')}</div>
+      )}
+      {showDims && seal?.readings !== undefined && (
+        <SealFourDimList readings={seal.readings} t={t} />
+      )}
+      {seal !== undefined && criteria === undefined && !showDims && (
         <div className={browserCss.sealStatus}>{sealStatusLine(seal, t)}</div>
       )}
       {seal !== undefined && criteria !== undefined && (
@@ -191,6 +202,57 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       )}
       {error !== null && <div className={browserCss.renameError} role="alert">{error}</div>}
     </Modal>
+  )
+}
+
+/** The four-tuple dimensions, in the host's fold order (the `readings` keys). */
+const FOUR_DIMS: readonly FourTupleDim[] = ['contract', 'e8', 'pushed', 'debt']
+
+/**
+ * The four-dim list (archive-dialog-detail-1230): one line per dimension —
+ * glyph, name, state word, and the one-line human reason a failing dim
+ * carries — the 「主干一句 + 清单列出原因，每原因换行」 the operator asked for.
+ * A passing dim stops at the state word; the machine `note` rides the row's
+ * hover title as the audit trail. Headline/name/why copy lives in the locale
+ * dictionaries (verify-client-ui-i18n); `source`/`note` render verbatim.
+ * @param readings - the host's four-tuple readings for this row.
+ * @param t - the locale seat.
+ * @returns the list shown under the headline, or nothing without readings.
+ */
+function SealFourDimList({ readings, t }: {
+  readings: SealReadings
+  t: SessionArchiveConfirmProps['t']
+}) {
+  return (
+    <ul className={browserCss.sealDims} aria-label={t('archive.seal.dimsLabel')}>
+      {FOUR_DIMS.map((dim) => {
+        const reading = readings[dim]
+        const mark = reading.state === 'pass' ? '✓' : reading.state === 'fail' ? '✕' : '⚠'
+        const stateWord = reading.state === 'pass'
+          ? t('archive.seal.criteria.pass')
+          : reading.state === 'fail'
+            ? t('archive.seal.dims.fail')
+            : t('archive.seal.criteria.unreadable')
+        const why = reading.state === 'fail'
+          ? t(`archive.seal.why.${dim}`)
+          : reading.state === 'unreadable'
+            ? t('archive.seal.why.unreadable')
+            : undefined
+        const stateClass = reading.state === 'fail'
+          ? browserCss.sealCriterionFail
+          : reading.state === 'unreadable'
+            ? browserCss.sealCriterionUnreadable
+            : browserCss.sealCriterionPass
+        return (
+          <li key={dim} className={`${browserCss.sealDimRow} ${stateClass}`} title={reading.note}>
+            <span className={browserCss.sealMark} aria-hidden="true">{mark}</span>
+            <span className={browserCss.sealCriterionName}>{t(`archive.seal.dim.${dim}`)}</span>
+            <span className={browserCss.sealStateTag}>{stateWord}</span>
+            {why !== undefined && <span className={browserCss.sealDimWhy}>{why}</span>}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
