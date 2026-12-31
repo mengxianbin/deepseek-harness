@@ -166,11 +166,13 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     expect(mergeKey('node a.js')).not.toBe(mergeKey('node b.js'))
   })
 
-  it('nightlyStartDeadlineOk = local [05:00, 05:55) — 白日不执行夜间队列条目', () => {
+  it('nightlyStartDeadlineOk = local [05:00, 07:00) — 白日不执行夜间队列条目（窗值随 q-nightly-window 乙放宽）', () => {
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 0).getTime())).toBe(true)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 54).getTime())).toBe(true)
-    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 55).getTime())).toBe(false)
-    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 0).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 55).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 0).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 59).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 7, 0).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 4, 59).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 14, 0).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 0, 30).getTime())).toBe(false)
