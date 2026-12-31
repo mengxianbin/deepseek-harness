@@ -31,7 +31,11 @@ export type SessionSealVerdict = 'DONE' | 'N_A' | 'UNSEALED' | 'NEUTRAL' | 'LEGA
  * `gate-timeout` (archive-timeout-confirm-1224, ruling 2026-12-24) is a
  * CLIENT-SYNTHETIC value the request ceiling raises — it is deliberately not
  * in the server vocabulary: `parseSealRow` keeps rejecting it on the wire, so
- * only this module can construct it. */
+ * only this module can construct it.
+ * `4t-red-<dim>` / `4t-unreadable-<dim>` (archive-dialog-detail-1230) are the
+ * four-tuple fold's details — until this ticket the whitelist dropped them on
+ * the wire, so the dialog lost the condition name and the ledger token fell
+ * back to the bare verdict (the 27-sample attribution break). */
 export type SessionSealDetail =
   | 'sentinel-pending'
   | 'save-tail-no-sentinel'
@@ -39,6 +43,41 @@ export type SessionSealDetail =
   | 'sentinel-stale'
   | 'no-endorsement'
   | 'gate-timeout'
+  | `4t-red-${FourTupleDim}`
+  | `4t-unreadable-${FourTupleDim}`
+
+/** The four-tuple dimension tokens the host folds into `4t-*` details (archive-dialog-detail-1230). */
+export type FourTupleDim = 'contract' | 'e8' | 'pushed' | 'debt'
+
+/** One four-tuple dimension's state as contract C1 reports it (host `DimState`). */
+export type SealDimState = 'pass' | 'fail' | 'unreadable'
+
+/**
+ * One dimension's reading (archive-dialog-detail-1230): the fold state plus
+ * the structured source anchor and machine note it came from. All three fields
+ * are server wording — the dialog renders them verbatim and owns no copy of
+ * them (verify-client-ui-i18n), exactly like the criteria table.
+ */
+export interface SealDimReading {
+  /** Whether this dimension blocks the archive. */
+  state: SealDimState
+  /** Endpoint / script anchor this reading came from. */
+  source: string
+  /** Machine note (`alive-binding`, `task-not-done`, …). */
+  note: string
+}
+
+/**
+ * The four dimensions in fold order contract → e8 → pushed → debt
+ * (archive-dialog-detail-1230): what the dialog's four-dim list renders and
+ * what the C4 write-back stores for the audit.
+ */
+export interface SealReadings {
+  contract: SealDimReading
+  e8: SealDimReading
+  pushed: SealDimReading
+  debt: SealDimReading
+}
 
 /**
  * Criterion id vocabulary: an opaque server token, parsed as a non-blank
@@ -122,6 +161,14 @@ export interface SessionSealInfo {
    * a malformed table — falls the dialog back to the single status line.
    */
   criteria?: readonly SealCriterion[]
+  /**
+   * The host's four-tuple readings for this row (archive-dialog-detail-1230):
+   * the dialog's four-dim list renders them, and the C4 write-back stores them
+   * into the ledger so the audit carries what the dialog showed. Absent — a
+   * synthetic row (gate-timeout) or a malformed table — the dialog falls back
+   * to the status line (fail-open, same rule as `criteria`).
+   */
+  readings?: SealReadings
 }
 
 /** Contract C4 `POST /archive-override` body. */
@@ -134,6 +181,18 @@ export interface ArchiveOverrideRequest {
   reason?: string
   /** Ledger seal token (contract C3 stores it as a string). */
   seal?: string
+  /**
+   * The gate's folded detail, verbatim (archive-dialog-detail-1230): the
+   * server stores it beside the seal token so the audit names the condition
+   * even when the token is read as prose. Absent when the row carried none.
+   */
+  detail?: SessionSealDetail
+  /**
+   * The four-tuple readings the dialog showed (archive-dialog-detail-1230),
+   * stored verbatim so the ledger carries what the operator confirmed.
+   * Absent when the row carried none (e.g. a synthetic timeout row).
+   */
+  readings?: SealReadings
 }
 
 /** Same-origin seal check the plugin host half serves (contract C1). */
@@ -170,6 +229,57 @@ const CRITERION_STATES: ReadonlySet<SealCriterionState> = new Set<SealCriterionS
 
 /** The known criterion layers, for response parsing (absent is fine). */
 const CRITERION_LAYERS: ReadonlySet<SealCriterionLayer> = new Set<SealCriterionLayer>(['session', 'line'])
+
+/** The four-tuple dimensions, in the host's fold order, for response parsing. */
+const FOUR_DIMS: readonly FourTupleDim[] = ['contract', 'e8', 'pushed', 'debt']
+
+/** The known four-tuple dimension states, for response parsing. */
+const DIM_STATES: ReadonlySet<SealDimState> = new Set<SealDimState>(['pass', 'fail', 'unreadable'])
+
+/**
+ * The host's four-tuple detail spelling (archive-dialog-detail-1230), checked
+ * by pattern so a dirty value stays out: only the fold's own `4t-red-<dim>` /
+ * `4t-unreadable-<dim>` over a known dimension pass. The five legacy details
+ * and the client-synthetic `gate-timeout` stay in {@link DETAILS}.
+ */
+const FOUR_TUPLE_DETAIL_RE = /^4t-(?:red|unreadable)-(?:contract|e8|pushed|debt)$/
+
+/**
+ * Whether a server `detail` belongs to this module's vocabulary: the legacy
+ * set or the four-tuple fold's spelling (whitelist-by-pattern — the whole
+ * point of the whitelist is that unknown strings never reach the dialog or the
+ * ledger token).
+ * @param value - the raw `detail` field.
+ * @returns true for a known detail.
+ */
+function isKnownDetail(value: string): boolean {
+  return DETAILS.has(value as SessionSealDetail) || FOUR_TUPLE_DETAIL_RE.test(value)
+}
+
+/**
+ * Parse one row's four-tuple `readings` (archive-dialog-detail-1230): the four
+ * dims in fold order, each a `{state, source, note}` server-worded reading.
+ * Dropped as a whole when anything is off (missing dim, unknown state, non-
+ * string field) — the row keeps its verdict and detail, and the dialog falls
+ * back to the status line. This never drops the row (same rule as the criteria
+ * table: a partially valid reading could hide the dimension that blocks).
+ * @param value - the raw `readings` field.
+ * @returns the parsed readings, or nothing when they cannot be trusted as a whole.
+ */
+function parseSealReadings(value: unknown): SealReadings | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const candidate = value as Record<string, unknown>
+  const parsed = {} as SealReadings
+  for (const dim of FOUR_DIMS) {
+    const entry = candidate[dim]
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
+    const reading = entry as { state?: unknown; source?: unknown; note?: unknown }
+    if (typeof reading.state !== 'string' || !DIM_STATES.has(reading.state as SealDimState)) return undefined
+    if (typeof reading.source !== 'string' || typeof reading.note !== 'string') return undefined
+    parsed[dim] = { state: reading.state as SealDimState, source: reading.source, note: reading.note }
+  }
+  return Object.freeze(parsed)
+}
 
 /**
  * Parse one row's `criteria` table (archive-seal-criteria-1205), item by item
@@ -290,6 +400,11 @@ export function archiveOverrideRequest(
     ids: [sessionId],
     mode: 'force',
     seal: sealLedgerToken(seal),
+    // archive-dialog-detail-1230: carry the gate's own detail + readings so
+    // the ledger stores the condition name and the four-dim readings instead
+    // of only the bare verdict group.
+    ...(seal.detail !== undefined ? { detail: seal.detail } : {}),
+    ...(seal.readings !== undefined ? { readings: seal.readings } : {}),
     ...(trimmed === '' ? {} : { reason: trimmed }),
   }
 }
@@ -302,12 +417,21 @@ export function archiveOverrideRequest(
  */
 function parseSealRow(row: unknown): { id: SessionId; seal: SessionSealInfo } | undefined {
   if (typeof row !== 'object' || row === null) return undefined
-  const candidate = row as { id?: unknown; verdict?: unknown; detail?: unknown; followUpCount?: unknown; criteria?: unknown }
+  const candidate = row as {
+    id?: unknown
+    verdict?: unknown
+    detail?: unknown
+    followUpCount?: unknown
+    criteria?: unknown
+    readings?: unknown
+  }
   if (typeof candidate.id !== 'string' || candidate.id === '') return undefined
   if (typeof candidate.verdict !== 'string') return undefined
   if (!VERDICTS.has(candidate.verdict as SessionSealVerdict)) return undefined
   const seal: SessionSealInfo = { verdict: candidate.verdict as SessionSealVerdict }
-  if (typeof candidate.detail === 'string' && DETAILS.has(candidate.detail as SessionSealDetail)) {
+  // Whitelist-only (legacy set + the `4t-*` fold spelling): an unknown detail
+  // never reaches the dialog copy or the ledger token.
+  if (typeof candidate.detail === 'string' && isKnownDetail(candidate.detail)) {
     seal.detail = candidate.detail as SessionSealDetail
   }
   if (typeof candidate.followUpCount === 'number' && Number.isFinite(candidate.followUpCount)) {
@@ -317,6 +441,10 @@ function parseSealRow(row: unknown): { id: SessionId; seal: SessionSealInfo } | 
   // (fail-open), so verdict/detail/followUpCount decisions stay untouched.
   const criteria = parseSealCriteria(candidate.criteria)
   if (criteria !== undefined) seal.criteria = criteria
+  // Same fail-open rule as `criteria` (archive-dialog-detail-1230): a malformed
+  // four-tuple drops the list, never the row.
+  const readings = parseSealReadings(candidate.readings)
+  if (readings !== undefined) seal.readings = readings
   return { id: candidate.id as SessionId, seal }
 }
 

@@ -12,6 +12,7 @@ import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
+import { bootTrace } from './boot-trace.ts'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -130,7 +131,13 @@ export class SessionObservationReader {
       }
       let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
       if (entry === undefined) {
+        // revive-bigtx-resume-lag-1229 phase0 拆段插桩：observe 冷读二分 =
+        // decode（loadSource = open+read+zstd+解析+校验+freeze）vs fold
+        // （sessions.prepare = checkSessionLog 逐事件推进）——observe= 总时长
+        // 减去本两段即 stat/缓存等杂项；读数面 = boot-trace.jsonl observe-phase。
+        const decodeStartedAt = Date.now()
         const loaded = await this.loadSource(persistence, sessionId, signal)
+        bootTrace('observe-phase', decodeStartedAt, { phase: 'decode', sessionId, events: loaded.events.length })
         throwIfObservationAborted(signal)
         const attached = this.ctx.sessions.get(sessionId)
         if (attached !== undefined) return this.live(attached, projectionMode)
@@ -138,6 +145,7 @@ export class SessionObservationReader {
         // are owned by this read, so the combined seed needs no copy.
         const seed = loaded.events
         let session: Session
+        const foldStartedAt = Date.now()
         try {
           session = this.ctx.sessions.prepare(sessionId, {
             seed,
@@ -145,6 +153,7 @@ export class SessionObservationReader {
             inheritedEventCount: loaded.inheritedEventCount,
             eventState: loaded.eventState,
           })
+          bootTrace('observe-phase', foldStartedAt, { phase: 'fold', sessionId, events: seed.length })
         } catch (error: unknown) {
           // The store rejects an id with a live owner: that owner is the
           // fresher source, so retry the live path. Any other rejection means
