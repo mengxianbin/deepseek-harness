@@ -317,12 +317,17 @@ export class ApiSessionAgentController {
 
   private async resume(sessionId: SessionId, supplied?: SessionObservation): Promise<Agent> {
     if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
+    // revive-bigtx-resume-lag-1229 拆段插桩①：observeSession（转录观察读取本体）
+    // 耗时——与 resume-timing 的 preRead/agentsResume 行拼出 resume 链内部分布，
+    // 指认 claim 腿 980s 花在「读」还是「等」（读数面 = 详情档 §分期7）。
+    const observeStartedAt = Date.now()
     try {
       // projectionMode 'none': this path needs the header, the events, and
       // the preset — never a projection snapshot — so the observation skips
       // the unit fold and presetForObservation replays it exactly
       // (revive-bigtx-resume-lag-1229 第0档 step 3).
       using observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' })
+      auditLine(`resume-timing ${sessionId} observe=${Date.now() - observeStartedAt}ms source=${observation.source} events=${observation.events.length}`)
       return await this.resumeObserved(sessionId, observation)
     } catch (error: unknown) {
       if (error instanceof SessionQueryError
@@ -352,12 +357,17 @@ export class ApiSessionAgentController {
     // client pulls an existing Session back to life, and the Host log kept no
     // record of which session rose when. stdout lands in dsh-web.log.
     const preRead = this.preReadFor(observation)
+    // revive-bigtx-resume-lag-1229 拆段插桩②：preRead 命中态（切片大小 = 尾部
+    // 加载是否真生效的直接读数）+ agents.resume 耗时。
+    const preReadState = preRead === undefined ? 'miss' : `hit persisted=${preRead.persistedEventCount}`
+    const agentsResumeStartedAt = Date.now()
     const resumed = await this.ctx.agents.resume({
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(),
       setup: composition.setup,
       ...preRead === undefined ? {} : { preRead },
     })
+    auditLine(`resume-timing ${sessionId} preRead=${preReadState} agentsResume=${Date.now() - agentsResumeStartedAt}ms`)
     auditLine(`resumed session ${sessionId} reason=attach`)
     return resumed.agent
   }

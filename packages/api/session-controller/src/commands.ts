@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { auditLine } from '@deepseek-ai/dsh-audit-line'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
@@ -645,7 +646,12 @@ export class SessionCommandController {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+    // revive-bigtx-resume-lag-1229 拆段插桩③：受理前置（resolveAgent = 冷会话
+    // resume 链）耗时——与 dsh-web 侧 nudge-prompt-timing 总读数相减 = 受理后
+    // 到「领走入轮」的等待。
+    const resolveStartedAt = Date.now()
     const agent = await this.resolveAgent(request.sessionId)
+    auditLine(`prompt-resolve-timing ${request.sessionId} resolveAgent=${Date.now() - resolveStartedAt}ms`)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
     if (request.content.length === 0) {
       try {
