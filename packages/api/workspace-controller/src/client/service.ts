@@ -178,14 +178,14 @@ export class WorkspaceController extends Service implements IWorkspaces {
     const source = options.source
     const result = await this.model.archiveSession(sessionId, {
       ...options,
-      ...(source === undefined ? {} : { source }),
+      ...(source === undefined ? {} : { source: source }),
     })
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
   async unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void> {
     const source = options?.source
-    const result = await this.model.unarchiveSession(sessionId, source === undefined ? undefined : { source })
+    const result = await this.model.unarchiveSession(sessionId, source === undefined ? undefined : { source: source })
     if (!result.ok) throw commandError('session unarchive', result.error)
   }
 
