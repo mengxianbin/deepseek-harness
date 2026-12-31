@@ -844,6 +844,52 @@
   color: var(--dsw-alias-state-warn-primary);
 }
 
+/* The headline + four-dim list (archive-dialog-detail-1230): the red dialog's
+   plain lead sentence and one line per four-tuple dimension — glyph, name,
+   state word, and the human reason a failing dim carries. */
+.sealHeadline {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.sealDims {
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sealDimRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sealDimRow .sealStateTag {
+  margin-left: 0;
+}
+
+.sealDimWhy {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sealCriterionFail .sealDimWhy {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sealCriterionUnreadable .sealDimWhy {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 .sealCriterionNa .sealStateTag {
   margin-left: 0;
   background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent);

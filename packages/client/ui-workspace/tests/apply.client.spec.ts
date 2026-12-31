@@ -882,7 +882,7 @@ describe('ui-workspace apply', () => {
       expect(archiveSession).toHaveBeenLastCalledWith('busy', { stopActivity: true })
       await vi.waitFor(() => {
         expect(overrideBodies(fetchMock)).toEqual([
-          { ids: ['busy'], mode: 'force', seal: 'sentinel-pending', reason: '板行已收口、强归补账' },
+          { ids: ['busy'], mode: 'force', seal: 'sentinel-pending', detail: 'sentinel-pending', reason: '板行已收口、强归补账' },
         ])
       })
       expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'stoppedAndArchived', sessionId: 'busy' })
