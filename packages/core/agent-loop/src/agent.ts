@@ -43,6 +43,7 @@ import { ToolActivationError, ToolBatchExecutionError } from '@deepseek-ai/dsh-t
 import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReactLoopInbox } from './inbox.ts'
+import { noteDispatch } from './dispatch-journal.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
 
@@ -766,6 +767,18 @@ export class ReactLoopAgent implements Agent {
         step,
         (frame) => { this.dispatch.emit('agent/assistant-stream', { frame }) },
       )
+      // Dispatch journal (death-obs-strengthen-1230): one millisecond-stamped
+      // line before the request leaves the process — the "last action before
+      // death" record no exit hook can recover after a hard kill. Fire-and-
+      // forget, fail-open, zero timers, zero synchronous writes.
+      noteDispatch({
+        sessionId: this.session.id,
+        turn,
+        step,
+        provider: request.provider,
+        model: request.model,
+        attempt: this.assistantAttemptCounter,
+      })
       let started = false
       try {
         const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)

@@ -420,7 +420,7 @@ describe('ui-workspace apply', () => {
     expect(b.slots.entries('workspace.toast').map(row => row.options.key)).toEqual([
       'readingFailed',
       'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
-      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
+      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'freezeActionFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
       // FORK archive-seal-gate-ui-1028: the stale tier's one-line prompt.
       'sealStale',
       // archive-seal-falsered-1116 段3 灯门对账: the lamp-green × recheck-red retry prompt.
