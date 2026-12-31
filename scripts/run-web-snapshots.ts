@@ -14,6 +14,7 @@ import {
   ownsWebSnapshotSerialFiles,
   parseWebSnapshotShard,
 } from './web-snapshot-projects.ts'
+import { PREBUILD_HINT, checkWebPrebuild, prebuildRoot } from './web-prebuild-check.ts'
 
 /**
  * Pool size used when nothing asked for one.
@@ -36,6 +37,14 @@ if (!Number.isSafeInteger(workers) || workers < 1 || (workerRaw !== undefined &&
 }
 const shard = parseWebSnapshotShard(process.env.DSH_WEB_SNAPSHOT_SHARD)
 const shardArgs = shard === undefined ? [] : [`--shard=${String(shard.index)}/${String(shard.count)}`]
+// e2e-prebuild-check-1231：起跑前构建元数据核验（fail-loud，判据源 = q-ci-build-contract 甲）。
+// 缺/旧 dist 元数据时设置版本行会被静默省略（settings-chrome 4 红同源）→ 报「先跑 pnpm run build」。
+const prebuild = checkWebPrebuild(prebuildRoot())
+if (!prebuild.ok) {
+  console.error(`web prebuild check FAILED: ${prebuild.reason}`)
+  console.error(`  → ${PREBUILD_HINT}`)
+  process.exit(1)
+}
 const ownsSerialFiles = ownsWebSnapshotSerialFiles(shard)
 const invocation = pnpmInvocation(['exec', 'vitest', 'run', '--config', 'vitest.web.config.ts'])
 let serialStatus = 0

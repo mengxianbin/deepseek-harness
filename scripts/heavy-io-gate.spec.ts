@@ -1229,11 +1229,13 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(await fullScanAdmission('run-oxlint.ts --config .oxlintrc.staged.json --fix && pnpm run typecheck:split', env)).toMatchObject({ kind: 'nightly', signal: 'N2' })
   })
 
-  it('reads the S3 nightly window as local [05:00, 06:00)', () => {
+  it('reads the S3 nightly window as local [05:00, 07:00)（窗值随 q-nightly-window 乙放宽）', () => {
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 0).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 59).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 4, 59).getTime())).toBe(false)
-    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(false)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 59).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 7, 0).getTime())).toBe(false)
     expect(inNightlyWindow(new Date(2026, 11, 15, 14, 0).getTime())).toBe(false)
   })
 

@@ -492,6 +492,32 @@ export class WorkspaceRegistry extends Service {
   }
 
   /**
+   * The single archive-action entry (archive-action-single-entry-1230, G6):
+   * every production initiator funnels here — `WorkspaceCommands` (all
+   * client legs over the remote) and the archive plugin's host wrapper
+   * (plugin REST + cascade) — while {@link archiveSession} stays the raw
+   * write verb for this entry, the internal cascade, and tests. A thin
+   * forward: attribution rides through unchanged (`unattributed` when the
+   * caller declares nothing); zero policy change.
+   * @param sessionId - The session to archive.
+   * @param options - Whether running work is stopped instead of refusing.
+   * @returns resolution after durability, any stop requests, and follow-up admission.
+   */
+  requestArchiveSession(sessionId: SessionId, options?: ArchiveSessionOptions): Promise<void> {
+    return this.archiveSession(sessionId, options ?? { source: 'unattributed' })
+  }
+
+  /**
+   * The single archive-action entry's unarchive half (symmetric with
+   * {@link requestArchiveSession}): same funnels, same thin-forward rule.
+   * @param sessionId - The session to unarchive.
+   * @returns resolution after durability.
+   */
+  requestUnarchiveSession(sessionId: SessionId, options?: UnarchiveSessionOptions): Promise<void> {
+    return this.unarchiveSession(sessionId, options ?? { source: 'unattributed' })
+  }
+
+  /**
    * The single-id archive write behind {@link archiveSession} and its
    * cascade: existence and activity checks, then one durable state write.
    * Runs only inside an already-queued operation and never enqueues itself
