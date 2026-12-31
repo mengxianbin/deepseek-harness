@@ -250,18 +250,21 @@ export async function wakeFrozen(view: FrozenSessionView): Promise<WakeResult> {
       const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
       return { ok: false, message: body?.error ?? String(response.status) }
     }
-    // Event-driven re-pull (§6.7.1 推送 + 列表刷新), never a timer; a failed
-    // pull leaves the badge to the host push — fail-open either way.
-    try {
-      await source?.refresh?.()
-    } catch {
-      /* fail-open: the push still lands the release. */
-    }
     return { ok: true }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   } finally {
     clearTimeout(timer)
+    // Event-driven re-pull on EVERY exit path (§6.7.1 推送 + 列表刷新;
+    // freeze-toast-1230 判据⑥): a refused or timed-out write may still land
+    // late server-side (假失败家族), and a 409 answers for state the list
+    // never saw — one refresh either way. A failed pull leaves the badge to
+    // the host push — fail-open either way.
+    try {
+      await source?.refresh?.()
+    } catch {
+      /* fail-open: the push still lands the release. */
+    }
   }
 }
 
@@ -293,19 +296,22 @@ export async function freezeSession(sessionId: string, reason: string): Promise<
       const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
       return { ok: false, message: body?.error ?? String(response.status) }
     }
-    // Event-driven re-pull (§6.7.1 推送 + 列表刷新), same as wake: the badge and
-    // composer block appear without a page event; a failed pull leaves the
-    // host push to land it — fail-open either way.
-    try {
-      await source?.refresh?.()
-    } catch {
-      /* fail-open: the push still lands the freeze. */
-    }
     return { ok: true }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   } finally {
     clearTimeout(timer)
+    // Event-driven re-pull on EVERY exit path (§6.7.1 推送 + 列表刷新;
+    // freeze-toast-1230 判据⑥): a refused (409 已冻) or timed-out write may
+    // still land late server-side (假失败家族 = 04:22 超时 → 04:24 晚落), and
+    // the list would sit on the stale value until a manual F5 — one refresh
+    // either way, so the badge/converge never waits for a page event. A failed
+    // pull leaves the host push to land it — fail-open either way.
+    try {
+      await source?.refresh?.()
+    } catch {
+      /* fail-open: the push still lands the freeze. */
+    }
   }
 }
 
