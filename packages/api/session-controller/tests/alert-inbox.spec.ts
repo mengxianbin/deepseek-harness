@@ -135,7 +135,7 @@ describe('foldAlertInbox (写侧聚类 + 三通道, 设计档 §七)', () => {
     base = foldAlertInbox(
       stateOf({
         'sess-1': { lastFailureAt: start + 7 * 60 * 60 * 1000, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 },
-        'sess-2': { lastFailureAt: start + 7 * 60 * 60 * 1000 + 60_000, lastFailureForm: 'spend-progress', stopped: null, lastSuccessAt: 0 },
+        'sess-2': { lastFailureAt: start + 7 * 60 * 60 * 1000 + 60_000, lastFailureForm: 'spend-progress', stopped: 'progress-retry-failed', lastSuccessAt: 0 },
       }),
       base,
       start + 7 * 60 * 60 * 1000 + 60_000,
@@ -146,6 +146,36 @@ describe('foldAlertInbox (写侧聚类 + 三通道, 设计档 §七)', () => {
     const family = base?.entries.find(entry => entry.cause === 'zero-token')
     expect(family?.attempts).toBe(2)
     expect(family?.lastAt).toBe(start + 7 * 60 * 60 * 1000)
+  })
+
+  it('入族口径修订（裁定 D + 甲案，#revive-fail-drift）: 非停摆 spend-progress 不入族, 停摆才入族恰计一次', () => {
+    const start = 1_700_000_000_000
+    // ① 进度死亡但会话未停摆 → 不产生信箱事件（复活已生效, 只走分诊补试）。
+    let base = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: start, lastFailureForm: 'spend-progress', stopped: null, lastSuccessAt: 0 } }),
+      undefined,
+      start,
+    )?.doc
+    expect(base?.entries).toHaveLength(0)
+    // ② 同会话再次进度死亡且已停摆（progress-retry-failed, §三「停在原地 + 清单」）
+    //    → 入族恰一次（水位推进只计停摆事件）。
+    base = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: start + 60_000, lastFailureForm: 'spend-progress', stopped: 'progress-retry-failed', lastSuccessAt: 0 } }),
+      base,
+      start + 60_000,
+    )?.doc
+    expect(base?.entries).toHaveLength(1)
+    expect(base?.entries[0]?.cause).toBe('spend-progress')
+    expect(base?.entries[0]?.attempts).toBe(1)
+    expect(base?.entries[0]?.tokens).toBe(0)
+    // ③ 其余形态不受修订影响: zero-token 非停摆照常入族（既有聚类口径）。
+    base = foldAlertInbox(
+      stateOf({ 'sess-2': { lastFailureAt: start + 120_000, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 } }),
+      base,
+      start + 120_000,
+    )?.doc
+    expect(base?.entries).toHaveLength(2)
+    expect(base?.entries.map(entry => entry.cause).sort()).toEqual(['spend-progress', 'zero-token'])
   })
 
   it('改判 C: 会话复活完成 turn 不再自动归档——红由人工已读才消（条目体永在）', () => {

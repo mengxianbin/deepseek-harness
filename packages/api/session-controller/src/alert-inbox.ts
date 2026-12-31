@@ -932,7 +932,16 @@ export function foldAlertInbox(
       const failureAt = numberOr(session.lastFailureAt, 0)
       const cause = stringOr(session.lastFailureForm) ?? stringOr(session.stopped) ?? 'unknown'
       if (failureAt > previous.failureAt) {
-        events.push({ sessionId, at: failureAt, cause, tokens: numberOr(session.lastFailureTokens, 0) })
+        // 入族口径修订（2026-12-31 裁定 D + 甲'，m-note 板行 #revive-fail-drift；
+        // 设计档 session-revival-v2-alert-inbox-1116.md §三「告警入族口径修订」）：
+        // `spend-progress` = 花钱且有进展 = 复活已生效——非停摆的进度死亡只走分诊
+        // （冷却 + 补试），不产生信箱事件；仅会话停摆（stopped 非空 = 补试耗尽
+        // progress-retry-failed，§三 第 4 行「停在原地 + 清单」）才作为失败入族，
+        // 留原族。其余形态照旧入族；seen 水位照常推进（count-only drift 既有口径）。
+        const stopped = stringOr(session.stopped)
+        if (cause !== 'spend-progress' || stopped !== undefined) {
+          events.push({ sessionId, at: failureAt, cause, tokens: numberOr(session.lastFailureTokens, 0) })
+        }
       }
       const probeRed = session.probeRedAlarmed === true
       if (probeRed && !previous.probeRed) {
