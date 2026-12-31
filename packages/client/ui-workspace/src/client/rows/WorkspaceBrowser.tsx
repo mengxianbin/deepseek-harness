@@ -1329,7 +1329,7 @@ export function WorkspaceBrowser({
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
   const onSessionUnarchive = (sessionId: SessionNode['id']) => {
-    unarchiveSession(sessionId).catch((reason: unknown) => {
+    unarchiveSession(sessionId, { source: 'native-ui' }).catch((reason: unknown) => {
       console.warn('session unarchive rejected:', reason)
     })
   }

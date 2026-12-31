@@ -10,9 +10,9 @@
  *      → dropped 留痕，⛔ 绝不静默回退 mainCwd）+ worktree 级 2（命令体硬编码 `.wt/`
  *      路径 → 丢弃留痕）+ 流水线顺序（build →
  *      typecheck → lint → test → 其他，组内 FIFO —— 构建中间产物暖后续）。
- *   2. 仅本地 [05:00, 05:55) 起跑新条目（`nightlyStartDeadlineOk`，单源复用
+ *   2. 仅本地 [05:00, 07:00) 起跑新条目（`nightlyStartDeadlineOk`，单源复用
  *      `inNightlyWindow`）——「白日不执行夜间队列条目」的机检化；窗外起手 = 响亮拒跑
- *      （exit 2 + log，队列零改动）；05:55 后未起跑的行原样留队（不取消不重排，次夜续）。
+ *      （exit 2 + log，队列零改动）；07:00 后未起跑的行原样留队（不取消不重排，次夜续）。
  *   3. 逐条 `enterHeavyIoGate('nightly-queue-consume')` 拿锁（合成串不撞全冷形 / S1 族 /
  *      黑名单）→ spawn 代表命令（cwd = R1 解析后执行位，**直跑不复过闸**——队列行本就是闸内
  *      inner 形，复过闸会在 06:00 后被 S3 重排队成循环；env 透传 `splitEnvAssignments`
@@ -200,13 +200,14 @@ export function planNightlyConsumption(
 }
 
 /**
- * 新条目起跑窗 = 本地 [05:00, 05:55)（夜窗内留 5 分钟收尾余量）。「白日不执行夜间队列
+ * 新条目起跑窗 = 本地 [05:00, 07:00)（起跑截止 = 夜窗终点，单源 inNightlyWindow；q-nightly-window 乙放宽）。「白日不执行夜间队列
  * 条目」的机检化；`inNightlyWindow` 单源复用（与闸 S3 判定同一体）。
  * @param nowMs - Epoch ms to judge (fixture seam for specs; production passes Date.now()).
  * @returns whether a new entry may start now.
  */
 export function nightlyStartDeadlineOk(nowMs: number): boolean {
-  return inNightlyWindow(nowMs) && new Date(nowMs).getMinutes() < 55
+  // q-nightly-window 乙（2026-12-31）：夜窗放宽至 [05:00,07:00) —— 占闸 92min 挤出旧 6 点窗致夜建连败（S3 拒跑）
+  return inNightlyWindow(nowMs)
 }
 
 /** 单代日志轮转（同 nightly-build.log/.old 口径）；轮转失败不阻断当夜消费。 */
@@ -281,7 +282,7 @@ async function consume(): Promise<number> {
 
   const nowMs = Date.now()
   if (!nightlyStartDeadlineOk(nowMs)) {
-    const message = `REFUSED outside the nightly start window (now=${new Date(nowMs).toISOString()}, need local [05:00,05:55)) — queue untouched (白日不执行夜间队列条目)`
+    const message = `REFUSED outside the nightly start window (now=${new Date(nowMs).toISOString()}, need local [05:00,07:00)) — queue untouched (白日不执行夜间队列条目)`
     log(message)
     try {
       process.stderr.write(`heavy-io-gate: nightly-queue-consume ${message}\n`)
@@ -351,7 +352,7 @@ async function consume(): Promise<number> {
   let executed = 0
   for (const [index, entry] of plan.execute.entries()) {
     if (!nightlyStartDeadlineOk(Date.now())) {
-      log(`deadline reached (local >= 05:55) — ${plan.execute.length - index} entries stay queued for the next night (不取消不重排)`)
+      log(`deadline reached (local >= 07:00) — ${plan.execute.length - index} entries stay queued for the next night (不取消不重排)`)
       break
     }
     const lease = await enterHeavyIoGate('nightly-queue-consume', process.env)

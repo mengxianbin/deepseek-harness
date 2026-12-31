@@ -29,7 +29,7 @@
  * Full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4): after the full-cold ticket and before the passthroughs, a
  * full/aggregate command (S1 families) is admitted only inside the local
- * [05:00, 06:00) nightly window or with a fullcheck ticket, and only from a
+ * [05:00, 07:00) nightly window or with a fullcheck ticket, and only from a
  * mainline checkout (S4, reusing prepush detectCheckout); a classified form
  * whose recent probe peaks violate the q1 band (S2: p95 ≤1.3G · p99 ≤1.5G ·
  * width ≤3.5) defers the same way. Deferral is loud — a `nightly-defer`
@@ -723,7 +723,7 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
  * 第 5 行 `oxlint-target-scan` = runnable-floor-admit-1221 件①甲案，Q3/Q4 回执 2026-12-21）──
  * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
  * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
- * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
+ * fullcheck 票 > 夜窗 [05:00,07:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
  * 票口只对既有四行开 = `N1_TICKET_ESCAPABLE`，第 5 行不给票逃）。
  * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
  * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
@@ -875,7 +875,11 @@ function fullScanBandKey(command: string): string | undefined {
   // `exec`); no target after the launcher → no pool (fail-open, 无账不判).
   const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:(run)\s+)?([\w:.-]+)/i.exec(command)
   if (key !== null) {
-    if (key[1] === undefined && /^(?:exec|dlx)$/i.test(key[2])) {
+    // TS2345 fix-forward (admit-coord-refound-1230, surfaced by typecheck
+    // scripts-misc.12): group 2 is a required match so target is always set —
+    // the guard only satisfies noUncheckedIndexedAccess, behavior unchanged.
+    const target = key[2]
+    if (key[1] === undefined && target !== undefined && /^(?:exec|dlx)$/i.test(target)) {
       const tail = command.slice(key.index + key[0].length)
       const tool = tail.split(/\s+/).find(token => token !== '' && !token.startsWith('-'))
       return tool === undefined ? undefined : `key:${tool}`
@@ -955,12 +959,14 @@ export function fullScanNowMs(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * S3 nightly window = local [05:00, 06:00) — the DSH-Nightly-Full-Build slot.
+ * S3 nightly window = local [05:00, 07:00) — the DSH-Nightly-Full-Build slot.
  * @param nowMs - Epoch ms to judge (from `fullScanNowMs`).
  * @returns whether now sits inside the nightly window.
  */
 export function inNightlyWindow(nowMs: number): boolean {
-  return new Date(nowMs).getHours() === 5
+  // q-nightly-window 乙（2026-12-31）：夜窗放宽至 [05:00,07:00) —— 占闸 92min 挤出旧 6 点窗致夜建连败（S3 拒跑）
+  const hour = new Date(nowMs).getHours()
+  return hour >= 5 && hour < 7
 }
 
 /**
@@ -983,7 +989,9 @@ export function fullScanMetricsPath(env: NodeJS.ProcessEnv): string {
   return env.DSH_GATE_RUN_METRICS ?? join(homedir(), '.dsh', 'gate-run-metrics.jsonl')
 }
 
-/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5. */
+/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5.
+ * 单样本验收重立后 (admit-coord-refound-1230 段三, 2026-12-31 落码): 1331.2 升为
+ * T 的 cap (只收紧不放松); p99/width 退水位参考读数、不再作 S2 触发 — 三数值零改。 */
 const BAND_P95_MAX_MB = 1.3 * 1024
 const BAND_P99_MAX_MB = 1.5 * 1024
 const BAND_WIDTH_MAX = 3.5
@@ -992,6 +1000,16 @@ const BAND_MIN_ROWS = 10
 /** Judge the recent tail only: pre-refactor peaks must not poison a fixed form. */
 const BAND_TAIL_ROWS = 100
 const BAND_WINDOW_DAYS = 14
+/** 单样本验收参数 (段三参数裁定 2026-12-31, ask note「Q3 按推荐」= 乙案):
+ * T(key) = min(U − B − M, 1331.2) · U = 2048 硬顶参照 (⛔ 不提顶) ·
+ * M = max(BAND_SAFETY_MIN_MB, BAND_SAFETY_KAPPA · B) · B = 同代标定窗 p95 − p50。 */
+const BAND_U_CEILING_MB = 2 * 1024
+const BAND_SAFETY_MIN_MB = 100
+const BAND_SAFETY_KAPPA = 0.5
+/** 换代时刻 (末条旧代行 ts; 代理 = 换代合入 main 时间)。换代规程 = 谁换代谁更新此值
+ * (band-epoch-recompute-1231 转设计输入收口后 = 人工维护)。只认新样本:
+ * 此线之前的行不入标定、不作样本 (attribution-fork 裁定)。 */
+const BAND_EPOCH_SINCE = '2026-12-24T08:32:04.128Z'
 
 function quantileNearestRank(sorted: readonly number[], q: number): number {
   const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))
@@ -1001,14 +1019,18 @@ function quantileNearestRank(sorted: readonly number[], q: number): number {
 }
 
 /**
- * S2 peak-band verdict for one band key (q1 波动带): reads the probe's
- * metrics rows, keeps the ones whose `cmd` classifies into the same key within
- * the recent window, and judges the tail against the band. Every read/parse
- * failure degrades to "no opinion" — this runs on the default-deny path where
- * a broken read must mean fail-open, never a throw.
+ * S2 单样本验收 verdict for one band key (admit-coord-refound-1230 · 段三参数裁定
+ * 2026-12-31 落码): reads the probe's metrics rows, keeps the ones whose `cmd`
+ * classifies into the same key, inside the recent window AND at/after the epoch
+ * (只认新样本 — 旧样本不入标定、不作样本), calibrates B on the same-epoch tail
+ * (n≥10 — 标定需样本量, 验收判定 n=1), and judges the LAST sample against
+ * T = min(2048 − B − M, 1331.2) (乙案 = 只收紧不放松, 现行常数作 cap 不改).
+ * Uncalibrated / no same-epoch sample / broken read all degrade to fail-open
+ * (待标定态) — this runs on the default-deny path where a broken read must mean
+ * fail-open, never a throw.
  * @param env - Environment supplying the metrics path override.
  * @param key - The band key from `fullScanForm`.
- * @returns whether the band is violated, plus the numbers for the detail line.
+ * @returns whether the single sample is over T, plus the numbers for the detail line.
  */
 export async function fullScanBandStatus(
   env: NodeJS.ProcessEnv,
@@ -1021,7 +1043,8 @@ export async function fullScanBandStatus(
     return { violated: false, detail: 'no metrics file (fail-open, 无账不判)' }
   }
   const floorMs = fullScanNowMs(env) - BAND_WINDOW_DAYS * 86_400_000
-  const peaks: number[] = []
+  const epochMs = Date.parse(BAND_EPOCH_SINCE)
+  const sameEpoch: number[] = []
   for (const line of raw.split('\n')) {
     if (line === '') continue
     let row: { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
@@ -1032,25 +1055,36 @@ export async function fullScanBandStatus(
     }
     if (typeof row.cmd !== 'string' || typeof row.peakWS_MB !== 'number') continue
     if (fullScanBandKey(row.cmd) !== key) continue
-    if (typeof row.ts === 'string') {
-      const tsMs = Date.parse(row.ts)
-      // Only clearly-stale rows drop; an unparseable or skewed timestamp keeps
-      // the row so a clock quirk can never silently empty the pool.
-      if (Number.isFinite(tsMs) && tsMs < floorMs) continue
+    // 只认新样本: an absent/unparseable ts cannot prove the epoch, so the row is
+    // unusable for calibration and as a sample (it may still sit in the file).
+    if (typeof row.ts !== 'string') continue
+    const tsMs = Date.parse(row.ts)
+    if (!Number.isFinite(tsMs)) continue
+    if (tsMs < floorMs) continue // clearly-stale rows drop from the window
+    if (tsMs < epochMs) continue // pre-epoch rows never judge (换代不重算的重立面)
+    sameEpoch.push(row.peakWS_MB)
+  }
+  const calib = sameEpoch.slice(-BAND_TAIL_ROWS)
+  const sample = sameEpoch[sameEpoch.length - 1]
+  if (sample === undefined || calib.length < BAND_MIN_ROWS) {
+    return {
+      violated: false,
+      detail: `single-sample uncalibrated (${String(calib.length)}<${BAND_MIN_ROWS} same-epoch rows since ${BAND_EPOCH_SINCE}, fail-open 待标定)`,
     }
-    peaks.push(row.peakWS_MB)
   }
-  const tail = peaks.slice(-BAND_TAIL_ROWS)
-  if (tail.length < BAND_MIN_ROWS) {
-    return { violated: false, detail: `no band data (${tail.length}<${BAND_MIN_ROWS} rows, fail-open)` }
-  }
-  const sorted = [...tail].sort((left, right) => left - right)
+  const sorted = [...calib].sort((left, right) => left - right)
   const p50 = quantileNearestRank(sorted, 0.5)
   const p95 = quantileNearestRank(sorted, 0.95)
   const p99 = quantileNearestRank(sorted, 0.99)
   const width = p50 > 0 ? p95 / p50 : Number.POSITIVE_INFINITY
-  const detail = `n=${String(sorted.length)} p50=${p50.toFixed(0)} p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} (band p95<=1331.2 p99<=1536 width<=3.5)`
-  return { violated: p95 > BAND_P95_MAX_MB || p99 > BAND_P99_MAX_MB || width > BAND_WIDTH_MAX, detail }
+  const spread = p95 - p50
+  const safety = Math.max(BAND_SAFETY_MIN_MB, BAND_SAFETY_KAPPA * spread)
+  const threshold = Math.min(BAND_U_CEILING_MB - spread - safety, BAND_P95_MAX_MB)
+  const detail =
+    `single=${sample.toFixed(0)} T=${threshold.toFixed(0)} (min(2048-B-M,1331.2) B=${spread.toFixed(0)} M=${safety.toFixed(0)}, ` +
+    `calib n=${String(calib.length)} since ${BAND_EPOCH_SINCE}; water p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} ref-only, ` +
+    `legacy band p95<=${BAND_P95_MAX_MB.toFixed(1)} p99<=${BAND_P99_MAX_MB} width<=${BAND_WIDTH_MAX})`
+  return { violated: sample > threshold, detail }
 }
 
 /**
@@ -1137,7 +1171,7 @@ export async function fullcheckTicketStatus(
  * full-scan admission core (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4). Judge one command against the four signals, side-effect free:
  * - S1 full form → ticket (explicit human authorization, any position) →
- *   S4 mainline-only → S3 nightly window [05:00,06:00).
+ *   S4 mainline-only → S3 nightly window [05:00,07:00).
  * - S2 band form → the q1 peak band on recent probe rows; window/ticket release.
  * - unclassified / install (q2) → no opinion (undefined → ordinary queueing).
  * Precedence = ticket > S4 > window > S3: the existing full-cold spec admits
@@ -1171,7 +1205,7 @@ async function fullScanAdmissionBase(
     return {
       kind: 'nightly',
       signal: 'S3',
-      detail: `full-scan family '${form.family}' outside the [05:00,06:00) nightly window and without a fullcheck ticket`,
+      detail: `full-scan family '${form.family}' outside the [05:00,07:00) nightly window and without a fullcheck ticket`,
     }
   }
   const band = await fullScanBandStatus(env, form.key)
@@ -1181,7 +1215,7 @@ async function fullScanAdmissionBase(
   return {
     kind: 'nightly',
     signal: 'S2',
-    detail: `peak band violated for '${form.key}': ${band.detail}`,
+    detail: `single-sample over T for '${form.key}': ${band.detail}`,
   }
 }
 
@@ -1246,8 +1280,8 @@ async function fullScanAdmissionJudged(
       kind: 'nightly',
       signal: 'N1',
       detail: N1_TICKET_ESCAPABLE.has(key)
-        ? `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`
-        : `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
+        ? `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window and without a fullcheck ticket (N1 backstop)`
+        : `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
     }
   }
   return undefined
@@ -1728,7 +1762,7 @@ export async function enterHeavyIoGate(
       `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
       + `  ${verdict.detail}\n`
       + `  queued append-only (no cancel op): ${queue}\n`
-      + '  options: run inside 05:00-06:00 · issue a fullcheck ticket '
+      + '  options: run inside 05:00-07:00 · issue a fullcheck ticket '
       + '(python scripts/dsh/fullcheck-ticket-issue.py --reason "…", TTL 300s) · '
       + 'split into a whitelisted form (typecheck:split / build:check-split / --shard / lint chunks).\n',
     )

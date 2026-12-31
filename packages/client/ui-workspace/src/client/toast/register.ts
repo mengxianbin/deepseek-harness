@@ -78,6 +78,14 @@ export function registerToasts(
         display: (notice, t) => ({ text: t('toast.createFailed', { message: notice.message }), tone: 'warning', holdMs: 6000 }),
       }),
     }, ToastEntry<PropsRuntime<'workspace.toast', 'createFailed'>>)
+    // freeze-toast-1230: 冻结/解冻动作失败此前只落 console.warn（界面零反馈 =
+    // 用户看到「点了没反应」）。与 createFailed 同口径：warning + 透传 message。
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'freezeActionFailed', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'freezeActionFailed'> => ({
+        display: (notice, t) => ({ text: t('toast.freezeActionFailed', { message: notice.message }), tone: 'warning', holdMs: 6000 }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'freezeActionFailed'>>)
     yield ctx.slots.register({
       name: 'workspace.toast', key: 'forkRequiresOpen', locale: 'workspace',
       inject: (): ToastDisplayInjected<'forkRequiresOpen'> => ({

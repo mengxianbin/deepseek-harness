@@ -17,7 +17,7 @@ import { createSnapshotStore, enqueueCreateIntent, type ObservableSnapshot } fro
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type {
-  IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  ArchiveDriverSource, IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -118,12 +118,13 @@ export interface UiWorkspace {
    * @param sessionId - Session to archive.
    * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
    */
-  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource }): Promise<void>
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
    * @param sessionId - Session to unarchive.
+   * @param options - `source` 件2 归因：本条解档的发起腿自报（缺省 = 本原生 UI 面）。
    */
-  unarchiveSession(sessionId: SessionId): Promise<void>
+  unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void>
   /**
    * Pin a Session on the Host, then lead it in its accounts' saved orders
    * (its Workspace group or Ungrouped, and the flat list). The order write
@@ -443,14 +444,18 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     throw new Error(message)
   }
 
-  async archiveSession(sessionId: SessionId, options: { readonly stopActivity?: boolean } = {}): Promise<void> {
-    await this.workspaces.archiveSession(sessionId, options)
+  async archiveSession(
+    sessionId: SessionId,
+    options: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource } = {},
+  ): Promise<void> {
+    // 件2 归因：原生 UI 面缺省自报 native-ui（上层可覆写）
+    await this.workspaces.archiveSession(sessionId, { ...options, source: options.source ?? 'native-ui' })
     this.dropWarm(sessionId)
     if (this.mainReference?.sessionId === sessionId) this.clearMain()
   }
 
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    await this.workspaces.unarchiveSession(sessionId)
+  async unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void> {
+    await this.workspaces.unarchiveSession(sessionId, { source: options?.source ?? 'native-ui' })
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {

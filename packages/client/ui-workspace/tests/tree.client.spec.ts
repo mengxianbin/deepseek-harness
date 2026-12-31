@@ -1209,6 +1209,23 @@ describe('deriveQueue (classification only since queue-zone-1113 — no segment 
     expect(queue.queued).toEqual(new Map([[sid('running-ask'), 'p0'], [sid('stopped-failed'), 'p1']]))
   })
 
+  it('a shutdown-cut stop files P1 red beside an ordinary failed stop; only pendingInteraction rides P0 (黄只归 ASK·statusdot-amber-revert-1231)', () => {
+    const sessions = list(summary('cut', 30), summary('failed', 20), summary('ask', 10))
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('cut'), status(undefined, { completionUnread: true, completionOutcome: 'failed', completionInterrupted: true })],
+      [sid('failed'), status(undefined, { completionUnread: true, completionOutcome: 'failed' })],
+      [sid('ask'), status({ key: 'question:1', kind: 'question', sessionId: sid('ask') } as SessionPendingInteraction)],
+    ])
+    const queue = deriveQueue(sessions, statuses, [])
+    expect(queue.tiers.map(tier => tier.tier)).toEqual(['p0', 'p1'])
+    // 黄带只归 ASK（待答）；被打断与真失败都落红带（打断恒红，不进 p0）。
+    expect(queue.tiers[0]!.sessions.map(node => node.id)).toEqual([sid('ask')])
+    expect(queue.tiers[1]!.sessions.map(node => node.id)).toEqual([sid('cut'), sid('failed')])
+    expect(queue.queued.get(sid('ask'))).toBe('p0')
+    expect(queue.queued.get(sid('cut'))).toBe('p1')
+    expect(queue.queued.get(sid('failed'))).toBe('p1')
+  })
+
   it('keeps a failed row with a live subagent queued red (header count) and out of the running tier (statusdot-chain-order-1123 读数一致)', () => {
     // 「停轮失败 + 子代理在跑」一个构造三个读数面：行面显红（rows用例）、
     // 队列 P1 与组头红徽标（本用例）、回合归属档不沉运行中（本用例）。
@@ -1659,6 +1676,18 @@ describe('sortColorOf（键④ 状态色 = 行面状态点同源映射，镜像 
     expect(color(
       summary('failed', 1),
       statusRow({ completionUnread: true, completionOutcome: 'failed', activeJobCount: 2 }),
+    )).toBe('red')
+  })
+
+  it('被打断 = 红，黄座不为打断留（黄只归 ASK·statusdot-amber-revert-1231）', () => {
+    expect(color(
+      summary('cut', 1),
+      statusRow({ completionUnread: true, completionOutcome: 'failed', completionInterrupted: true, activeJobCount: 2 }),
+    )).toBe('red')
+    // 反例：真失败（无 completionInterrupted）同红——打断不因旁路在跑降黄。
+    expect(color(
+      summary('failed', 1),
+      statusRow({ completionUnread: true, completionOutcome: 'failed' }),
     )).toBe('red')
   })
 

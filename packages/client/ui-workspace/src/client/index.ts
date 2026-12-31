@@ -25,7 +25,7 @@ import type { WorkspaceNavigationConfig } from '../types.ts'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
-  IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
+  ArchiveDriverSource, IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -282,8 +282,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const renameRequest = derive(shortcutControls.state, state => state.renameTarget)
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
-  const unarchiveSession = (sessionId: SessionId): void => {
-    uiWorkspace.unarchiveSession(sessionId).catch((reason: unknown) => {
+  const unarchiveSession = (sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): void => {
+    // 件2 归因：原生 UI 面缺省自报 native-ui（槽位调用可覆写）
+    uiWorkspace.unarchiveSession(sessionId, { source: options?.source ?? 'native-ui' }).catch((reason: unknown) => {
       console.warn('session unarchive rejected:', reason)
     })
   }
@@ -343,7 +344,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     notify({ kind, sessionId, ...message === undefined ? {} : { message: message.text, tone: message.tone } })
   }
   const archiveQuietly = (sessionId: SessionId, seal?: SessionSealInfo): void => {
-    uiWorkspace.archiveSession(sessionId).then(() => {
+    uiWorkspace.archiveSession(sessionId, { source: 'native-ui' }).then(() => {
       if (seal !== undefined) recordSealOverride(sessionId, seal)
       void archiveNotice(sessionId, 'archived')
     }).catch((reason: unknown) => {
@@ -431,7 +432,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     hooks: { archiveRequest },
     settleSessionArchive: () => { archiveRequest.set(null) },
     stopAndArchiveSession: async (sessionId, options) => {
-      await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
+      await uiWorkspace.archiveSession(sessionId, { stopActivity: true, source: 'native-ui' })
       // The archive succeeded — the only moment the ledger write-back may
       // fire (FORK archive-seal-gate-ui-1028; contract C4).
       if (options !== undefined) recordSealOverride(sessionId, options.seal, options.reason)
@@ -559,7 +560,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     insertWorkspaceBefore: async (workspaceId, beforeWorkspaceId) => {
       await workspaces.insertBefore(workspaceId, beforeWorkspaceId)
     },
-    unarchiveSession: async (sessionId) => { await uiWorkspace.unarchiveSession(sessionId) },
+    unarchiveSession: async (sessionId, options) => { await uiWorkspace.unarchiveSession(sessionId, { source: options?.source ?? 'native-ui' }) },
     createWorkspace: input => workspaces.create(input),
     requestSearch: shortcutControls.search,
     requestAddWorkspace: shortcutControls.add,
@@ -606,7 +607,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }, SessionMenu))
   registerSessionMenus(ctx, {
     ...pinInjected(), ...archiveInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
-    markSession,
+    markSession, notify,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     // session-row-redesign-1202 §七 face②: the managed档 toggle (order 90) and

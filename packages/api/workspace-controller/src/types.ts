@@ -6,11 +6,11 @@
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import type { ArchiveDriverSource, SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
 export type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 export type {
-  SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap,
+  ArchiveDriverSource, SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap,
 } from '@deepseek-ai/dsh-workspace/types'
 export type { DirectoryEntry, DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 
@@ -122,11 +122,19 @@ export interface WorkspaceArchiveSessionRequest {
    * set is durable.
    */
   readonly stopActivity?: boolean
+  /**
+   * 件2 归因（archive-driver-single-source-1230）：发起这条归档的驱动腿自报。
+   * 可选 = 跨进程 wire 契约（老客户端不发时服务端落 `workspace-controller`，
+   * 绝不因缺标签拒绝归档）；生产腿由封闭门 G4 逼出显式值。
+   */
+  readonly source?: ArchiveDriverSource
 }
 
 /** Session requested for restoration from the archived Session list. */
 export interface WorkspaceUnarchiveSessionRequest {
   readonly sessionId: SessionId
+  /** 件2 归因：同 {@link WorkspaceArchiveSessionRequest.source}。 */
+  readonly source?: ArchiveDriverSource
 }
 
 /** Complete archived Session set after a mutation. */
