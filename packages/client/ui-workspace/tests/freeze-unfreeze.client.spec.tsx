@@ -29,7 +29,11 @@
  *    `/api/session-freeze/wake` (the fsm-era `/api/task-fsm/wake` constant
  *    was a dead route) and freeze POSTs `/api/session-freeze/freeze` with the
  *    compound body `{taskRef, reason, actor: 'row-menu'}` — each asks the
- *    source for ONE list refresh (§6.7.1 推送 + 列表刷新), never a re-poll.
+ *    source for ONE list refresh (§6.7.1 推送 + 列表刷新), never a re-poll;
+ *    since freeze-toast-1230 判据⑥ that ONE refresh runs on EVERY exit path
+ *    (success / 409 拒绝 / 超时 abort — finally leg), because a refused or
+ *    timed-out write may still land late server-side and the list must not
+ *    sit on the stale value until a manual F5.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -265,12 +269,17 @@ describe('fsm-freeze store', () => {
   })
 
   it('answers the server error instead of throwing on a refused wake', async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    bindFreezeSummary({ list: new ListSource(frozenRows()), refresh })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
       { ok: false, status: 409, json: async () => ({ error: 'not frozen (nothing to wake)' }) }))
 
     const result = await wakeFrozen({ taskRef: 'sess-x', mode: 'frozen', reason: '排队位' })
 
     expect(result).toEqual({ ok: false, message: 'not frozen (nothing to wake)' })
+    // 判据⑥ (freeze-toast-1230): a refused write still converges the list —
+    // the answer may describe state the list never saw.
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it('posts {taskRef, reason, actor} on freeze — ONE compound write — and refreshes the list once', async () => {
@@ -303,12 +312,30 @@ describe('fsm-freeze store', () => {
   })
 
   it('answers the server error instead of throwing on a refused freeze', async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    bindFreezeSummary({ list: new ListSource(frozenRows()), refresh })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
       { ok: false, status: 409, json: async () => ({ error: 'already frozen' }) }))
 
     const result = await freezeSession('sess-x', '重复冻结')
 
     expect(result).toEqual({ ok: false, message: 'already frozen' })
+    // 判据⑥ (freeze-toast-1230): the 409 现场 (04:25/04:27/04:36 重点三次)
+    // must still pull the list — the freeze may have landed late server-side.
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes the list on a timed-out freeze — the write may still land late (判据⑥)', async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    bindFreezeSummary({ list: new ListSource(frozenRows()), refresh })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(
+      new DOMException('The operation was aborted.', 'AbortError')))
+
+    const result = await freezeSession('sess-active', '超时现场（5000ms abort）')
+
+    expect(result.ok).toBe(false)
+    // 现场 04:22:28 超时 → 04:24:33 写入晚落: the finally leg converges it.
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 })
 

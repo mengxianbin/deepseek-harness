@@ -420,7 +420,7 @@ describe('ui-workspace apply', () => {
     expect(b.slots.entries('workspace.toast').map(row => row.options.key)).toEqual([
       'readingFailed',
       'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
-      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
+      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'freezeActionFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
       // FORK archive-seal-gate-ui-1028: the stale tier's one-line prompt.
       'sealStale',
       // archive-seal-falsered-1116 段3 灯门对账: the lamp-green × recheck-red retry prompt.
@@ -640,14 +640,14 @@ describe('ui-workspace apply', () => {
 
     archive.archiveSession(sid('one'))
     // The seal check fronts the Host call, so the archive lands a tick later.
-    await vi.waitFor(() => { expect(archiveSession).toHaveBeenCalledWith('one') })
+    await vi.waitFor(() => { expect(archiveSession).toHaveBeenCalledWith('one', { source: 'native-ui' }) })
     await vi.waitFor(() => {
       expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'archived', sessionId: 'one', seq: 1 })
     })
     // The menu row's face is the same behavior; a restore raises no notice.
     const archiveRow = faceOf(entry(b.slots, ROW_ACTION, 'archive')) as ArchiveSessionInjected
     archiveRow.unarchiveSession(sid('one'))
-    expect(unarchiveSession).toHaveBeenCalledWith('one')
+    expect(unarchiveSession).toHaveBeenCalledWith('one', { source: 'native-ui' })
     await settled()
     expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'archived', sessionId: 'one', seq: 1 })
 
@@ -696,13 +696,13 @@ describe('ui-workspace apply', () => {
       // The refusal is a question, not a diagnostic, and nothing is archived yet.
       expect(warn).not.toHaveBeenCalled()
       expect(toast.hooks.toast.getSnapshot()).toBeNull()
-      expect(archiveSession).toHaveBeenCalledWith('busy')
+      expect(archiveSession).toHaveBeenCalledWith('busy', { source: 'native-ui' })
 
       // Cancelling settles the request; confirming asks the Host to stop the work.
       confirm.settleSessionArchive()
       expect(confirm.hooks.archiveRequest.getSnapshot()).toBeNull()
       await confirm.stopAndArchiveSession(sid('busy'))
-      expect(archiveSession).toHaveBeenLastCalledWith('busy', { stopActivity: true })
+      expect(archiveSession).toHaveBeenLastCalledWith('busy', { stopActivity: true, source: 'native-ui' })
       expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'stoppedAndArchived', sessionId: 'busy', seq: 1 })
     } finally {
       warn.mockRestore()
@@ -751,7 +751,7 @@ describe('ui-workspace apply', () => {
       await vi.waitFor(() => {
         expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'archived', sessionId: 'one', seq: 1 })
       })
-      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one')
+      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one', { source: 'native-ui' })
       expect(confirm.hooks.archiveRequest.getSnapshot()).toBeNull()
       expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/dsh-session-archive/seal-check'])
       expect(overrideBodies(fetchMock)).toEqual([])
@@ -769,7 +769,7 @@ describe('ui-workspace apply', () => {
         await vi.waitFor(() => {
           expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'archived', sessionId: 'ghost', seq: 1 })
         })
-        expect(archiveSession).toHaveBeenCalledExactlyOnceWith('ghost')
+        expect(archiveSession).toHaveBeenCalledExactlyOnceWith('ghost', { source: 'native-ui' })
         expect(warn).toHaveBeenCalledWith('seal check rejected:', expect.any(Error))
       } finally {
         warn.mockRestore()
@@ -824,7 +824,7 @@ describe('ui-workspace apply', () => {
       await vi.waitFor(() => {
         expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'archived', sessionId: 'one' })
       })
-      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one')
+      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one', { source: 'native-ui' })
       await vi.waitFor(() => {
         expect(overrideBodies(fetchMock)).toEqual([{ ids: ['one'], mode: 'note', seal: 'stale' }])
       })
@@ -853,7 +853,7 @@ describe('ui-workspace apply', () => {
       await vi.waitFor(() => {
         expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'archived', sessionId: 'one' })
       })
-      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one')
+      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one', { source: 'native-ui' })
       expect(overrideBodies(fetchMock)).toEqual([{ ids: ['one'], mode: 'note', seal: 'stale' }])
     })
 
@@ -879,7 +879,7 @@ describe('ui-workspace apply', () => {
         seal: { verdict: 'UNSEALED', detail: 'sentinel-pending' },
         reason: '板行已收口、强归补账',
       })
-      expect(archiveSession).toHaveBeenLastCalledWith('busy', { stopActivity: true })
+      expect(archiveSession).toHaveBeenLastCalledWith('busy', { stopActivity: true, source: 'native-ui' })
       await vi.waitFor(() => {
         expect(overrideBodies(fetchMock)).toEqual([
           { ids: ['busy'], mode: 'force', seal: 'sentinel-pending', reason: '板行已收口、强归补账' },
@@ -950,7 +950,7 @@ describe('ui-workspace apply', () => {
       await vi.waitFor(() => {
         expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'archived', sessionId: 'fresh', seq: 1 })
       })
-      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('fresh')
+      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('fresh', { source: 'native-ui' })
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -1042,7 +1042,7 @@ describe('ui-workspace apply', () => {
       await vi.waitFor(() => {
         expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'archived', sessionId: 'one' })
       })
-      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one')
+      expect(archiveSession).toHaveBeenCalledExactlyOnceWith('one', { source: 'native-ui' })
       expect(confirm.hooks.archiveRequest.getSnapshot()).toBeNull()
     })
 
@@ -1122,7 +1122,7 @@ describe('ui-workspace apply', () => {
     expect(view.getSnapshot().archivedFilter).toBe('show')
 
     archiveDisplay.display({ kind: 'archived', sessionId: sid('one'), seq: 1 }, b.locale.bind('workspace'), toast.dismissToast).actions![0]!.onClick()
-    expect(unarchiveSession).toHaveBeenCalledWith('one')
+    expect(unarchiveSession).toHaveBeenCalledWith('one', { source: 'native-ui' })
     // A rejected undo is a console diagnostic.
     const rejection = new Error('unarchive exploded')
     unarchiveSession.mockRejectedValueOnce(rejection)
@@ -1189,7 +1189,7 @@ describe('ui-workspace apply', () => {
       expect(browser).not.toHaveProperty(verb)
     }
     await browser.unarchiveSession('session' as never)
-    expect(unarchiveSession).toHaveBeenCalledWith('session')
+    expect(unarchiveSession).toHaveBeenCalledWith('session', { source: 'native-ui' })
   })
 
   it('surfaces a rejected menu fork through the latest-notice toast instead of staying silent', async () => {

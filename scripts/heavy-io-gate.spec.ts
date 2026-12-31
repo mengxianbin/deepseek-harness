@@ -1185,6 +1185,25 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(fullScanForm('node -e "process.exit(7)"')).toBeNull()
   })
 
+  it('strips pnpm/npm/yarn exec|dlx launcher verbs from the band key (pnpm-exec-band-key-1230)', () => {
+    // The launcher verb is not a package name: bare `pnpm exec <tool>` pools
+    // under `<tool>` — never the heterogeneous key:exec whose inflated p95
+    // false-S2'd light forms (the tsdown batch shards).
+    expect(fullScanForm('pnpm exec tsdown --config-loader native --env.DSH_TSDOWN_BATCH 1/9')).toEqual({ kind: 'band', key: 'key:tsdown' })
+    expect(fullScanForm('npm exec tsc --noEmit')).toEqual({ kind: 'band', key: 'key:tsc' })
+    expect(fullScanForm('yarn dlx create-vite')).toEqual({ kind: 'band', key: 'key:create-vite' })
+    expect(fullScanForm('pnpm exec tsx scripts/foo.ts')).toEqual({ kind: 'band', key: 'key:tsx' })
+    // `pnpm run X` semantics untouched — even a script literally named exec.
+    expect(fullScanForm('pnpm run exec')).toEqual({ kind: 'band', key: 'key:exec' })
+    // Launcher with no target after it → no pool (fail-open, 无账不判).
+    expect(fullScanForm('pnpm exec')).toBeNull()
+    expect(fullScanForm('pnpm exec --version')).toBeNull()
+    // S1 family / band-vitest checks all run before the package-manager line:
+    // bare `vitest run` is family 'test', the spec-path targeted form is null.
+    expect(fullScanForm('pnpm exec vitest run scripts/x.spec.ts')).toBeNull()
+    expect(fullScanForm('pnpm exec vitest run')).toEqual({ kind: 'full', family: 'test' })
+  })
+
   it('excludes the pure .oxlintrc.staged.json command form from the S1/N2 faces (lint-s1n2-pathmis-1222)', async () => {
     // 缺陷原形（lefthook staged 形 + 位置参含 scripts/build.ts / typecheck-split.ts）。
     const staged = 'run-oxlint.ts --config .oxlintrc.staged.json --fix --no-error-on-unmatched-pattern scripts/build.ts scripts/typecheck-split.ts'
@@ -1210,15 +1229,17 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(await fullScanAdmission('run-oxlint.ts --config .oxlintrc.staged.json --fix && pnpm run typecheck:split', env)).toMatchObject({ kind: 'nightly', signal: 'N2' })
   })
 
-  it('reads the S3 nightly window as local [05:00, 06:00)', () => {
+  it('reads the S3 nightly window as local [05:00, 07:00)（窗值随 q-nightly-window 乙放宽）', () => {
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 0).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 59).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 4, 59).getTime())).toBe(false)
-    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(false)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 59).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 7, 0).getTime())).toBe(false)
     expect(inNightlyWindow(new Date(2026, 11, 15, 14, 0).getTime())).toBe(false)
   })
 
-  it('judges the S2 band: over-p95 violates, in-band passes, width trips, thin/stale pools fail open', async () => {
+  it('judges the S2 single sample: over-T violates, in-band passes, width no longer trips, thin/pre-epoch pools fail open', async () => {
     const metrics = join(tmpdir(), `heavy-io-gate-spec-band-${Date.now()}.jsonl`)
     const key = 'script:scripts/build.ts:artifacts'
     const rows = (peaks: readonly number[], ageDays = 0): string =>
@@ -1229,23 +1250,47 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
       })).join('\n')}\n`
     const env = { DSH_GATE_RUN_METRICS: metrics }
     try {
+      // Cap path: constant 3000 → B=0, T=min(2048−0−100,1331.2)=1331.2,
+      // the last sample (3000) is over T (admit-coord-refound-1230 乙案).
       writeFileSync(metrics, rows(Array.from({ length: 12 }, () => 3000)))
       const over = await fullScanBandStatus(env, key)
       expect(over.violated).toBe(true)
       expect(over.detail).toContain('p95=3000')
+      expect(over.detail).toContain('T=1331')
 
       writeFileSync(metrics, rows(Array.from({ length: 12 }, () => 800)))
       expect((await fullScanBandStatus(env, key)).violated).toBe(false)
 
-      // Only the width line trips: p95/p99 sit inside the band, p50 is tiny.
-      writeFileSync(metrics, rows([...Array.from({ length: 11 }, () => 100), 1300]))
+      // Width is ref-only now: same wide pool shape as the old width-trip case,
+      // but the LAST sample (100) sits under T=248 → admit (§六 池判退位).
+      writeFileSync(metrics, rows([1300, ...Array.from({ length: 11 }, () => 100)]))
       const wide = await fullScanBandStatus(env, key)
-      expect(wide.violated).toBe(true)
+      expect(wide.violated).toBe(false)
       expect(wide.detail).toContain('width=13.0')
+      expect(wide.detail).toContain('T=248')
 
-      // Fewer than BAND_MIN_ROWS = no opinion (无账不判 ≠ 0).
+      // Formula binds below the cap: B=800 → T=848 (<1331.2), sample 800 passes
+      // even though the pool p95 (1600) would have violated the old pool line.
+      writeFileSync(metrics, rows([...Array.from({ length: 6 }, () => 1600), ...Array.from({ length: 6 }, () => 800)]))
+      const formula = await fullScanBandStatus(env, key)
+      expect(formula.violated).toBe(false)
+      expect(formula.detail).toContain('T=848')
+
+      // Fewer than BAND_MIN_ROWS same-epoch rows = no opinion (无账不判 ≠ 0).
       writeFileSync(metrics, rows([800, 800, 800]))
       expect((await fullScanBandStatus(env, key)).violated).toBe(false)
+
+      // Pre-epoch rows never judge (只认新样本): 12 × 3000 before the epoch must
+      // fail open — a regression that folds them into calibration trips violated.
+      // (Once the 14d window also drops them the assertion stays fail-open.)
+      writeFileSync(metrics, `${Array.from({ length: 12 }, () => JSON.stringify({
+        ts: '2026-12-20T00:00:00.000Z',
+        cmd: 'tsx scripts/build.ts --scope artifacts',
+        peakWS_MB: 3000,
+      })).join('\n')}\n`)
+      const preEpoch = await fullScanBandStatus(env, key)
+      expect(preEpoch.violated).toBe(false)
+      expect(preEpoch.detail).toContain('uncalibrated')
 
       // Stale pre-refactor rows (older than the window) never poison the pool:
       // 11 fresh in-band rows + 5 stale 5000MB rows must read as in-band.
@@ -1393,7 +1438,7 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     }
   }, 90_000)
 
-  it('defers an over-band form with S2 in daytime (probe rows judge the pool)', async () => {
+  it('defers an over-T form with S2 in daytime (the last single sample judges T)', async () => {
     const name = `fs-band-${Date.now()}`
     const directory = lockDir(name)
     const history = historyPath(name)

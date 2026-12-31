@@ -4,7 +4,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { WorkspaceView } from '../types.ts'
+import type { ArchiveDriverSource, WorkspaceView } from '../types.ts'
 import type { ClientWorkspaceModel, WorkspaceSnapshot } from './model.ts'
 
 /** Structured create failure for callers that distinguish Host business errors. */
@@ -84,12 +84,13 @@ export interface IWorkspaces {
    * @throws {WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with
    *   running work fails as `workspace/session-active`, its details naming what runs.
    */
-  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource }): Promise<void>
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
+   * @param options - `source` 件2 归因：本条解档的发起腿自报（archive-driver-single-source-1230）。
    */
-  unarchiveSession(sessionId: SessionId): Promise<void>
+  unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void>
   /**
    * Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces.
    * @param sessionId - Session to pin.
@@ -169,13 +170,22 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw commandError('reorder', result.error)
   }
 
-  async archiveSession(sessionId: SessionId, options: { readonly stopActivity?: boolean } = {}): Promise<void> {
-    const result = await this.model.archiveSession(sessionId, options)
+  async archiveSession(
+    sessionId: SessionId,
+    options: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource } = {},
+  ): Promise<void> {
+    // 件2 归因：原样转发发起腿（缺场由 Host 侧 Remote 面兜底）
+    const source = options.source
+    const result = await this.model.archiveSession(sessionId, {
+      ...options,
+      ...(source === undefined ? {} : { source: source }),
+    })
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    const result = await this.model.unarchiveSession(sessionId)
+  async unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void> {
+    const source = options?.source
+    const result = await this.model.unarchiveSession(sessionId, source === undefined ? undefined : { source: source })
     if (!result.ok) throw commandError('session unarchive', result.error)
   }
 

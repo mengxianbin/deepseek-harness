@@ -1451,7 +1451,7 @@ describe('WorkspaceBrowser', () => {
     const unarchive = within(tree).getAllByRole('button', { name: '取消归档' })
     expect(unarchive).toHaveLength(1)
     fireEvent.click(unarchive[0]!)
-    expect(unarchiveSession).toHaveBeenCalledWith(sid('gone'))
+    expect(unarchiveSession).toHaveBeenCalledWith(sid('gone'), { source: 'native-ui' })
   })
 
   it('renders a fork child as a top-level row without a session twist', () => {

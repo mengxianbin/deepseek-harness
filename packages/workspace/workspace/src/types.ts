@@ -60,6 +60,26 @@ export interface SessionActivity {
 }
 
 /**
+ * Which driver leg initiated an archive/unarchive (件2 归因,
+ * archive-driver-single-source-1230): the value rides the archive events so the
+ * archive plugin's ledger can name the leg that pressed the button instead of
+ * recording a bare `observed`. `unattributed` = the caller declared nothing
+ * (tests, legacy no-options callers); the single-writer gate G4 keeps every
+ * production call site explicit. Lives in `types.ts` so browser-safe request
+ * vocabulary (`@deepseek-ai/dsh-workspace/types`) can name it without pulling
+ * the registry module in.
+ */
+export type ArchiveDriverSource =
+  | 'native-ui'
+  | 'workspace-controller'
+  | 'better-sidebar'
+  | 'remote-bridge'
+  | 'agent-tool'
+  | 'plugin'
+  | 'cascade'
+  | 'unattributed'
+
+/**
  * One workspace: a stable id over an existing directory, a display title, and
  * an ordered candidate account of sessions. Membership validates header cwd
  * against the workspace path, but preserves an existing account when its

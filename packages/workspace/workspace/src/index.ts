@@ -19,10 +19,10 @@ export { WorkspaceMoveInvalidError } from './entity.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize } from './paths.ts'
 import { workspaceDomainSpec } from './spec.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
-import type { SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
+import type { ArchiveDriverSource, SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
 
 export type {
-  SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
+  ArchiveDriverSource, SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
 } from './types.ts'
 export { workspaceDomainState, workspaceRecord, workspaceDomainSpec } from './spec.ts'
 export type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
@@ -100,6 +100,16 @@ export interface SessionActivityRequest {
   readonly sessionId: SessionId
 }
 
+/**
+ * 归档/解档事实负载（件2 归因，archive-driver-single-source-1230）：发起腿的
+ * 自报 `source` 随事件走。**payload 层可选**（跨进程/跨版本 wire 契约：老生产者
+ * 不发时消费方落「身份不明」，绝不因缺标签挡住归档本身）；类型必选只落在
+ * `ArchiveSessionOptions`（编译期逼供），缺场兜底由封闭门 G4 机检。
+ */
+export type SessionArchiveRequest = SessionActivityRequest & {
+  readonly source?: ArchiveDriverSource
+}
+
 /** Caller choices for {@link WorkspaceRegistry.archiveSession}. */
 export interface ArchiveSessionOptions {
   /**
@@ -109,6 +119,17 @@ export interface ArchiveSessionOptions {
    * a provider failure is logged without undoing the archive.
    */
   readonly stopActivity?: boolean
+  /**
+   * 件2 归因（混合必选）：传了 options 就必须自报发起腿——编译期逼供，漏报即红；
+   * 完全不传 options 的调用（测试面为主）落 `unattributed`，生产面由封闭门 G4
+   * 逼出显式 `source:`（缺 = GATE 红）。
+   */
+  readonly source: ArchiveDriverSource
+}
+
+/** 件2 归因：解档与归档同款自报（给了 options 就必带 `source`）。 */
+export interface UnarchiveSessionOptions {
+  readonly source: ArchiveDriverSource
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -154,14 +175,14 @@ declare module '@deepseek-ai/cordis' {
      * @param request - newly archived Session; repeated archive requests do not dispatch.
      * @mode parallel
      */
-    'workspace/session-archived'(request: SessionActivityRequest): Promise<void> | void
+    'workspace/session-archived'(request: SessionArchiveRequest): Promise<void> | void
     /**
      * Cancel or settle archive follow-up work before making a Session available again.
      * A rejection retains the archived state.
      * @param request - Session about to leave the archive set.
      * @mode parallel
      */
-    'workspace/session-unarchiving'(request: SessionActivityRequest): Promise<void> | void
+    'workspace/session-unarchiving'(request: SessionArchiveRequest): Promise<void> | void
   }
 }
 
@@ -459,15 +480,41 @@ export class WorkspaceRegistry extends Service {
    * @param options - Whether running work is stopped instead of refusing.
    * @returns resolution after durability, any stop requests, and follow-up admission.
    */
-  archiveSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promise<void> {
+  archiveSession(sessionId: SessionId, options?: ArchiveSessionOptions): Promise<void> {
     return this.enqueueOperation(async () => {
       const archived = this.requireState().archivedSessionIds.includes(sessionId)
-      await this.archiveOne(sessionId, options)
+      await this.archiveOne(sessionId, options ?? { source: 'unattributed' })
       // Cascade only when this call actually archived the parent: an unknown
       // or active parent throws inside archiveOne before any child is
       // touched, and a repeat call must stay the documented no-op.
       if (!archived) await this.cascadeSubagentDescendants(sessionId)
     })
+  }
+
+  /**
+   * The single archive-action entry (archive-action-single-entry-1230, G6):
+   * every production initiator funnels here — `WorkspaceCommands` (all
+   * client legs over the remote) and the archive plugin's host wrapper
+   * (plugin REST + cascade) — while {@link archiveSession} stays the raw
+   * write verb for this entry, the internal cascade, and tests. A thin
+   * forward: attribution rides through unchanged (`unattributed` when the
+   * caller declares nothing); zero policy change.
+   * @param sessionId - The session to archive.
+   * @param options - Whether running work is stopped instead of refusing.
+   * @returns resolution after durability, any stop requests, and follow-up admission.
+   */
+  requestArchiveSession(sessionId: SessionId, options?: ArchiveSessionOptions): Promise<void> {
+    return this.archiveSession(sessionId, options ?? { source: 'unattributed' })
+  }
+
+  /**
+   * The single archive-action entry's unarchive half (symmetric with
+   * {@link requestArchiveSession}): same funnels, same thin-forward rule.
+   * @param sessionId - The session to unarchive.
+   * @returns resolution after durability.
+   */
+  requestUnarchiveSession(sessionId: SessionId, options?: UnarchiveSessionOptions): Promise<void> {
+    return this.unarchiveSession(sessionId, options ?? { source: 'unattributed' })
   }
 
   /**
@@ -502,7 +549,7 @@ export class WorkspaceRegistry extends Service {
     })
     if (options.stopActivity === true) await this.stopSessionActivity(sessionId)
     try {
-      await this.ctx.parallel('workspace/session-archived', { sessionId })
+      await this.ctx.parallel('workspace/session-archived', { sessionId, source: options.source ?? 'unattributed' })
     } catch (error) {
       this.ctx.logger.warn('Session archived, but archive follow-up admission failed: %s', error)
     }
@@ -559,7 +606,7 @@ export class WorkspaceRegistry extends Service {
     }
     for (const childId of descendants) {
       try {
-        await this.archiveOne(childId, {})
+        await this.archiveOne(childId, { source: 'cascade' })
       } catch (error) {
         // The parent's archive already stands; a child that refuses (active)
         // or fails is reported loudly and left for the idle reaper.
@@ -580,13 +627,16 @@ export class WorkspaceRegistry extends Service {
    * @param sessionId - The session to unarchive.
    * @returns resolution after durability.
    */
-  unarchiveSession(sessionId: SessionId): Promise<void> {
+  unarchiveSession(sessionId: SessionId, options?: UnarchiveSessionOptions): Promise<void> {
     return this.enqueueOperation(async () => {
       // The chain slot serializes against every other registry write, so this
       // check-then-write pair cannot interleave with a concurrent archive.
       const state = this.requireState()
       if (!state.archivedSessionIds.includes(sessionId)) return
-      await this.ctx.parallel('workspace/session-unarchiving', { sessionId })
+      await this.ctx.parallel('workspace/session-unarchiving', {
+        sessionId,
+        source: options?.source ?? 'unattributed',
+      })
       const { [sessionId]: _unarchived, ...archivedAtById } = state.archivedAtById
       await this.setState({
         ...state,

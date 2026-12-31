@@ -6,6 +6,7 @@ import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure, RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  ArchiveDriverSource,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceBaseline,
@@ -191,10 +192,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   async archiveSession(
     sessionId: WorkspaceArchiveSessionRequest['sessionId'],
-    options: Pick<WorkspaceArchiveSessionRequest, 'stopActivity'> = {},
+    options: Pick<WorkspaceArchiveSessionRequest, 'stopActivity' | 'source'> = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq
     const result = await this.remote.archiveSession({
+      // 件2 归因：发起腿只在上层自报时上线（缺场 = 服务端面落 workspace-controller）
+      ...(options.source === undefined ? {} : { source: options.source }),
       sessionId,
       ...(options.stopActivity === true ? { stopActivity: true } : {}),
     })
@@ -215,9 +218,13 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   async unarchiveSession(
     sessionId: WorkspaceUnarchiveSessionRequest['sessionId'],
+    options?: { readonly source: ArchiveDriverSource },
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq
-    const result = await this.remote.unarchiveSession({ sessionId })
+    const result = await this.remote.unarchiveSession({
+      ...(options === undefined ? {} : { source: options.source }),
+      sessionId,
+    })
     if (result.ok && requestSeq === this.archiveRequestSeq) {
       this.installArchived(result.value.archivedSessionIds)
     }

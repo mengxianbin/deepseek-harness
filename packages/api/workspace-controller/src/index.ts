@@ -158,7 +158,8 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('archiveSession')
   archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    return this.commands.archiveSession(request)
+    // 件2 归因：wire 没带 source 时，本 Remote 面就是发起腿（远程客户端自报的值原样穿行）
+    return this.commands.archiveSession({ ...request, source: request.source ?? 'workspace-controller' })
   }
 
   /**
@@ -168,7 +169,8 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('unarchiveSession')
   unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    return this.commands.unarchiveSession(request)
+    // 件2 归因：同 archiveSession——缺省发起腿 = 本 Remote 面
+    return this.commands.unarchiveSession({ ...request, source: request.source ?? 'workspace-controller' })
   }
 
   /**

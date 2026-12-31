@@ -34,7 +34,9 @@ function bench() {
   }
   ctx.provide('remoteAccess', { source: (_kind: string, _id: string, action: string) => access(action) } as never)
   const actions = { pinSession: vi.fn(), unpinSession: vi.fn(), archiveSession: vi.fn(), unarchiveSession: vi.fn(),
-    forkSession: vi.fn(), requestSessionRename: vi.fn(), copySessionId: vi.fn(async () => {}), markSession: vi.fn() }
+    forkSession: vi.fn(), requestSessionRename: vi.fn(), copySessionId: vi.fn(async () => {}), markSession: vi.fn(),
+    // freeze-toast-1230: 失败反馈面（此前只 console.warn = 界面零反馈）。
+    notify: vi.fn() }
   const fiber = ctx.plugin({ apply: (plugin: Context) => { registerSessionMenus(plugin, actions) } })
   const target = { kind: 'session' as const, value: { sessionId: brandString<SessionId>('background'), displayTitle: 'Background' } }
   const open = () => registry.resolve(target)
@@ -204,12 +206,13 @@ it('freeze-action 段：未冻给冻结、已冻给解冻、归档行不给 —�
     actor: 'row-menu',
   })
 
-  // ② 冻结失败 → console.warn 响亮，run 不抛不 reject。
+  // ② 冻结失败 → console.warn 响亮 + row-toast 反馈（freeze-toast-1230），run 不抛不 reject。
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: 'already frozen' }) })
   b.open().select('session.freeze-action/freeze')
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(warn).toHaveBeenCalledWith('[ui-workspace] menu freeze failed: already frozen')
+  expect(b.actions.notify).toHaveBeenCalledWith({ kind: 'freezeActionFailed', message: 'already frozen' })
   warn.mockRestore()
   fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true }) })
 
@@ -254,4 +257,8 @@ it('locale 三语键齐备：menu.freezeSession / menu.thawSession（row-perm-tr
   expect(en['menu.thawSession']).toBe('Thaw session')
   expect(ja['menu.freezeSession']).toBe('セッションを凍結')
   expect(ja['menu.thawSession']).toBe('セッションを解凍')
+  // freeze-toast-1230: 失败提示键三语齐备（八语全量 = locales.ts，此处抽验三语）。
+  expect(zh['toast.freezeActionFailed']).toBe('冻结/解冻失败：{message}')
+  expect(en['toast.freezeActionFailed']).toBe('Freeze/thaw failed: {message}')
+  expect(ja['toast.freezeActionFailed']).toBe('フローズン/解凍に失敗しました: {message}')
 })

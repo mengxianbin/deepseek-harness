@@ -502,13 +502,14 @@ describe('Windows parent runner contract', () => {
 describe('层2 核验：session bash ordinary spawn 走 Job runner', () => {
   it('never spawns the shell directly — only the private Job runner receives it', async () => {
     const child = new FakeChild()
+    const sessionEnv: Record<string, string> = { SESSION_ID: 'ddb698c9-003b-420d-b26e-a2e5bddcc923' }
     const shellSpec: SubprocessSpawnSpec = {
       ...spec,
       argv: ['C:\\Windows\\System32\\bash.exe', '--noprofile', '-c', 'echo hello'],
-      env: { SESSION_ID: 'ddb698c9-003b-420d-b26e-a2e5bddcc923' },
+      env: sessionEnv,
     }
     const spawn = vi.fn(() => child)
-    const result = launchWindowsJob(shellSpec, { ...shellSpec.env } as Record<string, string>, {
+    const result = launchWindowsJob(shellSpec, { ...sessionEnv }, {
       spawn: spawn as never,
       runnerInvocation: ['C:\\node.exe', 'C:\\runner.js'],
       captureDescendants: vi.fn(() => []),

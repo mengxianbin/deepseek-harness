@@ -162,9 +162,9 @@ export class WorkspaceCommands {
    */
   async archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
     try {
-      await this.ctx.workspaceRegistry.archiveSession(
+      await this.ctx.workspaceRegistry.requestArchiveSession(
         request.sessionId,
-        request.stopActivity === true ? { stopActivity: true } : {},
+        { stopActivity: request.stopActivity === true, source: request.source ?? 'workspace-controller' },
       )
     } catch (error) {
       if (error instanceof WorkspaceUnknownSessionError) {
@@ -191,7 +191,10 @@ export class WorkspaceCommands {
    * @returns the complete resulting archive set.
    */
   async unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
+    await this.ctx.workspaceRegistry.requestUnarchiveSession(
+      request.sessionId,
+      { source: request.source ?? 'workspace-controller' },
+    )
     return { archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds] }
   }
 

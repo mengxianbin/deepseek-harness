@@ -1265,7 +1265,7 @@ describe('registry-global session archive', () => {
     result.ctx.on('domain/changed', (change) => { if (change.table === '') order.push('write') })
     const warn = vi.spyOn(result.ctx.logger, 'warn').mockImplementation(() => {})
 
-    await result.registry.archiveSession(brandString<SessionId>('busy'), { stopActivity: true })
+    await result.registry.archiveSession(brandString<SessionId>('busy'), { stopActivity: true, source: 'unattributed' })
     expect(result.registry.archivedSessionIds).toEqual(['busy'])
     expect(storedState(result.pool).archivedSessionIds).toEqual(['busy'])
     // The archive write lands first, so a provider's gate sees the archived
@@ -1276,10 +1276,10 @@ describe('registry-global session archive', () => {
 
     // A repeat resolves before stopping anything again.
     order.length = 0
-    await result.registry.archiveSession(brandString<SessionId>('busy'), { stopActivity: true })
+    await result.registry.archiveSession(brandString<SessionId>('busy'), { stopActivity: true, source: 'unattributed' })
     expect(order).toEqual([])
     // An unknown session is still refused before any provider is asked to stop.
-    await expect(result.registry.archiveSession(brandString<SessionId>('ghost'), { stopActivity: true }))
+    await expect(result.registry.archiveSession(brandString<SessionId>('ghost'), { stopActivity: true, source: 'unattributed' }))
       .rejects.toThrow(/cannot archive session 'ghost'/)
     expect(order).toEqual([])
   })

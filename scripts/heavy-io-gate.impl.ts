@@ -29,7 +29,7 @@
  * Full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4): after the full-cold ticket and before the passthroughs, a
  * full/aggregate command (S1 families) is admitted only inside the local
- * [05:00, 06:00) nightly window or with a fullcheck ticket, and only from a
+ * [05:00, 07:00) nightly window or with a fullcheck ticket, and only from a
  * mainline checkout (S4, reusing prepush detectCheckout); a classified form
  * whose recent probe peaks violate the q1 band (S2: p95 ≤1.3G · p99 ≤1.5G ·
  * width ≤3.5) defers the same way. Deferral is loud — a `nightly-defer`
@@ -115,6 +115,7 @@ import {
 import { detectCheckout } from './prepush-typecheck.ts'
 import { recordShard, recordWait, shardEndingOf } from './heavy-io-timeslice.ts'
 import { resolveRegimeThresholds } from './heavy-io-tiers.ts'
+import { SELF_GATING_SCRIPT_PATHS } from './heavy-io-selfgate.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
 
@@ -722,7 +723,7 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
  * 第 5 行 `oxlint-target-scan` = runnable-floor-admit-1221 件①甲案，Q3/Q4 回执 2026-12-21）──
  * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
  * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
- * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
+ * fullcheck 票 > 夜窗 [05:00,07:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
  * 票口只对既有四行开 = `N1_TICKET_ESCAPABLE`，第 5 行不给票逃）。
  * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
  * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
@@ -735,6 +736,14 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
  * bare numerics, and stops at a chain separator. The heuristic prefers
  * under-counting (a miscounted value-flag can only keep a command essential =
  * today's semantics; over-deferring an essential command is the 打回 direction).
+ *
+ * 输入源旗类（driver-tier-admit-1230 · 1227 §二推荐②乙 逐项落码）：已知值旗表扩出
+ * 输入源旗 `--files-from` / `--config-from` —— 其值是**输入清单不是目标位置参**，不
+ * 计数（`--stdin` 为布尔旗，起首 `-` 支已跳过）。旧行为 = 值被误计为位置参、恰因
+ * 巧合捡中 row5（1227 §〇环5 实证「本形恰因这个巧合被 row5 捡到」）；归一后 row5
+ * 回到「真定向扫」语义，输入源形的白日 defer 由行10 档位判（N2 前置）承载 = 判定
+ * 归位、准入结果不变（行10 同批补 `oxlint --files-from` 备选，保裸 oxlint 输入源形
+ * 白日仍 defer）。
  * @param command - Full command string.
  * @param from - Offset to start scanning at (just past the oxlint token).
  * @returns the positional arguments seen (capped at 3 — enough for the ≥2 / ≥1 tests).
@@ -749,7 +758,7 @@ function oxlintPositionals(command: string, from: number): string[] {
       skipNext = false
       continue
     }
-    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from)$/.test(token)) {
+    if (/^(?:--config|-c|--max-warnings|--formatter|--resolve-plugins-from|--files-from|--config-from)$/.test(token)) {
       skipNext = true
       continue
     }
@@ -857,8 +866,26 @@ function fullScanBandKey(command: string): string | undefined {
     // family already defers it.
     return undefined
   }
-  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?([\w:.-]+)/i.exec(command)
-  if (key !== null) return `key:${key[1]}`
+  // pnpm-exec-band-key-1230: `exec`/`dlx` are launcher verbs, not package
+  // names. Bare `pnpm exec <tool>` must pool under `<tool>` — the old capture
+  // put every exec-form run into one heterogeneous key:exec pool whose
+  // inflated p95 false-S2'd light forms (the tsdown batch shards: their own
+  // pool p95 ≈927MB is in-band while key:exec read 1374+). `pnpm run X` is
+  // untouched (run flag present → key:X, even a script literally named
+  // `exec`); no target after the launcher → no pool (fail-open, 无账不判).
+  const key = /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:(run)\s+)?([\w:.-]+)/i.exec(command)
+  if (key !== null) {
+    // TS2345 fix-forward (admit-coord-refound-1230, surfaced by typecheck
+    // scripts-misc.12): group 2 is a required match so target is always set —
+    // the guard only satisfies noUncheckedIndexedAccess, behavior unchanged.
+    const target = key[2]
+    if (key[1] === undefined && target !== undefined && /^(?:exec|dlx)$/i.test(target)) {
+      const tail = command.slice(key.index + key[0].length)
+      const tool = tail.split(/\s+/).find(token => token !== '' && !token.startsWith('-'))
+      return tool === undefined ? undefined : `key:${tool}`
+    }
+    return `key:${key[2]}`
+  }
   const script = /(?:^|[\s&])((?:[\w.@-]+\/)*[\w.@-]+\.(?:ts|mjs|js))(?:\s+--scope\s+([\w-]+))?/.exec(command)
   if (script !== null) {
     return script[2] === undefined ? `script:${script[1]}` : `script:${script[1]}:${script[2]}`
@@ -932,12 +959,14 @@ export function fullScanNowMs(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * S3 nightly window = local [05:00, 06:00) — the DSH-Nightly-Full-Build slot.
+ * S3 nightly window = local [05:00, 07:00) — the DSH-Nightly-Full-Build slot.
  * @param nowMs - Epoch ms to judge (from `fullScanNowMs`).
  * @returns whether now sits inside the nightly window.
  */
 export function inNightlyWindow(nowMs: number): boolean {
-  return new Date(nowMs).getHours() === 5
+  // q-nightly-window 乙（2026-12-31）：夜窗放宽至 [05:00,07:00) —— 占闸 92min 挤出旧 6 点窗致夜建连败（S3 拒跑）
+  const hour = new Date(nowMs).getHours()
+  return hour >= 5 && hour < 7
 }
 
 /**
@@ -960,7 +989,9 @@ export function fullScanMetricsPath(env: NodeJS.ProcessEnv): string {
   return env.DSH_GATE_RUN_METRICS ?? join(homedir(), '.dsh', 'gate-run-metrics.jsonl')
 }
 
-/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5. */
+/** q1 band (达标口径裁定 2026-12-14): p95 ≤1.3G · p99 ≤1.5G · width p95/p50 ≤3.5.
+ * 单样本验收重立后 (admit-coord-refound-1230 段三, 2026-12-31 落码): 1331.2 升为
+ * T 的 cap (只收紧不放松); p99/width 退水位参考读数、不再作 S2 触发 — 三数值零改。 */
 const BAND_P95_MAX_MB = 1.3 * 1024
 const BAND_P99_MAX_MB = 1.5 * 1024
 const BAND_WIDTH_MAX = 3.5
@@ -969,6 +1000,16 @@ const BAND_MIN_ROWS = 10
 /** Judge the recent tail only: pre-refactor peaks must not poison a fixed form. */
 const BAND_TAIL_ROWS = 100
 const BAND_WINDOW_DAYS = 14
+/** 单样本验收参数 (段三参数裁定 2026-12-31, ask note「Q3 按推荐」= 乙案):
+ * T(key) = min(U − B − M, 1331.2) · U = 2048 硬顶参照 (⛔ 不提顶) ·
+ * M = max(BAND_SAFETY_MIN_MB, BAND_SAFETY_KAPPA · B) · B = 同代标定窗 p95 − p50。 */
+const BAND_U_CEILING_MB = 2 * 1024
+const BAND_SAFETY_MIN_MB = 100
+const BAND_SAFETY_KAPPA = 0.5
+/** 换代时刻 (末条旧代行 ts; 代理 = 换代合入 main 时间)。换代规程 = 谁换代谁更新此值
+ * (band-epoch-recompute-1231 转设计输入收口后 = 人工维护)。只认新样本:
+ * 此线之前的行不入标定、不作样本 (attribution-fork 裁定)。 */
+const BAND_EPOCH_SINCE = '2026-12-24T08:32:04.128Z'
 
 function quantileNearestRank(sorted: readonly number[], q: number): number {
   const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))
@@ -978,14 +1019,18 @@ function quantileNearestRank(sorted: readonly number[], q: number): number {
 }
 
 /**
- * S2 peak-band verdict for one band key (q1 波动带): reads the probe's
- * metrics rows, keeps the ones whose `cmd` classifies into the same key within
- * the recent window, and judges the tail against the band. Every read/parse
- * failure degrades to "no opinion" — this runs on the default-deny path where
- * a broken read must mean fail-open, never a throw.
+ * S2 单样本验收 verdict for one band key (admit-coord-refound-1230 · 段三参数裁定
+ * 2026-12-31 落码): reads the probe's metrics rows, keeps the ones whose `cmd`
+ * classifies into the same key, inside the recent window AND at/after the epoch
+ * (只认新样本 — 旧样本不入标定、不作样本), calibrates B on the same-epoch tail
+ * (n≥10 — 标定需样本量, 验收判定 n=1), and judges the LAST sample against
+ * T = min(2048 − B − M, 1331.2) (乙案 = 只收紧不放松, 现行常数作 cap 不改).
+ * Uncalibrated / no same-epoch sample / broken read all degrade to fail-open
+ * (待标定态) — this runs on the default-deny path where a broken read must mean
+ * fail-open, never a throw.
  * @param env - Environment supplying the metrics path override.
  * @param key - The band key from `fullScanForm`.
- * @returns whether the band is violated, plus the numbers for the detail line.
+ * @returns whether the single sample is over T, plus the numbers for the detail line.
  */
 export async function fullScanBandStatus(
   env: NodeJS.ProcessEnv,
@@ -998,7 +1043,8 @@ export async function fullScanBandStatus(
     return { violated: false, detail: 'no metrics file (fail-open, 无账不判)' }
   }
   const floorMs = fullScanNowMs(env) - BAND_WINDOW_DAYS * 86_400_000
-  const peaks: number[] = []
+  const epochMs = Date.parse(BAND_EPOCH_SINCE)
+  const sameEpoch: number[] = []
   for (const line of raw.split('\n')) {
     if (line === '') continue
     let row: { cmd?: unknown; peakWS_MB?: unknown; ts?: unknown }
@@ -1009,25 +1055,36 @@ export async function fullScanBandStatus(
     }
     if (typeof row.cmd !== 'string' || typeof row.peakWS_MB !== 'number') continue
     if (fullScanBandKey(row.cmd) !== key) continue
-    if (typeof row.ts === 'string') {
-      const tsMs = Date.parse(row.ts)
-      // Only clearly-stale rows drop; an unparseable or skewed timestamp keeps
-      // the row so a clock quirk can never silently empty the pool.
-      if (Number.isFinite(tsMs) && tsMs < floorMs) continue
+    // 只认新样本: an absent/unparseable ts cannot prove the epoch, so the row is
+    // unusable for calibration and as a sample (it may still sit in the file).
+    if (typeof row.ts !== 'string') continue
+    const tsMs = Date.parse(row.ts)
+    if (!Number.isFinite(tsMs)) continue
+    if (tsMs < floorMs) continue // clearly-stale rows drop from the window
+    if (tsMs < epochMs) continue // pre-epoch rows never judge (换代不重算的重立面)
+    sameEpoch.push(row.peakWS_MB)
+  }
+  const calib = sameEpoch.slice(-BAND_TAIL_ROWS)
+  const sample = sameEpoch[sameEpoch.length - 1]
+  if (sample === undefined || calib.length < BAND_MIN_ROWS) {
+    return {
+      violated: false,
+      detail: `single-sample uncalibrated (${String(calib.length)}<${BAND_MIN_ROWS} same-epoch rows since ${BAND_EPOCH_SINCE}, fail-open 待标定)`,
     }
-    peaks.push(row.peakWS_MB)
   }
-  const tail = peaks.slice(-BAND_TAIL_ROWS)
-  if (tail.length < BAND_MIN_ROWS) {
-    return { violated: false, detail: `no band data (${tail.length}<${BAND_MIN_ROWS} rows, fail-open)` }
-  }
-  const sorted = [...tail].sort((left, right) => left - right)
+  const sorted = [...calib].sort((left, right) => left - right)
   const p50 = quantileNearestRank(sorted, 0.5)
   const p95 = quantileNearestRank(sorted, 0.95)
   const p99 = quantileNearestRank(sorted, 0.99)
   const width = p50 > 0 ? p95 / p50 : Number.POSITIVE_INFINITY
-  const detail = `n=${String(sorted.length)} p50=${p50.toFixed(0)} p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} (band p95<=1331.2 p99<=1536 width<=3.5)`
-  return { violated: p95 > BAND_P95_MAX_MB || p99 > BAND_P99_MAX_MB || width > BAND_WIDTH_MAX, detail }
+  const spread = p95 - p50
+  const safety = Math.max(BAND_SAFETY_MIN_MB, BAND_SAFETY_KAPPA * spread)
+  const threshold = Math.min(BAND_U_CEILING_MB - spread - safety, BAND_P95_MAX_MB)
+  const detail =
+    `single=${sample.toFixed(0)} T=${threshold.toFixed(0)} (min(2048-B-M,1331.2) B=${spread.toFixed(0)} M=${safety.toFixed(0)}, ` +
+    `calib n=${String(calib.length)} since ${BAND_EPOCH_SINCE}; water p95=${p95.toFixed(0)} p99=${p99.toFixed(0)} width=${width.toFixed(1)} ref-only, ` +
+    `legacy band p95<=${BAND_P95_MAX_MB.toFixed(1)} p99<=${BAND_P99_MAX_MB} width<=${BAND_WIDTH_MAX})`
+  return { violated: sample > threshold, detail }
 }
 
 /**
@@ -1114,7 +1171,7 @@ export async function fullcheckTicketStatus(
  * full-scan admission core (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4). Judge one command against the four signals, side-effect free:
  * - S1 full form → ticket (explicit human authorization, any position) →
- *   S4 mainline-only → S3 nightly window [05:00,06:00).
+ *   S4 mainline-only → S3 nightly window [05:00,07:00).
  * - S2 band form → the q1 peak band on recent probe rows; window/ticket release.
  * - unclassified / install (q2) → no opinion (undefined → ordinary queueing).
  * Precedence = ticket > S4 > window > S3: the existing full-cold spec admits
@@ -1148,7 +1205,7 @@ async function fullScanAdmissionBase(
     return {
       kind: 'nightly',
       signal: 'S3',
-      detail: `full-scan family '${form.family}' outside the [05:00,06:00) nightly window and without a fullcheck ticket`,
+      detail: `full-scan family '${form.family}' outside the [05:00,07:00) nightly window and without a fullcheck ticket`,
     }
   }
   const band = await fullScanBandStatus(env, form.key)
@@ -1158,7 +1215,7 @@ async function fullScanAdmissionBase(
   return {
     kind: 'nightly',
     signal: 'S2',
-    detail: `peak band violated for '${form.key}': ${band.detail}`,
+    detail: `single-sample over T for '${form.key}': ${band.detail}`,
   }
 }
 
@@ -1184,10 +1241,27 @@ export async function fullScanAdmission(
   command: string,
   env: NodeJS.ProcessEnv,
 ): Promise<AdmissionVerdict | undefined> {
+  return fullScanAdmissionJudged(command, env, nightScopedFormRow(command, env))
+}
+
+/**
+ * 判定序本体（档位判前置 · 判一次，driver-tier-admit-1230 · ②③）：夜跑行的档位判
+ * 结果由调用方一次判好传入 —— `admissionVerdict` 复用同一结果驱动 N2 腿与史录 tier，
+ * 同一命令不二次读矩阵；导出的 2 参 `fullScanAdmission` 是外部（spec/代理）包装，
+ * 自行判一次后进本函数，语义与旧行为逐字一致。
+ * @param command - The command string to judge.
+ * @param env - Environment supplying clock / ticket / metrics / queue seats.
+ * @param nightRow - 已判好的档位命中行（undefined = 无命中或识别 fail-open）。
+ * @returns a nightly-defer verdict (S1–S4, N1 or N2), or undefined when admission may continue.
+ */
+async function fullScanAdmissionJudged(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  nightRow: string | undefined,
+): Promise<AdmissionVerdict | undefined> {
   const nowMs = fullScanNowMs(env)
   // 丙前置：矩阵 §三 夜跑行先判——白日 defer（N2 信号原字面）；夜窗内命中 = 放行
   // 继续走既有序（S1–S4/N1 对夜窗形原样判定 = 今日语义）。
-  const nightRow = nightScopedFormRow(command, env)
   if (nightRow !== undefined && !inNightlyWindow(nowMs)) {
     return {
       kind: 'nightly',
@@ -1206,8 +1280,8 @@ export async function fullScanAdmission(
       kind: 'nightly',
       signal: 'N1',
       detail: N1_TICKET_ESCAPABLE.has(key)
-        ? `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`
-        : `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
+        ? `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window and without a fullcheck ticket (N1 backstop)`
+        : `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
     }
   }
   return undefined
@@ -1238,7 +1312,10 @@ export const NIGHT_FORM_ROWS: Readonly<Record<string, RegExp>> = {
   // 行10 形态扩（题②乙 · lint-admit-build-1228 · 母单五裁 2026-12-28）：驱动串之外
   // 补叶子输入源形——`run-oxlint.ts --files-from/--stdin` 与裸 `oxlint --stdin`（管道尾）
   // 同属行10「全仓 lint」作业面（输入源旗 = 批量输入语义）；row10 档位语义零改。
-  '10': /lint-chunks\.mjs|run-oxlint\.ts\s+[^\n|&;]*--(?:files-from|stdin)\b|\boxlint\s+--stdin\b/,
+  // 本单补 `oxlint --files-from` 备选（driver-tier-admit-1230 · §二乙 输入源旗归位）：
+  // 位置参计数器不再把 `--files-from` 的值计为目标后，裸 oxlint 输入源形的 N1 row4
+  // 巧合网消失 → 由行10 档位判接住，**白日 defer 结果不变**（信号 N1→N2 = 判定归位）。
+  '10': /lint-chunks\.mjs|run-oxlint\.ts\s+[^\n|&;]*--(?:files-from|stdin)\b|\boxlint\s+--(?:stdin|files-from)\b/,
   '12': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?check:all(?![\w-])/,
   '13': /run-slow-lane|test:slowlane/,
   '14b': /(?:^|[\s&])(?:pnpm|npm|yarn)\s+(?:run\s+)?build:lib(?::(?:host|client))?(?![\w-])/,
@@ -1336,6 +1413,52 @@ function nightScopedFormRow(command: string, env: NodeJS.ProcessEnv): string | u
   return undefined
 }
 
+/* ── 驱动形入册判定清单（driver-tier-admit-1230 · 1227 §二推荐②乙「命令先归一到
+ * 脚本身份」逐项落码）──
+ * 判定输入 = **驱动形**（本清单脚本身份命中，边界感知 = heavy-io-selfgate 同款先例）
+ * ∧ **命令形**（NIGHT_FORM_ROWS 矩阵行正则命中）——两者合成档位命中的史录条件，
+ * 不再只看驱动串裸匹配（旧行10 `/lint-chunks\.mjs/` 串匹配只作准入判定面、不作史录面）。
+ * 清单基底 = `SELF_GATING_SCRIPT_PATHS`（heavy-io-selfgate 单源，keep-in-sync 面共用），
+ * 按 `git grep -n "enterHeavyIoGate(" -- 'scripts/*.ts'` 实调补两员：
+ *   · `scripts/restart-signal/build-stamp.ts` —— 第 7 个自闸调用方（selfgate 清单漏册
+ *     面归 #heavy-bareface-gate-1202，本清单按实调补齐；其文件零接触）；
+ *   · `lint-chunks.mjs` —— 全仓 lint 三片驱动（未入库形在 `.tmp/`，毕业面归
+ *     #test-lint-granularity-1214；名字唯一 → 任意路径拼法同判，见下）。
+ * 语义边界：清单只定「这条史录是不是驱动形」（史录面 = acquire/defer 两态 tier 字段），
+ * ⛔ 不参与准入判定 —— N2/S1–S4/N1 判定语义、带数值、票口全部零动。 */
+export const DRIVER_FORM_REGISTRY: readonly string[] = [
+  ...SELF_GATING_SCRIPT_PATHS,
+  'scripts/restart-signal/build-stamp.ts',
+  'lint-chunks.mjs',
+]
+
+function escapeRegExpLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 名字唯一、无同名他物的驱动：任意路径拼法同判（`.tmp/lint-chunks.mjs` 未入库形）。 */
+const DRIVER_FORM_ANY_PATH: readonly RegExp[] = [/lint-chunks\.mjs/]
+
+/** 边界感知匹配（selfgate 同款字符类）：`scripts/x.ts` 与裸 `x.ts` 两种拼法都入判。 */
+const DRIVER_FORM_MATCHERS: readonly RegExp[] = DRIVER_FORM_REGISTRY.flatMap((path) => {
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  const names = base === path ? [path] : [path, base]
+  return names.map(
+    name => new RegExp(`(?:^|[\\s"'(\`])${escapeRegExpLiteral(name)}(?:\\s|$|["'\`])`, 'u'),
+  )
+})
+
+/**
+ * 驱动形判定：命令是否调用入册驱动脚本（驱动形入册判定清单命中）。
+ * 用途 = 档位命中的史录面（acquire/defer 两态 tier 字段的驱动形条件）；⛔ 不参与准入判定。
+ * @param command - The gated command string.
+ * @returns true when the command invokes a registered driver script.
+ */
+export function isDriverFormCommand(command: string): boolean {
+  return DRIVER_FORM_MATCHERS.some(pattern => pattern.test(command))
+    || DRIVER_FORM_ANY_PATH.some(pattern => pattern.test(command))
+}
+
 /**
  * Observation-only snapshot of the lock holder a passthrough jumps past.
  * This is a logging input, not a gate decision: it never influences whether the
@@ -1354,13 +1477,40 @@ async function holderCommandForAudit(env: NodeJS.ProcessEnv): Promise<string> {
 }
 
 /** What admission does with one command, judged without side effects. */
-type AdmissionVerdict =
+export type AdmissionVerdict =
   | { readonly kind: 'ci' }
   | { readonly kind: 'off' }
   | { readonly kind: 'held' }
   | { readonly kind: 'refused'; readonly detail: string }
   | { readonly kind: 'nightly'; readonly signal: string; readonly detail: string }
   | { readonly kind: 'queue' }
+
+/**
+ * 单次 admission 判定的产物（admission 判一次 · driver-tier-admit-1230 · ③）：
+ * 判定结论 + 档位判命中行 —— 一次判定贯穿该腿，acquire/defer 两态史录共用同一结果。
+ */
+export interface JudgedAdmission {
+  /** 判定结论（既有 AdmissionVerdict 语义零改）。 */
+  readonly verdict: AdmissionVerdict
+  /**
+   * 档位判命中的矩阵行号（驱动形 ∧ 行命中才非空，见 `tierRecordOf`）；
+   * 判定发生在 acquire 之前（enterHeavyIoGate 先判后锁）。
+   */
+  readonly tier: string | undefined
+}
+
+/**
+ * 档位命中的史录值（档位判前置的落史面）：驱动形（入册清单）∧ 矩阵行命中 → 行号；
+ * 其余一律 undefined（不落 tier 字段 = 非驱动形/无命中行的历史行逐字节不变）。
+ * ⛔ 只作史录，不参与准入判定。
+ * @param command - The gated command string.
+ * @param nightRow - 已判好的档位命中矩阵行（undefined = 无命中 / 识别 fail-open）。
+ * @returns the tier field value, or undefined when no driver-form tier hit exists.
+ */
+function tierRecordOf(command: string, nightRow: string | undefined): string | undefined {
+  if (nightRow === undefined) return undefined
+  return isDriverFormCommand(command) ? nightRow : undefined
+}
 
 /**
  * Judge admission for one command — the single source used both by
@@ -1371,13 +1521,18 @@ type AdmissionVerdict =
  * frozen (heavy-freeze-1130); the full-scan insert only sits between the
  * full-cold ticket and the passthroughs, leaving their relative order intact.
  * No history writes and no throws: callers render the verdict.
+ *
+ * 判一次 + 档位判前置（driver-tier-admit-1230 · ②③）：本函数是**单点判定** ——
+ * 矩阵行的档位判在此判一次，结果随 `JudgedAdmission` 一并带出：N2 腿复用同一结果
+ * （不二次读矩阵），acquire/defer 两态史录的 tier 字段也取自这一判。返回值从裸
+ * verdict 升为 `{ verdict, tier }`，判定顺序与各 kind 语义逐字零改。
  * @param command - The command string to judge.
  * @param env - Environment supplying CI / ticket / passthrough settings.
- * @returns the verdict with the ticket detail when refused.
+ * @returns the judged admission (verdict + tier hit) with the ticket detail when refused.
  */
-async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
+async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promise<JudgedAdmission> {
   // CI = 授权环境：全量检查是 CI 本职，一律透传（token 不适用）。
-  if (env.CI === 'true') return { kind: 'ci' }
+  if (env.CI === 'true') return { verdict: { kind: 'ci' }, tier: undefined }
   // 三级准入（fullcheck-token 2026-11-14 → 短效硬切 2026-11-27
   // fullcheck-token-short-1127）：全-冷命令 default-deny——排队前拒绝（不是
   // 排队），history 留 refused 行供审计。授权载体 = 短效 ticket 文件
@@ -1388,16 +1543,19 @@ async function admissionVerdict(command: string, env: NodeJS.ProcessEnv): Promis
   // 合法嵌套不受影响（ticket 文件全机同落点，子树各查各的仍同证）。
   if (isFullColdCommand(command)) {
     const ticket = await fullcheckTicketStatus(env)
-    if (!ticket.ok) return { kind: 'refused', detail: ticket.detail }
+    if (!ticket.ok) return { verdict: { kind: 'refused', detail: ticket.detail }, tier: undefined }
   }
+  // 档位判前置（driver-tier-admit-1230 · ②）：矩阵行在本点判一次 —— 早于任何
+  // acquire（enterHeavyIoGate 先判后锁），结果同时喂 N2 腿与史录 tier（判一次）。
+  const nightRow = nightScopedFormRow(command, env)
   // full-scan admission（heavyio-admit-gate-1214 · 母判据 §十一 S1–S4）：内容
   // 准入同样置于 off/held 透传之前——与全-冷同款教训（leaked bypass env ≠
   // 授权）。冻结三件的相对序不变，此处只在全-冷与透传之间插入一节。
-  const scan = await fullScanAdmission(command, env)
-  if (scan !== undefined) return scan
+  const scan = await fullScanAdmissionJudged(command, env, nightRow)
+  if (scan !== undefined) return { verdict: scan, tier: tierRecordOf(command, nightRow) }
   const reason = passthroughReason(env)
-  if (reason !== undefined) return { kind: reason }
-  return { kind: 'queue' }
+  if (reason !== undefined) return { verdict: { kind: reason }, tier: undefined }
+  return { verdict: { kind: 'queue' }, tier: tierRecordOf(command, nightRow) }
 }
 
 /**
@@ -1423,11 +1581,11 @@ const freezeLegacyPlaintextLogged = new Set<string>()
  * order and is recorded once as `freeze-pass`.
  * @param command - The command string about to be admitted.
  * @param env - Environment supplying state / token / history / poll settings.
- * @returns the ordinary admission verdict once frozen state no longer applies.
+ * @returns the ordinary judged admission (verdict + tier hit) once frozen state no longer applies.
  * @throws On hold timeout: `heavy-io-gate:`-prefixed message (exit 2 on the
  *   CLI paths, propagates non-zero in-process) — never a silent success.
  */
-async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Promise<AdmissionVerdict> {
+async function freezeAwareAdmission(command: string, env: NodeJS.ProcessEnv): Promise<JudgedAdmission> {
   const history = historyFile(env)
   const stateFile = freezeStatePath(env)
   const startedAt = Date.now()
@@ -1527,6 +1685,13 @@ export interface HeavyIoLease {
 export interface HeavyIoGateOptions extends HeavyIoAcquireOptions {
   /** Stream id for fair-queue rotation (default: this process). */
   readonly streamId?: string
+  /**
+   * 已判一次的 admission 结果（admission 判一次 · driver-tier-admit-1230 · ③）：
+   * 包装形 `main` 在 stage-chain 决策点已对同一命令判过一次，带进来 = 本腿沿用
+   * 那次判定、不再二判（一次判定贯穿该腿）；缺省 = 本函数内判一次（self-gate 直调形）。
+   * 两种形都先判后锁 —— 判定恒发生在 acquire 之前。
+   */
+  readonly preAdjudged?: JudgedAdmission
 }
 
 /**
@@ -1549,7 +1714,11 @@ export async function enterHeavyIoGate(
   env: NodeJS.ProcessEnv = process.env,
   options: HeavyIoGateOptions = {},
 ): Promise<HeavyIoLease | undefined> {
-  const verdict = await freezeAwareAdmission(command, env)
+  // admission 判一次（driver-tier-admit-1230 · ③）：preAdjudged 在场 = 本腿沿用
+  // main 入口那次判定（不二判）；缺省 = 在此判一次。两形都先判后锁 —— 判定恒在
+  // acquire 之前（档位判前置 · ②），tier 结果随判定带出、供 defer/acquire 两态史录。
+  const judged = options.preAdjudged ?? await freezeAwareAdmission(command, env)
+  const verdict = judged.verdict
   if (verdict.kind === 'ci') {
     recordHistory(historyFile(env), 'passthrough', command, {
       reason: 'ci',
@@ -1586,12 +1755,14 @@ export async function enterHeavyIoGate(
       signal: verdict.signal,
       detail: verdict.detail,
       queue,
+      // 档位命中随 defer 落史（驱动形 ∧ 行命中才带；判定在 acquire 前已一次判好）。
+      ...(judged.tier !== undefined ? { tier: judged.tier } : {}),
     })
     throw new Error(
       `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
       + `  ${verdict.detail}\n`
       + `  queued append-only (no cancel op): ${queue}\n`
-      + '  options: run inside 05:00-06:00 · issue a fullcheck ticket '
+      + '  options: run inside 05:00-07:00 · issue a fullcheck ticket '
       + '(python scripts/dsh/fullcheck-ticket-issue.py --reason "…", TTL 300s) · '
       + 'split into a whitelisted form (typecheck:split / build:check-split / --shard / lint chunks).\n',
     )
@@ -1608,7 +1779,7 @@ export async function enterHeavyIoGate(
   // P1/P2 计量与票粒度（heavy-io-timeslice-1220）：一任务一票，pid 仅兜底。
   const streamId = resolveStreamId(env, options)
   const previousHeld = env === process.env ? process.env.DSH_HEAVY_IO_HELD : undefined
-  await waitForHeavyIoLock(directory, command, env, options)
+  await waitForHeavyIoLock(directory, command, env, options, judged.tier)
   if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
   // Admission nudge (heavy-io-stage-split-1129 · one-shot, zero timers): a
   // broad command that no channel declared. Advice only — the job has already
@@ -1686,7 +1857,8 @@ export async function enterHeavyIoGate(
       // 预算尽：本片随 relinquish 记账（正常收口）→ 回队尾重新排队。
       await relinquish('正常收口')
       currentCommand = nextCommand
-      await waitForHeavyIoLock(directory, nextCommand, env, options)
+      // 同腿复用入口那次档位判（一次判定贯穿该腿 —— 不二次判、tier 随腿带过）。
+      await waitForHeavyIoLock(directory, nextCommand, env, options, judged.tier)
       if (env === process.env) process.env.DSH_HEAVY_IO_HELD = '1'
       acquiredAt = Date.now()
       quantumStartedAt = acquiredAt
@@ -1713,6 +1885,9 @@ async function waitForHeavyIoLock(
   command: string,
   env: NodeJS.ProcessEnv,
   options: HeavyIoGateOptions = {},
+  // 档位判命中行（入口一次判定的产物，随腿带入）：acquire 行的 tier 字段 =
+  // 判定发生在 acquire 之前的落史证明（档位判前置 · driver-tier-admit-1230 · ②）。
+  tier: string | undefined = undefined,
 ): Promise<number> {
   const history = historyFile(env)
   const pollMs = Number(env.DSH_HEAVY_IO_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS)
@@ -1772,7 +1947,7 @@ async function waitForHeavyIoLock(
       // P1 计量（heavy-io-timeslice-1220 判据②：只记账，零行为）：单轮排队
       // = 一次登记→拿锁（startedAt 落在 registerQueueEntry 之后）。
       recordWait(env, { streamId, command, waitMs: Date.now() - startedAt })
-      recordHistory(history, 'acquire', command)
+      recordHistory(history, 'acquire', command, tier !== undefined ? { tier } : {})
       return startedAt
     }
     // Observation pre-read: breakStaleHeavyIoLock answers only yes/no (its
@@ -2070,20 +2245,24 @@ export async function main(): Promise<void> {
   // full-cold refusal (judged here, before any expansion — expansion can never
   // weaken admission: no escape hatch). The freeze layer wraps this judgment:
   // a hold timeout surfaces here as the same stackless exit 2 the refusal uses.
-  let verdict: AdmissionVerdict
+  // admission 判一次（driver-tier-admit-1230 · ③）：这里就是本腿的**单点判定** ——
+  // 结果直接传给 enterHeavyIoGate（preAdjudged），包装形不再二判（旧行为 = main 判
+  // 一次 + enter 再判一次 = 同命令双判）；staged 链各段 leader 进闸时判各自的段命令
+  // （异命令 = 各判一次，非重复）。
+  let judged: JudgedAdmission
   try {
-    verdict = await freezeAwareAdmission(command, process.env)
+    judged = await freezeAwareAdmission(command, process.env)
   } catch (error) {
     process.stderr.write(`${(error as Error).message}\n`)
     process.exit(2)
   }
-  if (plan.stages.length > 0 && verdict.kind === 'queue') {
+  if (plan.stages.length > 0 && judged.verdict.kind === 'queue') {
     await runStagedMain(plan, command)
     return
   }
   let lease: HeavyIoLease | undefined
   try {
-    lease = await enterHeavyIoGate(command, process.env, { declared: plan.declared })
+    lease = await enterHeavyIoGate(command, process.env, { declared: plan.declared, preAdjudged: judged })
   } catch (error) {
     // Full-cold refusal (and any enter failure): print the message without a
     // stack dump and exit 2 — the queue was never entered.

@@ -43,7 +43,8 @@
     "website/raw-markdown.ts",
     "website/.vitepress/theme/table-filter.ts",
     "scripts/heavy-io-timeslice.ts",
-    "scripts/heavy-io-tiers.ts"
+    "scripts/heavy-io-tiers.ts",
+    "scripts/heavy-io-gate.impl.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
