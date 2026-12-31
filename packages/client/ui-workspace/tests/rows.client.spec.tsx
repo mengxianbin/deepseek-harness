@@ -755,15 +755,21 @@ describe('workspace browser rows', () => {
     wakeup.unmount()
   })
 
-  it('names a shutdown-cut stop 停机打断 instead of 上轮失败 (聚合红·子原因入详情)', () => {
+  it('names a shutdown-cut stop 停机打断 on the amber seat, off the red face (被打断入黄·statusdot-cut-amber-1230)', () => {
     const cut = renderStatusRow({ completed: true, completionOutcome: 'failed', completionInterrupted: true })
     expect(screen.getByText('停机打断')).toBeTruthy()
     expect(screen.queryByText('上轮失败')).toBeNull()
+    const cutRow = screen.getByRole('treeitem')
+    expect(cutRow.querySelector('[data-state="warning"]')).not.toBeNull()
+    expect(cutRow.querySelector('[data-state="error"]')).toBeNull()
     cut.unmount()
 
-    // An ordinary turn failure keeps its own wording.
+    // An ordinary turn failure keeps its own wording and the red face.
     const failed = renderStatusRow({ completed: true, completionOutcome: 'failed' })
     expect(screen.getByText('上轮失败')).toBeTruthy()
+    const failedRow = screen.getByRole('treeitem')
+    expect(failedRow.querySelector('[data-state="error"]')).not.toBeNull()
+    expect(failedRow.querySelector('[data-state="warning"]')).toBeNull()
     failed.unmount()
   })
 

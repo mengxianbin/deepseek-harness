@@ -468,6 +468,13 @@ export type RowToast =
    * a report can be searched by it — and any other failure's own message.
    */
   | { kind: 'createFailed'; message: string }
+  /**
+   * freeze-toast-1230: 冻结/解冻动作的失败提示 —— 此前该失败只落浏览器
+   * `console.warn`，界面零反馈，用户看到的是「点了没反应」（2026-12-30 现场
+   * 据此误判冻结功能坏了）。`message` 透传服务端原文（同 `createFailed` 口径：
+   * 稳定码留在文案里可被检索），菜单失败分支在 `context-menus.tsx` 调 notify。
+   */
+  | { kind: 'freezeActionFailed'; message: string }
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number }

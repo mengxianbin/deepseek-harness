@@ -971,7 +971,13 @@ export function deriveQueue(
     if (node.pendingInteraction !== undefined) p0.push(node)
     // 在跑不出队 (2026-10-31 裁定): a live re-run is being handled, not
     // awaiting a ruling; an unknown running state keeps the row visible.
-    else if (!node.running && node.completed && node.completionOutcome === 'failed') p1.push(node)
+    // 被打断入黄 (statusdot-cut-amber-1230): a shutdown cut is not a ruling —
+    // it files with the yellow tier (stays visible, no red band / 🔴 count);
+    // an ordinary failed stop keeps p1.
+    else if (!node.running && node.completed && node.completionOutcome === 'failed') {
+      if (node.completionInterrupted === true) p0.push(node)
+      else p1.push(node)
+    }
   }
   const byRecency = (left: SessionNode, right: SessionNode): number => right.updatedAt - left.updatedAt
   p0.sort(byRecency)
@@ -1342,8 +1348,11 @@ export function sortColorOf(
   // all `continued` works rather than waits — spinner, never 黄灯.
   if (pendingInteraction !== undefined && !(running && pendingQuestionContinued === true)) return 'yellow'
   // 失败例外 + 改序 (statusdot-chain-order-1123): a stopped unread failure
-  // keeps the red face even while subagents or jobs are alive.
-  if (!running && status?.completionUnread === true && status.completionOutcome === 'failed') return 'red'
+  // keeps the red face even while subagents or jobs are alive.被打断入黄
+  // (statusdot-cut-amber-1230): an external cut files yellow, never red.
+  if (!running && status?.completionUnread === true && status.completionOutcome === 'failed') {
+    return status.completionInterrupted === true ? 'yellow' : 'red'
+  }
   if (running) return 'spinning'
   // 💤 待唤醒 above the busy arrangements (2026-11-23 chain): the mark rides
   // the idle dot, so the row reads 灰 while its live counts stay hover lines.

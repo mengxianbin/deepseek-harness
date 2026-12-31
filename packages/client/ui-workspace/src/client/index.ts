@@ -607,7 +607,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }, SessionMenu))
   registerSessionMenus(ctx, {
     ...pinInjected(), ...archiveInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
-    markSession,
+    markSession, notify,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     // session-row-redesign-1202 §七 face②: the managed档 toggle (order 90) and
