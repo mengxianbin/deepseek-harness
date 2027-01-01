@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { buildGates, parseBuildArguments } from './build.ts'
+import { buildGates } from './build-gates.ts'
+import { parseBuildArguments } from './build.ts'
 import { planWorkspaceBatches } from './workspace-batches.ts'
 
 const root = resolve(import.meta.dirname, '..')

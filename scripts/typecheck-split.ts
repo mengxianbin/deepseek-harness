@@ -44,13 +44,33 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
-import { contractSteps } from './compile-referenced-projects.ts'
 import { memorySnapshot, recordDie } from './die-log.ts'
 import { enterHeavyIoGate } from './heavy-io-gate.ts'
 import type { HeavyIoLease } from './heavy-io-gate.ts'
+
+const require = createRequire(import.meta.url)
+let typescriptModule: typeof import('typescript') | undefined
+
+/**
+ * typescript 编译器模块的惰性句柄（buildband-0101 处置①）。
+ *
+ * 本文件顶层不再 `import ts from 'typescript'`：`scripts/build.ts --scope check-split`
+ * 的父进程 import 本文件的 `runSplitQuanta`，而编译器模块 40-70MB 常驻正是树峰
+ * 求和的父进程半边大头。规划（buildQuanta 的 tsconfig 解析）整体挪进一次性
+ * `--emit-quanta` 子进程，父进程全程不触达本句柄；`build:lib` 路径
+ * （compile-referenced-projects 顶层已静态 import ts）经 ESM→CJS 互操作与 require
+ * 同一模块实例，首触即命中其缓存、零额外加载。
+ * @returns typescript 模块命名空间（进程内单例）。
+ */
+function compilerApi(): typeof import('typescript') {
+  if (typescriptModule === undefined) {
+    typescriptModule = require('typescript') as typeof import('typescript')
+  }
+  return typescriptModule
+}
 
 /**
  * Host 分片配置全集（仓根）；**数组顺序 = 串行执行顺序**，是分片量子的单一事实源。
@@ -472,6 +492,7 @@ function refConfigPath(repositoryRoot: string, ref: string): string {
 function loadRefProject(configPath: string): RefProject | null {
   const cached = refProjects.get(configPath)
   if (cached !== undefined) return cached
+  const ts = compilerApi()
   const loaded = ts.readConfigFile(configPath, file => ts.sys.readFile(file))
   if (loaded.error !== undefined) return null
   const references = (loaded.config as { references?: ReadonlyArray<{ path: string }> }).references
@@ -493,6 +514,7 @@ function projectFiles(configPath: string): number {
   const project = refProjects.get(configPath)
   if (project === undefined) return 0
   if (project.files <= 0) {
+    const ts = compilerApi()
     const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
       ...ts.sys,
       onUnRecoverableConfigFileDiagnostic: () => {},
@@ -585,7 +607,11 @@ function projectFilesOfClosure(config: string): number {
  * @param repositoryRoot - 仓库根。
  * @returns 按执行顺序排列的量子。
  */
-function buildQuanta(repositoryRoot: string): SplitQuantum[] {
+async function buildQuanta(repositoryRoot: string): Promise<SplitQuantum[]> {
+  // buildband-0101 处置①：contractSteps 的顶层 import 曾与本文件 `import ts` 一起把
+  // compile-referenced-projects 全图（含编译器常驻）拉进一切 import 本文件的进程；
+  // 规划只发生在 `--emit-quanta` 子进程与 `--list-quanta` 诊断口，改惰性装载。
+  const { contractSteps } = await import('./compile-referenced-projects.ts')
   const tscPath = fileURLToPath(import.meta.resolve('typescript/bin/tsc'))
   const contract: SplitQuantum[] = []
   for (const step of contractSteps(repositoryRoot, 'all')) {
@@ -648,6 +674,40 @@ interface PeakRow {
 }
 
 /**
+ * 一次性规划子进程（buildband-0101 处置① · 甲案）：`buildQuanta` 的 tsconfig 解析
+ * （typescript 模块常驻 40-70MB + 聚合/引用全量 include 展开的瞬时堆）整体挪进本
+ * 文件的 `--emit-quanta` 子进程——子进程算完 quanta JSON 即退出，不进量子峰值窗
+ * （探针树峰求和 = 父 + pwsh 采样器 + 在跑 tsc 片，规划子进程在首片前消亡）；
+ * 父进程（`build.ts --scope check-split`）全程不加载 typescript 与
+ * compile-referenced-projects。子进程同步等待（非 detached、不逃记账），stderr
+ * 直通可见、非零退出与坏 JSON 皆响亮抛错。
+ * @returns 按执行顺序排列的量子（与旧 in-process buildQuanta 同一产出）。
+ * @throws If the planner process fails to start, exits non-zero, or emits unparsable JSON.
+ */
+export async function planQuanta(): Promise<SplitQuantum[]> {
+  const child = spawn(
+    process.execPath,
+    [...process.execArgv, fileURLToPath(import.meta.url), '--emit-quanta'],
+    { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  let stdout = ''
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (chunk: string) => { stdout += chunk })
+  const exit = await new Promise<number>((finish, fail) => {
+    child.once('error', fail)
+    child.once('close', code => finish(code ?? 1))
+  })
+  if (exit !== 0) {
+    throw new Error(`typecheck-split: quanta planner exited with ${String(exit)} (--emit-quanta)`)
+  }
+  try {
+    return JSON.parse(stdout) as SplitQuantum[]
+  } catch (error) {
+    throw new Error(`typecheck-split: quanta planner emitted unparsable JSON: ${(error as Error).message}`)
+  }
+}
+
+/**
  * 跑完整的串行量子序列（**闸租约由调用方持有**——消费侧接线，auto-build-check-split-1201）：
  * 逐量子 START/END 行 + 片间 `yieldStage`（释放 → 公平回队 → 再取）+ 收尾峰值表。
  *
@@ -659,7 +719,7 @@ interface PeakRow {
  * @returns 首个非零量子退出码；全部绿 = 0。
  */
 export async function runSplitQuanta(lease: HeavyIoLease | undefined): Promise<number> {
-  const quanta = buildQuanta(root)
+  const quanta = await planQuanta()
   const rows: PeakRow[] = []
   let firstFailed = 0
   const startedAt = Date.now()
@@ -776,14 +836,31 @@ function printPeakTable(rows: readonly PeakRow[], startedAt: number): void {
 }
 
 if (import.meta.main) {
+  // ⚠️ 规划两口不得在顶层 await 里直接等 buildQuanta（buildband-0101 实测红）：
+  // 本文件作入口时，顶层 await 会把本文件的模块求值挂起；buildQuanta 动态 import 的
+  // compile-referenced-projects 又静态 import 本文件（groupReferences 环边）——动态
+  // import 等本文件求值完成、本文件求值等动态 import，互等且无 I/O → 事件排空，以
+  // "unsettled top-level await" 早退（0 输出）。故先让模块求值完成、再发射规划续体：
+  // 彼时本文件已 evaluated，环边直接命中缓存（quantaForMode 环边在 build:lib 同步面，
+  // 不改他方）。
+  if (process.argv.includes('--emit-quanta')) {
+    buildQuanta(root).then(
+      (quanta) => { process.stdout.write(JSON.stringify(quanta)) },
+      (error) => { console.error(error); process.exitCode = 1 },
+    )
   // 只读自检口：列出量子序列（id | display | args 数 | independent），不进闸不执行。
-  if (process.argv.includes('--list-quanta')) {
-    for (const quantum of buildQuanta(root)) {
-      console.log(
-        `${quantum.id} | ${quantum.display} | args=${String(quantum.args.length)}`
-        + ` | independent=${String(quantum.independent)}`,
-      )
-    }
+  } else if (process.argv.includes('--list-quanta')) {
+    buildQuanta(root).then(
+      (quanta) => {
+        for (const quantum of quanta) {
+          console.log(
+            `${quantum.id} | ${quantum.display} | args=${String(quantum.args.length)}`
+            + ` | independent=${String(quantum.independent)}`,
+          )
+        }
+      },
+      (error) => { console.error(error); process.exitCode = 1 },
+    )
   } else {
     try {
       process.exitCode = await main()

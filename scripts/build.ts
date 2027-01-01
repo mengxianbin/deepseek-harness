@@ -12,30 +12,20 @@
  * between quanta, peak table on stdout, so no single hold reaches the floor-tier kill window.
  */
 
-import { existsSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import {
-  CLIENT_BUILD_RECORD_PATH,
-  CLIENT_BUILD_PROFILE_SELECTOR,
-  clientBuildProcessEnvironment,
-  repositoryClientBuildEnvironment,
-  resolveClientBuildEnvironment,
-  writeClientBuildRecord,
-} from './client-build-environment.ts'
-import { aggregateBuildArgs, aggregateCheckArgs, contractSteps, libraryBuildSteps } from './compile-referenced-projects.ts'
+// buildband-0101 处置①（2027-01-01）：`--scope check-split` 父进程只走 runSplitQuanta，
+// 门图 / 客户端构建 / 聚合跑器的依赖一律改按需动态 import（build-gates.ts 与 executeBuild
+// 各分支）——顶层静态链曾把 compile-referenced-projects（顶层 `import ts` = 编译器模块
+// 40-70MB 常驻）与 run-gates 传递图拉进 check-split 父进程，父进程半边正是 daily-band
+// 探针树峰求和的一半。die-log 与 heavy-io-gate 保持顶层：信号/崩溃记录与闸租约是全
+// scope 在场路径（且皆 node 内置 + 本地轻模块）。
 import { memorySnapshot, recordDie } from './die-log.ts'
 import { enterHeavyIoGate } from './heavy-io-gate.ts'
-import type { LibraryStep } from './compile-referenced-projects.ts'
-import { beginBuild, endBuild, STAMP_ACTIVE_ENV } from './restart-signal/build-stamp.ts'
-import { currentToolchain, readStartStamp, writeFailedStamp } from './restart-signal/manifest.ts'
-import { formatVersionLabel } from '../packages/client/ui-settings-general/src/restart.ts'
-import { pnpmCommand } from './release/process.ts'
-import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
-import { runAggregate } from './run-gates.ts'
 import type { AggregateHooks, Gate } from './run-gates.ts'
+import { defaultParallelism, describeDefaultParallelism } from './parallelism.ts'
 import { runSplitQuanta } from './typecheck-split.ts'
-import { planWorkspaceBatches } from './workspace-batches.ts'
 
 /**
  * Steps one build invocation runs: every artifact and check, only artifacts, only aggregate checks,
@@ -90,185 +80,6 @@ export function parseBuildArguments(args: readonly string[]): BuildArguments {
     throw new Error(`build: --batch selects a workspace batch and only applies to the artifacts-family scopes, got --scope ${scope}`)
   }
   return { scope, profile: values.profile, serial: values.serial, batch: values.batch }
-}
-
-/**
- * Construct the build steps of one scope as a gate dependency graph.
- * Artifact steps generate Typert from source before Host compilation, then bundle Host,
- * Desktop, and Client artifacts before Web. Native output also precedes Host compilation.
- * The typecheck scope generates Typert before compiling Host and Client packages; it writes no
- * bundle. In complete scope each aggregate check waits only for its own face's package
- * compilation; alone, the checks have no predecessors and read whatever declarations already
- * exist. Every scope serializes its two aggregate checks (`client-check` waits for `host-check`):
- * both run `tsc` with a heap cap, and overlapping them inside one machine-gate hold broke a
- * 16 GB machine — twice (2026-11-13 typecheck scope with 8 GiB heaps; 2026-11-16 complete scope
- * with the same overlap, user-directed fix extending the serial edge to all scopes — source
- * compiles stay chained as before). The typecheck scope checks aggregates in build mode, which
- * skips a program whose tsbuildinfo is current; the other scopes use project mode, which compiles
- * no reference.
- * @param root - Repository root containing the compiler and bundle configurations.
- * @param scope - Steps to include.
- * @param environment - Environment overlay applied to every step; the parent value of a key mapped to `undefined` is removed.
- * @param serial - Whether each step must wait for the preceding step in report order.
- * @param batchFilter - `--batch <i/n>`: keep only the workspace-batch gate with that
- *   `--env.DSH_TSDOWN_BATCH` label and drop its `needs` (外批入口, artifacts-shard-run-1222 —
- *   single-batch invocation for readings/复测; prerequisite outputs are expected on disk).
- * @returns The gate graph in report order.
- * @throws If an aggregate configuration is invalid, or `--batch` matches no planned batch.
- */
-export function buildGates(
-  root: string,
-  scope: BuildScope,
-  environment: Readonly<Record<string, string | undefined>> = {},
-  serial = false,
-  batchFilter?: string,
-): Gate[] {
-  const env = { ...environment }
-  const gates: Gate[] = []
-  if (scope === 'complete' || scope === 'artifacts' || scope === 'shard') {
-    // Serialise the native addon behind Typert (treepeak-web-tsc-1222 ①,
-    // ask q-batch3-lever 按推荐 2026-12-24): the two were chain heads that
-    // overlapped, and their transition ticks were the measured full-run peak
-    // floor (195↔363 MB tree RSS). Typert-first keeps the frame tick at the
-    // chain-only floor; host-src already needs both.
-    gates.push(pnpmGate('native', 'native addon', ['run', 'build:native-system'], ['host-typert'], env))
-    let hostBundleLast = 'host-src'
-    let clientBundleLast = 'client-src'
-    for (const step of libraryBuildSteps(root, 'all')) {
-      if (step.id === 'host-bundle' || step.id === 'client-bundle') {
-        // One gate per planned workspace batch, chained serially: the batches
-        // of one face never overlap, so the leg's tree never stacks two
-        // tsdown processes, and the next step waits for the last batch. The
-        // shared plan puts each heavy member alone in its own batch, so no
-        // single gate inherits that member's full in-process cost
-        // (artifacts-tsdown-split-1202).
-        const plan = planWorkspaceBatches(step.id === 'host-bundle' ? 'host' : 'client', root)
-        let previous = step.id === 'host-bundle' ? 'host-src' : 'client-src'
-        for (let index = 1; index <= plan.length; index++) {
-          const batch = plan[index - 1]
-          if (batch === undefined) throw new Error(`tsdown: batch ${String(index)} missing from ${step.id} plan`)
-          const batchId = `${step.id}-${String(index)}`
-          const batchLabel = `${String(index)}/${String(plan.length)}`
-          const unit = batch?.unit
-          const unitFlag = unit === undefined ? '' : ` --env.DSH_TSDOWN_UNIT ${unit}`
-          gates.push({
-            id: batchId,
-            label: `${step.label} ${batchLabel}`,
-            displayCommand: `${step.displayCommand} --env.DSH_TSDOWN_BATCH ${batchLabel}${unitFlag}`,
-            command: step.command,
-            args: [...step.args, '--env.DSH_TSDOWN_BATCH', batchLabel, ...(unit === undefined ? [] : ['--env.DSH_TSDOWN_UNIT', unit])],
-            needs: [previous],
-            env,
-          })
-          previous = batchId
-        }
-        if (step.id === 'host-bundle') hostBundleLast = previous
-        else clientBundleLast = previous
-      } else if (step.id === 'desktop-bundle') {
-        gates.push(libraryGate(step, step.needs.map(id => (id === 'host-bundle' ? hostBundleLast : id)), env))
-      } else {
-        gates.push(libraryGate(step, step.id === 'host-src' ? ['native', ...step.needs] : step.needs, env))
-      }
-    }
-    gates.push(viteWebGate(root, [clientBundleLast], env))
-  }
-  if (scope === 'typecheck') {
-    for (const step of contractSteps(root, 'all')) gates.push(libraryGate(step, step.needs, env))
-  }
-  // shard mirrors the artifacts leg exactly: no aggregate checks (they belong
-  // to the check / check-split legs). Only check-family scopes carry them.
-  if (scope !== 'artifacts' && scope !== 'shard') {
-    for (const face of ['host', 'client'] as const) {
-      gates.push({
-        id: `${face}-check`,
-        label: `${face} aggregate check`,
-        displayCommand: `tsc ${scope === 'typecheck' ? '-b' : '-p'} tsconfig.${face}.json`,
-        command: process.execPath,
-        args: scope === 'typecheck' ? aggregateBuildArgs(face) : aggregateCheckArgs(face),
-        needs: scope === 'check'
-          ? (face === 'client' ? ['host-check'] : [])
-          : face === 'client' ? [`${face}-src`, 'host-check'] : [`${face}-src`],
-        env,
-      })
-    }
-  }
-  if (batchFilter !== undefined) {
-    const selected = gates.filter((gate) => {
-      const at = gate.args.indexOf('--env.DSH_TSDOWN_BATCH')
-      return at !== -1 && gate.args[at + 1] === batchFilter
-    })
-    if (selected.length === 0) {
-      throw new Error(`build: --batch ${batchFilter} matched no workspace batch (expected a label like 3/10)`)
-    }
-    return selected.map(gate => ({ ...gate, needs: [] }))
-  }
-  if (serial) {
-    return gates.map((gate, index) => {
-      const previous = gates[index - 1]
-      return previous === undefined ? gate : { ...gate, needs: [...new Set([...(gate.needs ?? []), previous.id])] }
-    })
-  }
-  return gates
-}
-
-function libraryGate(step: LibraryStep, needs: readonly string[], env: Record<string, string | undefined>): Gate {
-  return {
-    id: step.id,
-    label: step.label,
-    displayCommand: step.displayCommand,
-    command: step.command,
-    args: [...step.args],
-    needs: [...needs],
-    env,
-  }
-}
-
-function pnpmGate(
-  id: string,
-  label: string,
-  args: readonly string[],
-  needs: readonly string[],
-  env: Record<string, string | undefined>,
-): Gate {
-  const [command, ...prefix] = pnpmCommand()
-  return { id, label, displayCommand: `pnpm ${args.join(' ')}`, command, args: [...prefix, ...args], needs: [...needs], env }
-}
-
-/**
- * Web build gate (treepeak-web-tsc-1222): spawn vite itself instead of the
- * legacy `pnpm run build:web` → inner gate → `pnpm --filter` → build-stamp
- * chain. Under the artifacts scope build-stamp is a pure passthrough
- * (`STAMP_ACTIVE=1`; its begin/end bookkeeping belongs to this process), so
- * that chain only stacked pnpm / tsx loader memory on the miss path — the four
- * wrappers measured 494.8 MB of the 1836.1 MB web peak in the 2026-12-20
- * profile. vite resolves its config from the positional root, and nothing it
- * reads is pnpm-injected (`npm_*` entries or the `.bin` PATH): the DSH_CLIENT_*
- * defines ride this gate's environment exactly as they rode the pnpm chain.
- * @param root - Repository root containing `apps/web`.
- * @param needs - Gate ids that must settle before the web build starts.
- * @param env - Environment overlay applied to this step; a parent value mapped to `undefined` is removed.
- * @returns The web gate running vite under this process's Node.
- * @throws If no installed vite bin exists in the workspace.
- */
-function viteWebGate(
-  root: string,
-  needs: readonly string[],
-  env: Record<string, string | undefined>,
-): Gate {
-  const bin = [
-    resolve(root, 'apps/web/node_modules/vite/bin/vite.js'),
-    resolve(root, 'node_modules/vite/bin/vite.js'),
-  ].find(candidate => existsSync(candidate))
-  if (bin === undefined) throw new Error('web gate: vite bin missing (apps/web/node_modules/vite or node_modules/vite); run pnpm install')
-  return {
-    id: 'web',
-    label: 'Web build',
-    displayCommand: 'vite build apps/web',
-    command: process.execPath,
-    args: [bin, 'build', resolve(root, 'apps/web')],
-    needs: [...needs],
-    env,
-  }
 }
 
 /**
@@ -363,6 +174,10 @@ async function executeBuild(
   if (scope === 'check-split') {
     return await runSplitQuanta(lease)
   }
+  // buildband-0101 处置①：check-split 已提前 return，门图模块到此刻才装载——
+  // 顶层静态 import 会把 compile-referenced-projects（`import ts` = 编译器常驻）
+  // 与 run-gates 传递图拉进 check-split 父进程。
+  const { buildGates } = await import('./build-gates.ts')
   if (scope === 'check' || scope === 'typecheck') {
     const gates = buildGates(root, scope, {}, serial)
     // Stage-split (heavy-io-stage-split-1129): one machine-lock quantum per
@@ -386,9 +201,25 @@ async function executeBuild(
         },
       }
       : undefined
+    const { runAggregate } = await import('./run-gates.ts')
     return runAggregate(name, gates, plan, hooks)
   }
 
+  // buildband-0101 处置①：客户端构建族依赖（build-stamp / manifest / 版本标签 /
+  // client-build-environment）与聚合跑器同样改按需装载——本块只在 artifacts /
+  // complete / shard 路径到达，check-split 与 check/typecheck 均不触达。
+  const {
+    CLIENT_BUILD_RECORD_PATH,
+    CLIENT_BUILD_PROFILE_SELECTOR,
+    clientBuildProcessEnvironment,
+    repositoryClientBuildEnvironment,
+    resolveClientBuildEnvironment,
+    writeClientBuildRecord,
+  } = await import('./client-build-environment.ts')
+  const { beginBuild, endBuild, STAMP_ACTIVE_ENV } = await import('./restart-signal/build-stamp.ts')
+  const { currentToolchain, readStartStamp, writeFailedStamp } = await import('./restart-signal/manifest.ts')
+  const { formatVersionLabel } = await import('../packages/client/ui-settings-general/src/restart.ts')
+  const { runAggregate } = await import('./run-gates.ts')
   const repositoryEnvironment = repositoryClientBuildEnvironment(root, process.env)
   const clientEnvironment = resolveClientBuildEnvironment(repositoryEnvironment, profile ?? process.env[CLIENT_BUILD_PROFILE_SELECTOR])
   // Restart-signal stamp: this process owns the artifact build's opening and
