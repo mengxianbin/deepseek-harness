@@ -294,6 +294,26 @@ describe('SessionObservationReader cold path', () => {
     await ctx.fiber.dispose()
   })
 
+  it('shares one in-flight cold build between concurrent signal-less reads', async () => {
+    // revive-bigtx-resume-lag-1229 刀A single-flight：boot#10 实测 7/22 户被
+    // 并行重复解码（单次浪费 483s）——两个并发 read 必须共享同一次 open/read。
+    const ctx = await readerContext()
+    const meta = header('single-flight')
+    const store = new Map([[meta.id, { header: meta, events: [messageEvent(0, 'cold')], revision: 'r1' }]])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    const reader = new SessionObservationReader(ctx)
+
+    const first = reader.read(meta.id, { projectionMode: 'none' })
+    const second = reader.read(meta.id, { projectionMode: 'none' })
+    using a = await first
+    using b = await second
+
+    expect(counters).toEqual({ stat: 2, open: 1, read: 1 })
+    expect(b.events).toBe(a.events)
+    await ctx.fiber.dispose()
+  })
+
   it('reloads when the durable revision changes', async () => {
     const ctx = await readerContext()
     const meta = header('cache-stale')

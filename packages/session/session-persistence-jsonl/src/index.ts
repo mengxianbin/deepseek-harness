@@ -49,7 +49,7 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
-import { recordColdDecode } from './cold-read-trace.ts'
+import { recordColdDecode, recordColdPhase } from './cold-read-trace.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
@@ -956,16 +956,23 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the validated stored log with any torn-tail truncation point.
    */
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
+    // revive-bigtx-resume-lag-1229 phase 0.5 拆段插桩：stored-log 相 = memo
+    // 判定 + stat + 整文件读 + decodeStoredLog（解析/校验/freeze）合计；
+    // 与外层 read 相的差 = resolveCurrentLog 目录扫描 + slice。
+    const phaseStartedAt = Date.now()
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
       this.coldLogMemo.set(expectedId, memoized)
+      recordColdPhase('stored-log-memo', phaseStartedAt, expectedId, memoized.events.length)
       return memoized
     }
     const { bytes, identity } = await readStableJsonlFile(path, signal)
-    return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    const result = await this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    recordColdPhase('stored-log', phaseStartedAt, expectedId, result.events.length)
+    return result
   }
 
   /** Decode and memoize one already-stable current physical snapshot. */
