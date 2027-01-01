@@ -76,7 +76,8 @@
     "packages/client/ui-sidebar-documentpreview/tests/xls-fixture.ts",
     "packages/client/ui-sidebar-documentpreview/tests/excel-opc-fixture.ts",
     "packages/client/ui-sidebar-documentpreview/tests/excel-opening-fixture.ts",
-    "packages/client/ui-sidebar-documentpreview/tests/excel-xml-fixture.ts"
+    "packages/client/ui-sidebar-documentpreview/tests/excel-xml-fixture.ts",
+    "packages/client/ui-workspace/tests/alert-inbox-cause-i18n.client.spec.ts"
   ],
   "exclude": [
     "packages/client/*/tests/**/*.host.spec.ts",
