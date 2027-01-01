@@ -1229,11 +1229,13 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
     expect(await fullScanAdmission('run-oxlint.ts --config .oxlintrc.staged.json --fix && pnpm run typecheck:split', env)).toMatchObject({ kind: 'nightly', signal: 'N2' })
   })
 
-  it('reads the S3 nightly window as local [05:00, 06:00)', () => {
+  it('reads the S3 nightly window as local [05:00, 07:00)（窗值随 q-nightly-window 乙放宽）', () => {
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 0).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 5, 59).getTime())).toBe(true)
     expect(inNightlyWindow(new Date(2026, 11, 15, 4, 59).getTime())).toBe(false)
-    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(false)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 0).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 6, 59).getTime())).toBe(true)
+    expect(inNightlyWindow(new Date(2026, 11, 15, 7, 0).getTime())).toBe(false)
     expect(inNightlyWindow(new Date(2026, 11, 15, 14, 0).getTime())).toBe(false)
   })
 
@@ -1328,6 +1330,63 @@ describe('full-scan admission (heavyio-admit-gate-1214)', () => {
       const queued = JSON.parse(readFileSync(queue, 'utf8').trim().split('\n').at(-1) ?? '{}') as { signal?: string; command?: string }
       expect(queued.signal).toBe('S3')
       expect(queued.command).toContain('pnpm run typecheck')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(`${root}-wt`, { recursive: true, force: true })
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(history, { force: true })
+      rmSync(queue, { force: true })
+    }
+  }, 90_000)
+
+  it('dedups a repeat defer on the same command × cwd (件3 · 白天续杯止血，nightqueue-lockchain-0101)', async () => {
+    const name = `fs-dedup-${Date.now()}`
+    const { root } = await gitFixture(name)
+    const directory = lockDir(name)
+    const history = historyPath(name)
+    const queue = join(tmpdir(), `heavy-io-gate-spec-fsqueue-${name}.jsonl`)
+    const command = 'node -e "process.exit(7)" pnpm run typecheck'
+    const env = {
+      DSH_HEAVY_IO_LOCK_DIR: directory,
+      DSH_HEAVY_IO_HISTORY: history,
+      DSH_FULLSCAN_NOW_MS: noon,
+      DSH_FULLSCAN_QUEUE: queue,
+      DSH_HEAVY_IO_POLL_MS: '100',
+    }
+    try {
+      // 队列里先摆两条「像但不同」的活行：① 同命令异 cwd ② 异命令同 cwd —— 查重只并
+      // 「同 mergeKey × 同执行位」，这两条一条都不许被吃掉。
+      const otherCwd = JSON.stringify({
+        ts: '2027-01-01T00:00:00.000Z', signal: 'N1', detail: 'fixture',
+        command, cwd: 'D:\\tech\\deepseek-harness\\.wt\\someone-else',
+      })
+      const otherCmd = JSON.stringify({
+        ts: '2027-01-01T00:00:01.000Z', signal: 'N1', detail: 'fixture',
+        command: 'pnpm run lint', cwd: root,
+      })
+      writeFileSync(queue, `${otherCwd}\n${otherCmd}\n`)
+
+      const first = runGate([command], env, root)
+      expect(first.error).toBeUndefined()
+      expect(first.status).toBe(2)
+      const afterFirst = readFileSync(queue, 'utf8').split('\n').filter(line => line !== '')
+      expect(afterFirst).toHaveLength(3) // 两条既有行 + 本次 append
+
+      const second = runGate([command], env, root)
+      expect(second.error).toBeUndefined()
+      expect(second.status).toBe(2)
+      const afterSecond = readFileSync(queue, 'utf8').split('\n').filter(line => line !== '')
+      expect(afterSecond).toHaveLength(3) // 同键已活 → 不再 append（续杯断）
+      expect(afterSecond[0]).toBe(otherCwd)
+      expect(afterSecond[1]).toBe(otherCmd)
+
+      // defer 账一条不少：两行 nightly-defer，第二行带 dedup=1 留痕（⛔ 不新增行型）。
+      const deferLines = readFileSync(history, 'utf8').split('\n').filter(line => line.includes(' nightly-defer '))
+      expect(deferLines).toHaveLength(2)
+      expect(deferLines[0]).not.toContain('dedup=')
+      expect(deferLines[1]).toContain('dedup=1')
+      // 排队前 defer：锁从未被取、命令从未被跑（与 S3 用例同口径）。
+      expect(existsSync(directory)).toBe(false)
     } finally {
       await rm(root, { recursive: true, force: true })
       await rm(`${root}-wt`, { recursive: true, force: true })

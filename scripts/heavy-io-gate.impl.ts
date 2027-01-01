@@ -29,7 +29,7 @@
  * Full-scan admission (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4): after the full-cold ticket and before the passthroughs, a
  * full/aggregate command (S1 families) is admitted only inside the local
- * [05:00, 06:00) nightly window or with a fullcheck ticket, and only from a
+ * [05:00, 07:00) nightly window or with a fullcheck ticket, and only from a
  * mainline checkout (S4, reusing prepush detectCheckout); a classified form
  * whose recent probe peaks violate the q1 band (S2: p95 ≤1.3G · p99 ≤1.5G ·
  * width ≤3.5) defers the same way. Deferral is loud — a `nightly-defer`
@@ -723,7 +723,7 @@ const FULL_SCAN_WHITELIST: readonly { readonly key: string; readonly pattern: Re
  * 第 5 行 `oxlint-target-scan` = runnable-floor-admit-1221 件①甲案，Q3/Q4 回执 2026-12-21）──
  * 默认刚需、显式列非刚需：命中 = 白日转 nightly 队列。插入位 = `fullScanAdmission`
  * 尾部 backstop（既有 S1/S2 判定原样先跑，仅当其判「放行」才查本表）；逃生口 =
- * fullcheck 票 > 夜窗 [05:00,06:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
+ * fullcheck 票 > 夜窗 [05:00,07:00) > defer（信号 N1，渲染与 S2/S3/S4 同款路径；
  * 票口只对既有四行开 = `N1_TICKET_ESCAPABLE`，第 5 行不给票逃）。
  * ⛔ 不进 `fullScanForm`（它兼 S1/S2 分类器与 band 配对仪器，混入 = 动 S2 分池语义）。
  * 判据面单源 = m-note content/tech/ai/dsh/nightly-defer-expand-1215.md §非刚需分类清单
@@ -959,12 +959,14 @@ export function fullScanNowMs(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * S3 nightly window = local [05:00, 06:00) — the DSH-Nightly-Full-Build slot.
+ * S3 nightly window = local [05:00, 07:00) — the DSH-Nightly-Full-Build slot.
  * @param nowMs - Epoch ms to judge (from `fullScanNowMs`).
  * @returns whether now sits inside the nightly window.
  */
 export function inNightlyWindow(nowMs: number): boolean {
-  return new Date(nowMs).getHours() === 5
+  // q-nightly-window 乙（2026-12-31）：夜窗放宽至 [05:00,07:00) —— 占闸 92min 挤出旧 6 点窗致夜建连败（S3 拒跑）
+  const hour = new Date(nowMs).getHours()
+  return hour >= 5 && hour < 7
 }
 
 /**
@@ -975,6 +977,84 @@ export function inNightlyWindow(nowMs: number): boolean {
  */
 export function nightlyQueuePath(env: NodeJS.ProcessEnv): string {
   return env.DSH_FULLSCAN_QUEUE ?? join(homedir(), '.dsh', 'heavyio-nightly-queue.jsonl')
+}
+
+/** 前导 `cd /d <dir> && `（或 `cd <dir> && `）前缀 —— dir 交 worktree 处置，键只管同操作。
+ * 单源迁入（nightqueue-lockchain-0101 件3）：原在 `nightly-queue-consume.ts`，闸侧 append
+ * 查重要用**同一把键**，故迁到闸实现、消费方经 facade 再导出（specs 导入面不变）。
+ * ⛔ 归一语义零改。 */
+const CD_PREFIX = /^(?:cd\s+\/d\s+|cd\s+)\S+\s*&&\s+/i
+
+/**
+ * Strip a leading `cd /d <dir> && ` segment so the execution位 can move to main
+ * (级 1 改判) and the merge key compares the operation itself.
+ * @param command - Queue row command (or already-stripped body).
+ * @returns the command without its leading cd segment.
+ */
+export function stripLeadingCd(command: string): string {
+  return command.replace(CD_PREFIX, '')
+}
+
+/**
+ * 规范化命令形（合并键，设计问② ·保守只并「可证同操作」）：
+ * ① 剥前导 cd 前缀 ② 前导 env 赋值剥除（复用 `splitEnvAssignments` 单源）③ 空白折叠
+ * ④ 剥纯执行器前缀 `{tsx , pnpm exec }`（可叠加剥）——⛔ `pnpm run`/`npm run` 绝不剥
+ * （脚本键自带包装与闸语义），⛔ `node ` 不剥（运行参数可能携带 --max-old-space-size 类差异）。
+ * @param command - The queue row command to normalize.
+ * @returns the merge key (normalized command form).
+ */
+export function mergeKey(command: string): string {
+  let rest = stripLeadingCd(command)
+  rest = splitEnvAssignments(rest).command
+  rest = rest.replace(/\s+/g, ' ').trim()
+  for (;;) {
+    const stripped = rest.replace(/^(?:tsx|pnpm\s+exec)\s+/, '')
+    if (stripped === rest) break
+    rest = stripped
+  }
+  return rest
+}
+
+/**
+ * 队列行去重键（件3 · 白天 N1 续杯止血，nightqueue-lockchain-0101）=
+ * `mergeKey(command) × lower(cwd)` —— 与消费方 `planNightlyConsumption` 的分组键同源同义
+ * （同操作 × 同执行位）。⛔ 只用于「已有未消费行 → 不重复 append」，不参与合并语义。
+ * @param command - Command line as written into the ledger.
+ * @param cwd - Working directory the row was queued under.
+ * @returns the dedup key.
+ */
+export function nightlyQueueRowKey(command: string, cwd: string): string {
+  return `${mergeKey(command)} ${cwd.trim().toLowerCase()}`
+}
+
+/**
+ * 活队列里是否已有同键（同命令同执行位）的未消费行 —— 件3 append 前查重。
+ * fail-open 方向 = **查不出就照 append**（读失败/解析失败都不许丢 defer 账；
+ * 多一行可由消费方合并销行，少一行 = 续杯账断）。torn line 跳过、不算命中。
+ * @param queuePath - Queue ledger path (`nightlyQueuePath`).
+ * @param command - Command about to be appended.
+ * @param cwd - cwd about to be appended.
+ * @returns true when an identical live row is already queued.
+ */
+export function nightlyQueueHasRow(queuePath: string, command: string, cwd: string): boolean {
+  let content: string
+  try {
+    content = readFileSync(queuePath, 'utf8')
+  } catch {
+    return false // 队列不在场/不可读 = 查不出 → 照 append（fail-open 不丢 defer）
+  }
+  const key = nightlyQueueRowKey(command, cwd)
+  for (const line of content.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const row = JSON.parse(line) as { command?: unknown; cwd?: unknown }
+      if (typeof row.command !== 'string' || typeof row.cwd !== 'string') continue
+      if (nightlyQueueRowKey(row.command, row.cwd) === key) return true
+    } catch {
+      // torn line = 不算活行（与消费方 parseQueueLine 同口径）
+    }
+  }
+  return false
 }
 
 /**
@@ -1169,7 +1249,7 @@ export async function fullcheckTicketStatus(
  * full-scan admission core (heavyio-admit-gate-1214 · 母判据 io-gate-rework-1212
  * §十一 S1–S4). Judge one command against the four signals, side-effect free:
  * - S1 full form → ticket (explicit human authorization, any position) →
- *   S4 mainline-only → S3 nightly window [05:00,06:00).
+ *   S4 mainline-only → S3 nightly window [05:00,07:00).
  * - S2 band form → the q1 peak band on recent probe rows; window/ticket release.
  * - unclassified / install (q2) → no opinion (undefined → ordinary queueing).
  * Precedence = ticket > S4 > window > S3: the existing full-cold spec admits
@@ -1203,7 +1283,7 @@ async function fullScanAdmissionBase(
     return {
       kind: 'nightly',
       signal: 'S3',
-      detail: `full-scan family '${form.family}' outside the [05:00,06:00) nightly window and without a fullcheck ticket`,
+      detail: `full-scan family '${form.family}' outside the [05:00,07:00) nightly window and without a fullcheck ticket`,
     }
   }
   const band = await fullScanBandStatus(env, form.key)
@@ -1278,8 +1358,8 @@ async function fullScanAdmissionJudged(
       kind: 'nightly',
       signal: 'N1',
       detail: N1_TICKET_ESCAPABLE.has(key)
-        ? `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window and without a fullcheck ticket (N1 backstop)`
-        : `non-essential blacklist '${key}' outside the [05:00,06:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
+        ? `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window and without a fullcheck ticket (N1 backstop)`
+        : `non-essential blacklist '${key}' outside the [05:00,07:00) nightly window (N1 backstop; not ticket-escapable per runnable-floor-admit-1221)`,
     }
   }
   return undefined
@@ -1737,22 +1817,30 @@ export async function enterHeavyIoGate(
   if (verdict.kind === 'nightly') {
     // q5 裁定 = 转 nightly 队列（append-only，排队无取消）：落账 + 响亮 defer，
     // 绝不静默跳过——命令不跑是设计，账上留痕是义务。
+    // 件3 · 白天 N1 续杯止血（nightqueue-lockchain-0101）：同 mergeKey × 同 cwd 已有
+    // 未消费行 → **不重复 append**（auto-build 白天每 4–6 min 一圈被 defer 就 append 一条
+    // 同命令 = 无限续杯，`scripts/build.ts --scope shard` 累 140 行即此形）。`nightly-defer`
+    // 行照记 + `dedup=1` 字段留痕（⛔ 不新增行型），defer 账一条不少。
     const queue = nightlyQueuePath(env)
-    try {
-      appendFileSync(queue, `${JSON.stringify({
-        ts: new Date(fullScanNowMs(env)).toISOString(),
-        signal: verdict.signal,
-        detail: verdict.detail,
-        command,
-        cwd: process.cwd(),
-      })}\n`)
-    } catch {
-      // fail-open: the history line below already carries the defer.
+    const dedup = nightlyQueueHasRow(queue, command, process.cwd())
+    if (!dedup) {
+      try {
+        appendFileSync(queue, `${JSON.stringify({
+          ts: new Date(fullScanNowMs(env)).toISOString(),
+          signal: verdict.signal,
+          detail: verdict.detail,
+          command,
+          cwd: process.cwd(),
+        })}\n`)
+      } catch {
+        // fail-open: the history line below already carries the defer.
+      }
     }
     recordHistory(historyFile(env), 'nightly-defer', command, {
       signal: verdict.signal,
       detail: verdict.detail,
       queue,
+      ...(dedup ? { dedup: 1 } : {}),
       // 档位命中随 defer 落史（驱动形 ∧ 行命中才带；判定在 acquire 前已一次判好）。
       ...(judged.tier !== undefined ? { tier: judged.tier } : {}),
     })
@@ -1760,7 +1848,7 @@ export async function enterHeavyIoGate(
       `heavy-io-gate: full-scan command deferred to the nightly window (${verdict.signal}): ${command}\n`
       + `  ${verdict.detail}\n`
       + `  queued append-only (no cancel op): ${queue}\n`
-      + '  options: run inside 05:00-06:00 · issue a fullcheck ticket '
+      + '  options: run inside 05:00-07:00 · issue a fullcheck ticket '
       + '(python scripts/dsh/fullcheck-ticket-issue.py --reason "…", TTL 300s) · '
       + 'split into a whitelisted form (typecheck:split / build:check-split / --shard / lint chunks).\n',
     )

@@ -407,7 +407,7 @@ describe('archive-triggered worktree cleanup', () => {
   it('does not wait for the archived Session\'s own stopping work', async () => {
     const f = await fixture()
     f.ctx.on('workspace/session-activity', async (_request, next) => [{ kind: 'turn' }, ...await next()])
-    await f.ctx.workspaceRegistry.archiveSession(f.session.id, { stopActivity: true })
+    await f.ctx.workspaceRegistry.archiveSession(f.session.id, { stopActivity: true, source: 'unattributed' })
     expect(await settled(f)).toMatchObject({ status: 'removed' })
   })
 

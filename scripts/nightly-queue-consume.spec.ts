@@ -11,6 +11,7 @@ import {
   nightlyStartDeadlineOk,
   planNightlyConsumption,
   stripLeadingCd,
+  withFirstEntryTicket,
   type NightlyQueueRow,
 } from './nightly-queue-consume.ts'
 
@@ -166,13 +167,51 @@ describe('nightly-queue-consume plan (nightly-defer-expand-1215 · 判据③)', 
     expect(mergeKey('node a.js')).not.toBe(mergeKey('node b.js'))
   })
 
-  it('nightlyStartDeadlineOk = local [05:00, 05:55) — 白日不执行夜间队列条目', () => {
+  it('nightlyStartDeadlineOk = local [05:00, 07:00) — 白日不执行夜间队列条目（窗值随 q-nightly-window 乙放宽）', () => {
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 0).getTime())).toBe(true)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 54).getTime())).toBe(true)
-    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 55).getTime())).toBe(false)
-    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 0).getTime())).toBe(false)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 5, 55).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 0).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 6, 59).getTime())).toBe(true)
+    expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 7, 0).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 4, 59).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 14, 0).getTime())).toBe(false)
     expect(nightlyStartDeadlineOk(new Date(2026, 11, 17, 0, 30).getTime())).toBe(false)
+  })
+})
+
+describe('件2 · 夜窗首条一次性优先（nightqueue-lockchain-0101）', () => {
+  it('run 期间闸环境带首条票，返回后 ambient 原样还原（原本没设 = 删键）', async () => {
+    delete process.env.DSH_HEAVY_IO_STREAM
+    let seen: string | undefined
+    const value = await withFirstEntryTicket(async () => {
+      seen = process.env.DSH_HEAVY_IO_STREAM
+      return 42
+    })
+    expect(value).toBe(42)
+    expect(seen).toBe('nightly-queue-consume')
+    expect(process.env.DSH_HEAVY_IO_STREAM).toBeUndefined()
+  })
+
+  it('ambient 已有票值时还原原值（不吞外部票）', async () => {
+    process.env.DSH_HEAVY_IO_STREAM = 'someone-else'
+    try {
+      let seen: string | undefined
+      await withFirstEntryTicket(async () => {
+        seen = process.env.DSH_HEAVY_IO_STREAM
+      })
+      expect(seen).toBe('nightly-queue-consume')
+      expect(process.env.DSH_HEAVY_IO_STREAM).toBe('someone-else')
+    } finally {
+      delete process.env.DSH_HEAVY_IO_STREAM
+    }
+  })
+
+  it('run 抛错也还原（失败不漏票 → 后续 entry 不会一直带票插队）', async () => {
+    delete process.env.DSH_HEAVY_IO_STREAM
+    await expect(withFirstEntryTicket(async () => {
+      throw new Error('boom')
+    })).rejects.toThrow('boom')
+    expect(process.env.DSH_HEAVY_IO_STREAM).toBeUndefined()
   })
 })

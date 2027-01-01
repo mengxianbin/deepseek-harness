@@ -10,11 +10,12 @@
  *      → dropped 留痕，⛔ 绝不静默回退 mainCwd）+ worktree 级 2（命令体硬编码 `.wt/`
  *      路径 → 丢弃留痕）+ 流水线顺序（build →
  *      typecheck → lint → test → 其他，组内 FIFO —— 构建中间产物暖后续）。
- *   2. 仅本地 [05:00, 05:55) 起跑新条目（`nightlyStartDeadlineOk`，单源复用
+ *   2. 仅本地 [05:00, 07:00) 起跑新条目（`nightlyStartDeadlineOk`，单源复用
  *      `inNightlyWindow`）——「白日不执行夜间队列条目」的机检化；窗外起手 = 响亮拒跑
- *      （exit 2 + log，队列零改动）；05:55 后未起跑的行原样留队（不取消不重排，次夜续）。
- *   3. 逐条 `enterHeavyIoGate('nightly-queue-consume')` 拿锁（合成串不撞全冷形 / S1 族 /
- *      黑名单）→ spawn 代表命令（cwd = R1 解析后执行位，**直跑不复过闸**——队列行本就是闸内
+ *      （exit 2 + log，队列零改动）；07:00 后未起跑的行原样留队（不取消不重排，次夜续）。
+ *   3. 逐条 `enterHeavyIoGate('nightly-queue-consume', …, { streamId })` 拿锁（合成串不撞
+ *      全冷形 / S1 族 / 黑名单；**首条临时带票 = 件2**，见下）→ spawn 代表命令（cwd = R1
+ *      解析后执行位，**直跑不复过闸**——队列行本就是闸内
  *      inner 形，复过闸会在 06:00 后被 S3 重排队成循环；env 透传 `splitEnvAssignments`
  *      结果 + `DSH_HEAVY_IO_HELD=1` = 父持锁防子闸自锁）→ 逐条归档
  *      `heavyio-nightly-queue.consumed.jsonl` 后才销队列行（崩中断只丢在跑行，次夜续）
@@ -22,6 +23,11 @@
  *   4. 日志 = `<cwd>/.dsh-build/nightly-queue-consume.log`（单代轮转，同 nightly-build
  *      口径）；⛔ 不碰 history.log 冻结语法（不新增行型）。队列 > 500 行 = log 响亮告警
  *      （只报不处置；扩窗/改频 = 判据变更归人）。
+ *   5. **件2 · 夜窗首条一次性优先（nightqueue-lockchain-0101）**：首条 entry 登记前注入
+ *      身份票 `DSH_HEAVY_IO_STREAM`，取锁即摘（finally 落在 spawn 前）——判据①「start →
+ *      首条 exec ≤30min」的确定性来源；其后回归普通排队，夜建 leg1 不被饿死。
+ *      配套件1 = auto-build 夜窗空票让位（`auto-build-exec.ts`），两件合起来才是「夜窗
+ *      公平轮转 + 消费方首条必得」。
  *
  * 用法（由 nightly-build.py leg2 在 05:00 夜槽拉起；手动核验须在夜窗内）：
  *   pnpm exec tsx scripts/nightly-queue-consume.ts
@@ -30,7 +36,39 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { enterHeavyIoGate, inNightlyWindow, nightlyQueuePath, splitEnvAssignments } from './heavy-io-gate.ts'
+import { enterHeavyIoGate, inNightlyWindow, mergeKey, nightlyQueuePath, stripLeadingCd, splitEnvAssignments } from './heavy-io-gate.ts'
+import type { HeavyIoLease } from './heavy-io-gate.ts'
+
+// 单源再导出（nightqueue-lockchain-0101 件3）：mergeKey/stripLeadingCd 已随 append 查重
+// 迁入闸实现（`heavy-io-gate.impl.ts`），此处再导出 = specs/调用方面不变、键只有一份。
+export { mergeKey, stripLeadingCd }
+
+/** 件2（nightqueue-lockchain-0101）：夜窗首条 entry 的一次性身份票值 = 稳定流身份。
+ * 票只在首条登记时在场（取锁即摘），流身份则每条都显式传 → P1 计量/轮转不随票漂移。 */
+const FIRST_ENTRY_TICKET = 'nightly-queue-consume'
+const GATE_STREAM_ID = 'nightly-queue-consume'
+
+/**
+ * 件2 · 夜窗首条一次性优先的票据生命周期（nightqueue-lockchain-0101，可测面）：
+ * `run` 执行期间闸环境带身份票（`DSH_HEAVY_IO_STREAM` = 首条票值），**无论成败**都在返回前
+ * 还原 ambient（原本没设 = 删键、原本有值 = 还原原值）。只包**一次** `enterHeavyIoGate`
+ * 调用、不覆盖 spawn —— 子进程因此永不带票。
+ * 效果 = 夜窗内唯一持票者 = 消费方首条 → 首个 release 即得锁（判据①「start → 首条 exec
+ * ≤30min」的确定性来源；2027-01-01 夜窗该 release = start 后 44 s），其后 entry 回归普通
+ * 排队 = 先登记的夜建 leg1 不被饿死。
+ * @param run - 通常 = 一次 `enterHeavyIoGate(...)` 调用。
+ * @returns `run` 的原样返回值。
+ */
+export async function withFirstEntryTicket<T>(run: () => Promise<T>): Promise<T> {
+  const ambient = process.env.DSH_HEAVY_IO_STREAM
+  process.env.DSH_HEAVY_IO_STREAM = FIRST_ENTRY_TICKET
+  try {
+    return await run()
+  } finally {
+    if (ambient === undefined) delete process.env.DSH_HEAVY_IO_STREAM
+    else process.env.DSH_HEAVY_IO_STREAM = ambient
+  }
+}
 
 /** 队列账行（q5 转 nightly 队列的 append-only JSONL；字段同写方落账形）。 */
 export interface NightlyQueueRow {
@@ -60,9 +98,6 @@ export interface NightlyPlan {
   readonly execute: readonly PlannedEntry[]
   readonly dropped: readonly DroppedRow[]
 }
-
-/** 前导 `cd /d <dir> && `（或 `cd <dir> && `）前缀 —— dir 交 worktree 处置，键只管同操作。 */
-const CD_PREFIX = /^(?:cd\s+\/d\s+|cd\s+)\S+\s*&&\s+/i
 
 /** 硬 pin 检测：命令体内残存 worktree 绝对路径（前导 cd 已先剥除，剥后仍在 = 不可改判）。 */
 const WORKTREE_PINNED = /\.wt[\\/]|[\\/]worktrees[\\/]/
@@ -108,36 +143,6 @@ export function resolveExecCwd(rowCwd: string, mainCwd: string): string | null {
   const derived = normalized.slice(0, marker.index) + subPath
   return existsSync(derived) ? derived : null
 }
-/**
- * Strip a leading `cd /d <dir> && ` segment so the execution位 can move to main
- * (级 1 改判) and the merge key compares the operation itself.
- * @param command - Queue row command (or already-stripped body).
- * @returns the command without its leading cd segment.
- */
-export function stripLeadingCd(command: string): string {
-  return command.replace(CD_PREFIX, '')
-}
-
-/**
- * 规范化命令形（合并键，设计问② ·保守只并「可证同操作」）：
- * ① 剥前导 cd 前缀 ② 前导 env 赋值剥除（复用 `splitEnvAssignments` 单源）③ 空白折叠
- * ④ 剥纯执行器前缀 `{tsx , pnpm exec }`（可叠加剥）——⛔ `pnpm run`/`npm run` 绝不剥
- * （脚本键自带包装与闸语义），⛔ `node ` 不剥（运行参数可能携带 --max-old-space-size 类差异）。
- * @param command - The queue row command to normalize.
- * @returns the merge key (normalized command form).
- */
-export function mergeKey(command: string): string {
-  let rest = stripLeadingCd(command)
-  rest = splitEnvAssignments(rest).command
-  rest = rest.replace(/\s+/g, ' ').trim()
-  for (;;) {
-    const stripped = rest.replace(/^(?:tsx|pnpm\s+exec)\s+/, '')
-    if (stripped === rest) break
-    rest = stripped
-  }
-  return rest
-}
-
 /**
  * 流水线序位（乙′「前后衔接、js 中间产物复用最大化」）：build → typecheck → lint →
  * test → 其他。typecheck 先于 build 判（`build.ts --scope typecheck` = typecheck 腿）。
@@ -200,13 +205,14 @@ export function planNightlyConsumption(
 }
 
 /**
- * 新条目起跑窗 = 本地 [05:00, 05:55)（夜窗内留 5 分钟收尾余量）。「白日不执行夜间队列
+ * 新条目起跑窗 = 本地 [05:00, 07:00)（起跑截止 = 夜窗终点，单源 inNightlyWindow；q-nightly-window 乙放宽）。「白日不执行夜间队列
  * 条目」的机检化；`inNightlyWindow` 单源复用（与闸 S3 判定同一体）。
  * @param nowMs - Epoch ms to judge (fixture seam for specs; production passes Date.now()).
  * @returns whether a new entry may start now.
  */
 export function nightlyStartDeadlineOk(nowMs: number): boolean {
-  return inNightlyWindow(nowMs) && new Date(nowMs).getMinutes() < 55
+  // q-nightly-window 乙（2026-12-31）：夜窗放宽至 [05:00,07:00) —— 占闸 92min 挤出旧 6 点窗致夜建连败（S3 拒跑）
+  return inNightlyWindow(nowMs)
 }
 
 /** 单代日志轮转（同 nightly-build.log/.old 口径）；轮转失败不阻断当夜消费。 */
@@ -281,7 +287,7 @@ async function consume(): Promise<number> {
 
   const nowMs = Date.now()
   if (!nightlyStartDeadlineOk(nowMs)) {
-    const message = `REFUSED outside the nightly start window (now=${new Date(nowMs).toISOString()}, need local [05:00,05:55)) — queue untouched (白日不执行夜间队列条目)`
+    const message = `REFUSED outside the nightly start window (now=${new Date(nowMs).toISOString()}, need local [05:00,07:00)) — queue untouched (白日不执行夜间队列条目)`
     log(message)
     try {
       process.stderr.write(`heavy-io-gate: nightly-queue-consume ${message}\n`)
@@ -349,12 +355,16 @@ async function consume(): Promise<number> {
   }
 
   let executed = 0
+  // 件2 · 夜窗首条一次性优先（nightqueue-lockchain-0101）：见 `withFirstEntryTicket`。
+  // 流身份每条都显式传 `streamId`：票只在首条在场，P1 计量/轮转的流归属不随票漂移。
   for (const [index, entry] of plan.execute.entries()) {
     if (!nightlyStartDeadlineOk(Date.now())) {
-      log(`deadline reached (local >= 05:55) — ${plan.execute.length - index} entries stay queued for the next night (不取消不重排)`)
+      log(`deadline reached (local >= 07:00) — ${plan.execute.length - index} entries stay queued for the next night (不取消不重排)`)
       break
     }
-    const lease = await enterHeavyIoGate('nightly-queue-consume', process.env)
+    const enter = (): Promise<HeavyIoLease | undefined> =>
+      enterHeavyIoGate('nightly-queue-consume', process.env, { streamId: GATE_STREAM_ID })
+    const lease = index === 0 ? await withFirstEntryTicket(enter) : await enter()
     try {
       const lifted = splitEnvAssignments(entry.command)
       log(`exec key=${entry.mergeKey} members=${entry.members.length} cmd=${entry.command}`)
