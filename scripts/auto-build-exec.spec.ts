@@ -885,7 +885,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     expect(captured[0]?.command).toContain('heavy-io-gate.ts')
     // 甲案 default (autobuild-linked-leg-daily-1224): the dsh-web stage split —
     // the whole-run `pnpm build` key was S3-deferred on every daytime attempt.
-    expect(captured[0]?.command).toContain('"pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate"')
+    expect(captured[0]?.command).toContain('"pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate"')
     expect(captured[0]?.cwd).toBe(tree)
     // In-flight pre-claim visible DURING the run: the intermediate `building`
     // state, no failure booked yet (fire-preclaim-1207 — the watchdog hook
@@ -1260,7 +1260,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
 describe('auto-build exec: defer-retry unlock (autobuild-linked-leg-daily-1224 乙案)', () => {
   /** The command the current default dispatches — kept verbatim beside the
    * default-command assertion above (one string, two faces). */
-  const LINKED_DEFAULT = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
+  const LINKED_DEFAULT = 'pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
   const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString()
 
   /** The production defer signature: linked-defer-fail-1219 keeps `outcome=null`

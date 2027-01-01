@@ -181,7 +181,7 @@ const AUTO_BUILD_STREAM_TICKET = 'auto-build-exec'
  * that package.json is the source of truth for the split; this constant only
  * inlines it because the gate never sees through a pnpm key to its body.
  */
-const DEFAULT_LINKED_COMMAND = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
+const DEFAULT_LINKED_COMMAND = 'pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
 
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000
