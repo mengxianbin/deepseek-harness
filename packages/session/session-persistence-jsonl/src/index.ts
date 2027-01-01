@@ -1212,10 +1212,18 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const scanner = new SessionLogScanner(headerFrame.value)
 
       let remainingFrames = frames.length - 1
+      let sinceGap = performance.now()
       for (const plaintext of decodedFrames) {
         signal?.throwIfAborted()
         await writeSliced(scanner, plaintext, signal)
         remainingFrames -= 1
+        // 刀B-1 跨帧预算：小帧（中位 <1KB）在 writeSliced 单次调用内够不到
+        // 工作预算，原「每帧一次真睡」的税即由此而来——改为整帧累计跑满
+        // SLICE_WORK_BUDGET_MS 才落真睡（让位教义不破：工作期间 ELU ≤ 25%）。
+        if (performance.now() - sinceGap >= SLICE_WORK_BUDGET_MS) {
+          await sliceGap(signal)
+          sinceGap = performance.now()
+        }
         if (remainingFrames > 0 && performance.now() >= yieldDeadline) {
           await scheduler.yield()
           signal?.throwIfAborted()

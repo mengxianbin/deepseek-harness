@@ -28,6 +28,7 @@ import { assertV4RowAdmission, assertReleasedV4Relationships } from '@deepseek-a
 import {
   SessionFormatUnsupportedError,
   sessionFormatVersionRefusal,
+  SLICE_WORK_BUDGET_MS,
   sliceGap,
   type SessionStorageMetadata,
 } from '@deepseek-ai/dsh-session-persistence'
@@ -567,10 +568,19 @@ export async function writeSliced(
   chunk: Buffer,
   signal?: AbortSignal,
 ): Promise<void> {
+  let sinceGap = performance.now()
   for (let at = 0; at < chunk.length; at += SLICE_BYTE_CAP) {
     if (signal?.aborted) throw signal.reason
     scanner.write(chunk.subarray(at, Math.min(at + SLICE_BYTE_CAP, chunk.length)))
-    await sliceGap(signal)
+    // 刀B-1（revive-bigtx-resume-lag-1229）：原实现每片无条件 30ms 真睡，与
+    // 本函数 doc 声明的「跑满工作预算才让位」不符——zstd 读路径每帧调用一次
+    // 本函数、帧中位 <1KB 永远单片，等于每帧白睡 30ms（55c35e1c 29,516 帧
+    // ≈ 885s 纯睡 = phase0 实测 1,019s 的大头）。对齐 validateStoredEventsSliced
+    // 的预算写法：累计跑满 SLICE_WORK_BUDGET_MS 工作才落 SLICE_GAP_MS 真睡。
+    if (performance.now() - sinceGap >= SLICE_WORK_BUDGET_MS) {
+      await sliceGap(signal)
+      sinceGap = performance.now()
+    }
   }
 }
 
