@@ -337,6 +337,52 @@ describe('fsm-freeze store', () => {
     // 现场 04:22:28 超时 → 04:24:33 写入晚落: the finally leg converges it.
     expect(refresh).toHaveBeenCalledTimes(1)
   })
+
+  // freeze-toast-1230 盲区: the ceiling used to abort() bare, so the toast
+  // surfaced the browser's reasonless "signal is aborted without reason" —
+  // an error must always state its cause, a timeout included.
+  const ceilingFetch = (): ReturnType<typeof vi.fn> => vi.fn(
+    (_input: unknown, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      // Spec behavior: an aborted fetch rejects with the signal's own abort
+      // reason — the ceiling's label, never a generic AbortError.
+      init?.signal?.addEventListener('abort', () => { reject(init.signal?.reason) })
+    }))
+
+  it('names the 5000ms ceiling in a failed freeze message instead of a reasonless abort', async () => {
+    vi.useFakeTimers()
+    try {
+      const refresh = vi.fn().mockResolvedValue(undefined)
+      bindFreezeSummary({ list: new ListSource(frozenRows()), refresh })
+      vi.stubGlobal('fetch', ceilingFetch())
+
+      const pending = freezeSession('sess-active', '超时现场（5000ms abort）')
+      await vi.advanceTimersByTimeAsync(5_000)
+      const result = await pending
+
+      expect(result).toEqual({ ok: false, message: 'request timed out after 5000ms' })
+      expect(refresh).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('names the 5000ms ceiling in a failed wake message instead of a reasonless abort', async () => {
+    vi.useFakeTimers()
+    try {
+      const refresh = vi.fn().mockResolvedValue(undefined)
+      bindFreezeSummary({ list: new ListSource(frozenRows()), refresh })
+      vi.stubGlobal('fetch', ceilingFetch())
+
+      const pending = wakeFrozen(frozenSnapshot().get('sess-queue')!)
+      await vi.advanceTimersByTimeAsync(5_000)
+      const result = await pending
+
+      expect(result).toEqual({ ok: false, message: 'request timed out after 5000ms' })
+      expect(refresh).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('row freeze badge', () => {
