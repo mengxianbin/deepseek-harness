@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   archiveOverrideRequest, isGreenSeal, isStaleSeal, postArchiveOverride, requestSealCheck,
-  sealLedgerToken, STALE_SEAL, type SealCriterion,
+  sealLedgerToken, STALE_SEAL, type SealCriterion, type SealReadings,
 } from '../src/client/session-actions/seal.ts'
 
 const sid = (id: string) => id as SessionId
@@ -19,6 +19,14 @@ const criteriaFixture: readonly SealCriterion[] = [
   { id: 'dim-2', name: '③ 背书行形态与复算（一票否决）', expected: '背书行七格齐全且每个 hash 可达', actual: 'hash 5e9ab13 不在任一关联仓', state: 'fail' },
   { id: 'dim-3', name: '⑤ 纪元档', expected: '末次写入 ≥ 哨兵纪元', actual: '豁免不适用', state: 'na' },
 ]
+
+/** One four-tuple readings table a canned C1 row carries (archive-dialog-detail-1230). */
+const readingsFixture: SealReadings = {
+  contract: { state: 'pass', source: 'GET /api/session.query?ids=', note: 'alive-binding' },
+  e8: { state: 'fail', source: 'board row (taskRef)', note: 'task-not-done' },
+  pushed: { state: 'unreadable', source: 'scripts/git/save-status.py (repos= cell)', note: 'no-save-line' },
+  debt: { state: 'pass', source: 'scripts/dsh/debt-scan.py --json', note: 'count-0' },
+}
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -145,6 +153,37 @@ describe('requestSealCheck (contract C1)', () => {
     expect(seals!.get(sid('empty'))).toEqual({ verdict: 'LEGACY' })
     expect(seals!.get(sid('no-id'))).toEqual({ verdict: 'DONE' })
     expect(seals!.get(sid('bad-layer'))).toEqual({ verdict: 'DONE' })
+  })
+
+  // archive-dialog-detail-1230: the four-tuple fold's detail and readings
+  // survive the wire — until this ticket the detail whitelist dropped them,
+  // which is the 27-sample attribution break (the ledger token fell back to
+  // the bare verdict and the dialog lost the condition name).
+  it('keeps the 4t-* fold detail and the four-tuple readings (archive-dialog-detail-1230)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'one', verdict: 'UNSEALED', detail: '4t-red-e8', readings: readingsFixture },
+      { id: 'two', verdict: 'UNKNOWN', detail: '4t-unreadable-pushed', readings: readingsFixture },
+    ] })))
+    const seals = await requestSealCheck([sid('one'), sid('two')])
+    expect(seals).not.toBeNull()
+    expect(seals!.get(sid('one'))).toEqual({
+      verdict: 'UNSEALED', detail: '4t-red-e8', readings: readingsFixture,
+    })
+    expect(seals!.get(sid('two'))?.detail).toBe('4t-unreadable-pushed')
+    expect(seals!.get(sid('two'))?.readings?.pushed.state).toBe('unreadable')
+  })
+
+  it('drops a dirty 4t-* detail and a malformed readings table, never the row (whitelist + fail-open)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse({ results: [
+      { id: 'dirty-detail', verdict: 'UNSEALED', detail: '4t-red-mystery' },
+      { id: 'bad-readings', verdict: 'UNSEALED', detail: '4t-red-debt', readings: { contract: readingsFixture.contract, e8: readingsFixture.e8, pushed: readingsFixture.pushed } },
+      { id: 'bad-state', verdict: 'UNKNOWN', readings: { ...readingsFixture, debt: { ...readingsFixture.debt, state: 'maybe' } } },
+    ] })))
+    const seals = await requestSealCheck([sid('dirty-detail'), sid('bad-readings'), sid('bad-state')])
+    expect(seals).not.toBeNull()
+    expect(seals!.get(sid('dirty-detail'))).toEqual({ verdict: 'UNSEALED' })
+    expect(seals!.get(sid('bad-readings'))).toEqual({ verdict: 'UNSEALED', detail: '4t-red-debt' })
+    expect(seals!.get(sid('bad-state'))).toEqual({ verdict: 'UNKNOWN' })
   })
 
   // handoff-standard-twolevel-1205 §五: the reader's layer/lineRef ride along
@@ -338,13 +377,23 @@ describe('archiveOverrideRequest (contract C4 payload shapes)', () => {
 
   it('red → force with the verdict token and the trimmed reason', () => {
     expect(archiveOverrideRequest(sid('one'), { verdict: 'UNSEALED', detail: 'sentinel-pending' }, '  任务书授权强归  '))
-      .toEqual({ ids: ['one'], mode: 'force', seal: 'sentinel-pending', reason: '任务书授权强归' })
+      .toEqual({ ids: ['one'], mode: 'force', seal: 'sentinel-pending', detail: 'sentinel-pending', reason: '任务书授权强归' })
   })
 
   it('a gate-timeout confirmation forces with the synthetic token, so the ledger audit names the timeout', () => {
     expect(archiveOverrideRequest(sid('one'), { verdict: 'UNKNOWN', detail: 'gate-timeout' }, '  超时人工确认  '))
-      .toEqual({ ids: ['one'], mode: 'force', seal: 'gate-timeout', reason: '超时人工确认' })
+      .toEqual({ ids: ['one'], mode: 'force', seal: 'gate-timeout', detail: 'gate-timeout', reason: '超时人工确认' })
     expect(sealLedgerToken({ verdict: 'UNKNOWN', detail: 'gate-timeout' })).toBe('gate-timeout')
+  })
+
+  it('force carries the gate detail and the four-tuple readings for the ledger audit (archive-dialog-detail-1230)', () => {
+    expect(archiveOverrideRequest(sid('one'), { verdict: 'UNSEALED', detail: '4t-red-e8', readings: readingsFixture }, '  板行未收口  '))
+      .toEqual({
+        ids: ['one'], mode: 'force', seal: '4t-red-e8', detail: '4t-red-e8', readings: readingsFixture, reason: '板行未收口',
+      })
+    // A row without readings (synthetic timeout) keeps the compact body.
+    expect(archiveOverrideRequest(sid('one'), { verdict: 'UNKNOWN', detail: 'gate-timeout' }, '超时'))
+      .toEqual({ ids: ['one'], mode: 'force', seal: 'gate-timeout', detail: 'gate-timeout', reason: '超时' })
   })
 
   it('a blank reason stays absent — the server normalizes it to override:no-reason', () => {

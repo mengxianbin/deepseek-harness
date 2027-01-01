@@ -12,6 +12,7 @@ import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
+import { bootTrace } from './boot-trace.ts'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -82,6 +83,9 @@ interface PreparedEntry {
   refs: number
 }
 
+/** Outcome of one shared cold-entry build: the entry, a live owner to observe instead, or a retry signal. */
+type ColdEntryResult = PreparedEntry | { readonly live: Session } | undefined
+
 /**
  * Builds point observations without a corpus listing preflight.
  *
@@ -94,6 +98,9 @@ interface PreparedEntry {
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+
+  /** In-flight shared cold builds keyed by session id (revive-bigtx 刀A single-flight). */
+  private readonly inflight = new Map<SessionId, Promise<ColdEntryResult>>()
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
@@ -130,42 +137,18 @@ export class SessionObservationReader {
       }
       let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
       if (entry === undefined) {
-        const loaded = await this.loadSource(persistence, sessionId, signal)
-        throwIfObservationAborted(signal)
-        const attached = this.ctx.sessions.get(sessionId)
-        if (attached !== undefined) return this.live(attached, projectionMode)
-        // The handle marks persisted events as adoptable; synthetic closers
-        // are owned by this read, so the combined seed needs no copy.
-        const seed = loaded.events
-        let session: Session
-        try {
-          session = this.ctx.sessions.prepare(sessionId, {
-            seed,
-            meta: structuredClone(loaded.header),
-            inheritedEventCount: loaded.inheritedEventCount,
-            eventState: loaded.eventState,
-          })
-        } catch (error: unknown) {
-          // The store rejects an id with a live owner: that owner is the
-          // fresher source, so retry the live path. Any other rejection means
-          // the stored log failed restore validation.
-          if (this.ctx.sessions.get(sessionId) !== undefined) continue
-          throw new SessionQueryError(
-            `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
-            'SESSION_QUERY_CORRUPT_SESSION',
-            { cause: error },
-          )
-        }
-        entry = {
-          persistedEventCount: loaded.persistedEventCount,
-          eventState: loaded.eventState,
-          persistenceIdentity: persistence.identity,
-          revision: snapshot.revision,
-          session,
-          events: Object.freeze(seed),
-          refs: 0,
-        }
-        this.store(sessionId, entry)
+        // revive-bigtx-resume-lag-1229 刀A single-flight：同户并发冷加载共享
+        // 同一次 load+prepare（在途 promise 去重），消灭并行重复解码（实测
+        // 7/22 户中招、单次浪费 483s、并行争用使速率 21.6→39.2ms/event）。
+        // phase0/0.5 拆段插桩（decode/fold/open/read/stored-log 各相）在
+        // buildColdEntry 内；读数面 = boot-trace.jsonl observe-phase。
+        const built = await this.coldEntryShared(persistence, sessionId, snapshot, signal)
+        if (built === undefined) continue
+        if ('live' in built) return this.live(built.live, projectionMode)
+        // 刀A2：joiner 的 stat 若晚于 builder 的 stat（其间有追加），共享体
+        // 的 cut 落不到本读的 revision —— 重走一圈取新 cut，保住 revision 钉准。
+        if (built.revision !== snapshot.revision) continue
+        entry = built
       }
 
       let projections: ProjectionSnapshot | undefined
@@ -180,6 +163,101 @@ export class SessionObservationReader {
       }
       return this.preparedLease(sessionId, entry, projections)
     }
+  }
+
+  /**
+   * Build one cold entry, joining an identical in-flight build for the same
+   * session (revive-bigtx-resume-lag-1229 刀A single-flight + 刀A2).
+   *
+   * Every read shares, signal-carrying ones included: the shared build runs
+   * signal-free so one caller's cancellation can never kill another caller's
+   * load (刀A2 — the history path always carries a signal, so the former
+   * signal-less-only rule left every UI read decoding on its own), and each
+   * signal-carrying caller races its own signal below: an abort stops that
+   * caller's wait while the build keeps warming the cache. The builder stores
+   * the entry before resolving, so every joiner observes the same
+   * revision-keyed cut; `read` re-checks that cut against its own stat.
+   * @param persistence - the mounted persistence service.
+   * @param sessionId - the stored session to build for.
+   * @param snapshot - the stat snapshot this read judged current.
+   * @param signal - optional cancellation for this caller's wait only.
+   * @returns the built entry, a live owner to observe instead, or a retry signal.
+   */
+  private async coldEntryShared(
+    persistence: SessionPersistence,
+    sessionId: SessionId,
+    snapshot: SessionPersistenceSnapshot,
+    signal: AbortSignal | undefined,
+  ): Promise<ColdEntryResult> {
+    let pending = this.inflight.get(sessionId)
+    if (pending === undefined) {
+      pending = this.buildColdEntry(persistence, sessionId, snapshot, undefined)
+      this.inflight.set(sessionId, pending)
+      const clear = (): void => {
+        if (this.inflight.get(sessionId) === pending) this.inflight.delete(sessionId)
+      }
+      void pending.then(clear, clear)
+    }
+    if (signal === undefined) return pending
+    return await raceObservationAbort(pending, signal)
+  }
+
+  /**
+   * Load, restore, and memoize one cold entry (the former inline block in
+   * {@link read}), with the phase0/0.5 split instrumentation kept in place.
+   * @param persistence - the mounted persistence service.
+   * @param sessionId - the stored session to build for.
+   * @param snapshot - the stat snapshot this read judged current.
+   * @param signal - optional cancellation for the open/read work.
+   * @returns the built entry, a live owner to observe instead, or a retry signal.
+   */
+  private async buildColdEntry(
+    persistence: SessionPersistence,
+    sessionId: SessionId,
+    snapshot: SessionPersistenceSnapshot,
+    signal: AbortSignal | undefined,
+  ): Promise<ColdEntryResult> {
+    const decodeStartedAt = Date.now()
+    const loaded = await this.loadSource(persistence, sessionId, signal)
+    bootTrace('observe-phase', decodeStartedAt, { phase: 'decode', sessionId, events: loaded.events.length })
+    throwIfObservationAborted(signal)
+    const attached = this.ctx.sessions.get(sessionId)
+    if (attached !== undefined) return { live: attached }
+    // The handle marks persisted events as adoptable; synthetic closers
+    // are owned by this read, so the combined seed needs no copy.
+    const seed = loaded.events
+    let session: Session
+    const foldStartedAt = Date.now()
+    try {
+      session = this.ctx.sessions.prepare(sessionId, {
+        seed,
+        meta: structuredClone(loaded.header),
+        inheritedEventCount: loaded.inheritedEventCount,
+        eventState: loaded.eventState,
+      })
+      bootTrace('observe-phase', foldStartedAt, { phase: 'fold', sessionId, events: seed.length })
+    } catch (error: unknown) {
+      // The store rejects an id with a live owner: that owner is the
+      // fresher source, so retry the live path. Any other rejection means
+      // the stored log failed restore validation.
+      if (this.ctx.sessions.get(sessionId) !== undefined) return undefined
+      throw new SessionQueryError(
+        `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+        'SESSION_QUERY_CORRUPT_SESSION',
+        { cause: error },
+      )
+    }
+    const entry: PreparedEntry = {
+      persistedEventCount: loaded.persistedEventCount,
+      eventState: loaded.eventState,
+      persistenceIdentity: persistence.identity,
+      revision: snapshot.revision,
+      session,
+      events: Object.freeze(seed),
+      refs: 0,
+    }
+    this.store(sessionId, entry)
+    return entry
   }
 
   /** Observe the stored snapshot, mapping absence and backend failures to the query taxonomy. */
@@ -354,6 +432,42 @@ function throwIfObservationAborted(signal: AbortSignal | undefined): void {
     'SESSION_QUERY_ABORTED',
     { cause: signal.reason },
   )
+}
+
+/**
+ * Settle a shared build unless the caller's signal aborts first (刀A2).
+ * An abort rejects only this caller's wait with the canonical observation
+ * abort error; the shared build itself never observes the signal and keeps
+ * warming the cache for the remaining joiners.
+ * @param pending - the shared in-flight build.
+ * @param signal - this caller's cancellation.
+ * @returns the build outcome, or the caller's abort rejection.
+ */
+function raceObservationAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const fail = (): void => {
+      try {
+        throwIfObservationAborted(signal)
+      } catch (error: unknown) {
+        reject(error)
+      }
+    }
+    if (signal.aborted) {
+      fail()
+      return
+    }
+    signal.addEventListener('abort', fail, { once: true })
+    void pending.then(
+      (value) => {
+        signal.removeEventListener('abort', fail)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', fail)
+        reject(error)
+      },
+    )
+  })
 }
 
 function mapPersistenceFailure(sessionId: SessionId, error: unknown): SessionQueryError {

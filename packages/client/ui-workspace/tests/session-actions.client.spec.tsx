@@ -31,7 +31,7 @@ import {
   ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
-import type { SealCriterion } from '../src/client/session-actions/seal.ts'
+import type { SealCriterion, SealReadings } from '../src/client/session-actions/seal.ts'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -428,6 +428,41 @@ describe('SessionArchiveConfirmDialog', () => {
     expect(screen.getByRole('status').textContent).toBe('正在归档…')
     await waitFor(() => { expect(settleSessionArchive).toHaveBeenCalledOnce() })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  // archive-dialog-detail-1230: the red confirmation leads with one plain
+  // headline over the four-dim list — 「主干一句 + 清单列出原因，每原因换行」.
+  it('red: the headline and the four-dim list carry the unmet conditions (archive-dialog-detail-1230)', async () => {
+    const stopAndArchiveSession = vi.fn(async () => {})
+    const { ask } = archiveDialog(stopAndArchiveSession)
+    const readings: SealReadings = {
+      contract: { state: 'pass', source: 'GET /api/session.query?ids=', note: 'alive-binding' },
+      e8: { state: 'fail', source: 'board row (taskRef)', note: 'task-not-done' },
+      pushed: { state: 'unreadable', source: 'scripts/git/save-status.py (repos= cell)', note: 'no-save-line' },
+      debt: { state: 'pass', source: 'scripts/dsh/debt-scan.py --json', note: 'count-0' },
+    }
+    ask([], { verdict: 'UNSEALED', detail: '4t-red-e8', readings })
+    const dialog = screen.getByRole('dialog', { name: '归档未收口的会话？' })
+    expect(screen.getByText('会话交接未完成')).toBeTruthy()
+    const list = screen.getByRole('list', { name: '归档条件（四维）' })
+    const lines = [...list.querySelectorAll('li')].map(li => li.textContent)
+    expect(lines).toHaveLength(4)
+    expect(lines[0]).toContain('绑定（会话 ↔ 任务）')
+    expect(lines[0]).toContain('通过')
+    expect(lines[1]).toContain('验收（板行收口）')
+    expect(lines[1]).toContain('未满足')
+    expect(lines[1]).toContain('任务板行还没到收口态（[x]/[-]）')
+    expect(lines[2]).toContain('读不出')
+    expect(lines[2]).toContain('这一维读不出来，按读不出拦截')
+    expect(lines[3]).toContain('欠账（收口扫描）')
+    expect(list.textContent).toContain('✓')
+    expect(list.textContent).toContain('✕')
+    expect(list.textContent).toContain('⚠')
+    // The legacy status line yields to the list; the countdown copy stays.
+    expect(screen.queryByText('会话未收口')).toBeNull()
+    expect(dialog.textContent).toContain('30 天倒计时')
+    // The machine note rides the row title for the audit trail.
+    expect(list.querySelector('li:nth-child(2)')?.getAttribute('title')).toBe('task-not-done')
   })
 
   it('red: a typed reason travels trimmed, and an UNKNOWN verdict takes the same surface', async () => {
