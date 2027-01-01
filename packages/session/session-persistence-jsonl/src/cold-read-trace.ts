@@ -103,3 +103,31 @@ export function recordColdDecode(events: number, bytes: number): void {
     // Observational only — accounting must never fail a read either.
   }
 }
+
+/**
+ * Emit one span line for a cold-read sub-phase (revive-bigtx-resume-lag-1229
+ * phase 0.5): the split that locates where cold-read time lives inside the
+ * load path. `open` / `read` / `stored-log` rows join the session-query-side
+ * `decode` / `fold` rows under the same `observe-phase` label so one boot
+ * yields the whole decomposition.
+ * @param phase - sub-phase name (`open` | `read` | `stored-log`).
+ * @param startedAt - `Date.now()` at span start.
+ * @param sessionId - the session being read.
+ * @param events - events involved in this span, when known.
+ */
+export function recordColdPhase(
+  phase: string,
+  startedAt: number,
+  sessionId: string,
+  events?: number,
+): void {
+  try {
+    bootTrace('observe-phase', startedAt, {
+      phase,
+      sessionId,
+      ...(events === undefined ? {} : { events }),
+    })
+  } catch {
+    // Observational only — accounting must never fail a read either.
+  }
+}

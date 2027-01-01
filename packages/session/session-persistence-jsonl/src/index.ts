@@ -49,7 +49,7 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
-import { recordColdDecode } from './cold-read-trace.ts'
+import { recordColdDecode, recordColdPhase } from './cold-read-trace.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
@@ -722,10 +722,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   /** Resolve and read one stored log, refusing loudly when the artifact is absent. */
   private async requireStoredLog(id: SessionId, signal?: AbortSignal): Promise<StoredLog> {
+    // revive-bigtx-resume-lag-1229 刀B 拆段插桩：requireStoredLog 是 open 相
+    // 的真重路径（phase0.5 实测 open = decode 全长且此路无读数）——四分 =
+    // resolve（closeCompletion+findLog+stat）/ read（整文件读）/ decode / memo。
+    const resolveStartedAt = Date.now()
     await this.tracker.closeCompletion(id)
     signal?.throwIfAborted()
     const selected = await this.findLog(id, signal)
     if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
+    recordColdPhase('req-resolve', resolveStartedAt, id)
     if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
       const sourceRevision = fileRevision(await stat(selected.sourcePath, { bigint: true }))
       signal?.throwIfAborted()
@@ -754,6 +759,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         void promise.then(release, release)
       }
       signal?.throwIfAborted()
+      recordColdPhase('req-migrate', resolveStartedAt, id)
       return this.waitForPreparation(id, preparation, signal)
     }
     if (selected.sourceVersion > SESSION_FORMAT_VERSION) {
@@ -776,16 +782,22 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(id)
       this.coldLogMemo.set(id, memoized)
+      recordColdPhase('req-memo', resolveStartedAt, id, memoized.events.length)
       return memoized
     }
+    const readStartedAt = Date.now()
     const current = await readStableJsonlFile(selected.sourcePath, signal)
-    return this.decodeStoredLog(
+    recordColdPhase('req-read', readStartedAt, id)
+    const decodeStartedAt = Date.now()
+    const decoded = await this.decodeStoredLog(
       selected.sourcePath,
       id,
       current.bytes,
       fileRevision(current.identity),
       signal,
     )
+    recordColdPhase('req-decode', decodeStartedAt, id, decoded.events.length)
+    return decoded
   }
 
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
@@ -956,16 +968,23 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the validated stored log with any torn-tail truncation point.
    */
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
+    // revive-bigtx-resume-lag-1229 phase 0.5 拆段插桩：stored-log 相 = memo
+    // 判定 + stat + 整文件读 + decodeStoredLog（解析/校验/freeze）合计；
+    // 与外层 read 相的差 = resolveCurrentLog 目录扫描 + slice。
+    const phaseStartedAt = Date.now()
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
       this.coldLogMemo.set(expectedId, memoized)
+      recordColdPhase('stored-log-memo', phaseStartedAt, expectedId, memoized.events.length)
       return memoized
     }
     const { bytes, identity } = await readStableJsonlFile(path, signal)
-    return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    const result = await this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    recordColdPhase('stored-log', phaseStartedAt, expectedId, result.events.length)
+    return result
   }
 
   /** Decode and memoize one already-stable current physical snapshot. */
@@ -976,6 +995,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     revision: PersistenceRevision,
     signal?: AbortSignal,
   ): Promise<CurrentStoredLog> {
+    // 刀B 拆段插桩：decodeStoredLog 三分 = parse（zstd 解压+逐行扫描）/
+    // validate（身份+事件连续性）/ freeze（冻结+入 memo）——与 req-* 相拼出
+    // 「18ms/event 与批循环 1.9ms/event 差值」的落点。
+    const parseStartedAt = Date.now()
     let parsed: {
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
@@ -985,7 +1008,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal)
+        parsed = await this.readZstdPrefix(buffer, signal, expectedId)
       } else {
         signal?.throwIfAborted()
         const { meta, inheritedEventCount, events, committedBytes } = await scanLogSliced(buffer, signal)
@@ -1011,12 +1034,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
       }
       throw new SessionPersistenceCorruptionError(`session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
     }
+    recordColdPhase('decode-parse', parseStartedAt, expectedId, parsed.events.length)
     signal?.throwIfAborted()
+    const validateStartedAt = Date.now()
     await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
     signal?.throwIfAborted()
     assertStoredId(expectedId, parsed.meta)
     const location = this.locate(parsed.meta)
     await validateStoredEventsSliced(parsed.meta, parsed.events, location, signal)
+    recordColdPhase('decode-validate', validateStartedAt, expectedId, parsed.events.length)
+    const freezeStartedAt = Date.now()
     const { events, ...rest } = parsed
     const stored: CurrentStoredLog = {
       status: 'current',
@@ -1028,6 +1055,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     // restart-backfill-storm-1228 直证：每次真冷解码入账，满批打
     // `cold-read-batch` 行（携 heap/rss）——回灌进度与堆爬坡的直读对齐。
     recordColdDecode(events.length, buffer.byteLength)
+    recordColdPhase('decode-freeze', freezeStartedAt, expectedId, events.length)
     return stored
   }
 
@@ -1154,6 +1182,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
+    sessionId?: SessionId,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1162,7 +1191,11 @@ export class JsonlSessionPersistence extends SessionPersistence {
     recoveredTail: SessionEvent[]
   }> {
     signal?.throwIfAborted()
+    // 刀B：zstd-scan = 免压结构定帧界（纯字节走查）；decode-parse 减本相
+    // = 逐帧解压 + 逐行扫描的合计。
+    const scanStartedAt = Date.now()
     const { frames, tornStart } = scanZstdFrames(buffer)
+    if (sessionId !== undefined) recordColdPhase('zstd-scan', scanStartedAt, sessionId)
     signal?.throwIfAborted()
     if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
 

@@ -4,6 +4,7 @@ import { interruptedTurnClosers, SessionLogOffset } from '@deepseek-ai/dsh-sessi
 import type { SessionEvent, SessionHeader, SessionId, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
+import { bootTrace } from './boot-trace.ts'
 
 /** A stored session log balanced for read-only viewing. */
 export interface ColdSessionLog {
@@ -37,8 +38,14 @@ export async function readColdSessionLog(
   signal?: AbortSignal,
 ): Promise<ColdSessionLog> {
   const options = signal === undefined ? undefined : { signal }
+  // revive-bigtx-resume-lag-1229 phase 0.5 拆段插桩：loadSource（decode 段）
+  // 内部再分 open / read / closers 三相，与 jsonl 侧 stored-log 相拼出
+  // 「20ms/event 藏在哪」的全分解；读数面 = boot-trace.jsonl observe-phase。
+  const openStartedAt = Date.now()
   const handle = await persistence.open(sessionId, 'read', options)
+  bootTrace('observe-phase', openStartedAt, { phase: 'open', sessionId })
   let read: SessionHandleReadResult
+  const readStartedAt = Date.now()
   try {
     read = await handle.read(0, undefined, options)
   } catch (error: unknown) {
@@ -49,13 +56,19 @@ export async function readColdSessionLog(
     }
     throw error
   }
+  bootTrace('observe-phase', readStartedAt, { phase: 'read', sessionId, events: read.events.length })
+  const closeStartedAt = Date.now()
   await handle.close()
+  bootTrace('observe-phase', closeStartedAt, { phase: 'close', sessionId })
   const { events } = read
+  const closersStartedAt = Date.now()
+  const closers = interruptedTurnClosers(events)
+  bootTrace('observe-phase', closersStartedAt, { phase: 'closers', sessionId, events: events.length })
   return {
     eventState: read.eventState,
     header: handle.header,
     inheritedEventCount: handle.inheritedEventCount,
     persistedEventCount: SessionLogOffset(events.length),
-    events: [...events, ...interruptedTurnClosers(events)],
+    events: [...events, ...closers],
   }
 }
