@@ -45,19 +45,19 @@ const NOW = Date.now()
 /** Tab fodder: one unread source class inside 24h, one read class sliding out. */
 const panelEntries: AlertInboxEntryView[] = [
   {
-    id: 'fam-storm', cause: 'restart-storm', lastAt: NOW - 60_000, count: 6, unread: true, archived: false,
+    id: 'fam-storm', cause: 'restart-storm', lastAt: NOW - 60_000, count: 6, count24h: 6, unread: true, archived: false,
     deliveredAt: NOW - 60_000,
     startedAt: NOW - 3 * 60 * 60 * 1000, endedAt: null, attempts: 6, tokens: 1_200, sessionCount: 3,
     heal: null, escalated: false, resolution: null,
   },
   {
-    id: 'fam-death', cause: 'host-death-unknown', lastAt: NOW - 30 * 60 * 60 * 1000, count: 1, unread: true, archived: false,
+    id: 'fam-death', cause: 'host-death-unknown', lastAt: NOW - 30 * 60 * 60 * 1000, count: 1, count24h: 0, unread: true, archived: false,
     deliveredAt: NOW - 30 * 60 * 60 * 1000,
     startedAt: NOW - 31 * 60 * 60 * 1000, endedAt: null, attempts: 1, tokens: 0, sessionCount: 1,
     heal: null, escalated: false, resolution: null,
   },
   {
-    id: 'fam-read', cause: 'zero-token', lastAt: NOW - 120_000, count: 3, unread: false, archived: true,
+    id: 'fam-read', cause: 'zero-token', lastAt: NOW - 120_000, count: 3, count24h: 3, unread: false, archived: true,
     deliveredAt: NOW - 120_000,
     startedAt: NOW - 2 * 60 * 60 * 1000, endedAt: NOW - 100_000, attempts: 3, tokens: 0, sessionCount: 1,
     heal: 'manual', escalated: false, resolution: { at: NOW - 90_000, ref: 'content/tech/ai/dsh/tasks.md#example' },
@@ -252,6 +252,33 @@ describe('AlertInboxBadge', () => {
     const unreadPanel = document.querySelector('[data-alert-inbox-tabpanel="unread"]')
     expect(unreadPanel?.querySelectorAll('[data-alert-inbox-entry]').length).toBe(3)
     expect(unreadPanel?.textContent).toContain(zh['alertInbox.cause.spend-no-progress'])
+  })
+
+  it('缺口① Q7乙 (readside-1231): 行内次数显本 tab 口径——最近24h 显窗口计数、未读 显族累计', () => {
+    // 同一行两个数刻意分叉 (count=76 族累计 / count24h=5 窗口计数): 显示值 =
+    // 所标窗口口径 —— 「Last 24h」列名下不再显示 19 天族累计 (缺口①的原始错位).
+    const windowed: AlertInboxEntryView = {
+      id: 'fam-windowed', cause: 'spend-progress', lastAt: NOW - 60_000,
+      count: 76, count24h: 5, unread: true, archived: false,
+      deliveredAt: NOW - 60_000,
+      startedAt: NOW - 19 * 24 * 3_600_000, endedAt: null, attempts: 76, tokens: 9_999,
+      sessionCount: 4, heal: null, escalated: false, resolution: null,
+    }
+    const occ = (n: number) => zh['alertInbox.occurrences'].replace('{n}', String(n))
+    const state: SessionHealthState = {
+      report: { ...base, alertInbox: { at: NOW, unread: 1, escalated: 0, total: 1, entries: [windowed] } },
+    }
+    render(<AlertInboxBadge useSessionHealth={selector => selector(state)} t={t} />)
+    fireEvent.click(document.querySelector('[data-alert-inbox-open]') as HTMLElement)
+    // 默认 = 有未读 → 未读 tab: 无窗口语义, 显族累计 76 (不动的那半口径).
+    const unreadRow = document.querySelector('[data-alert-inbox-tabpanel="unread"] [data-alert-inbox-entry]')
+    expect(unreadRow?.textContent).toContain(occ(76))
+    expect(unreadRow?.textContent).not.toContain(occ(5))
+    // 切到最近24h: 同一行显窗口计数 5 —— 列名与数值同口径.
+    fireEvent.click(document.querySelector('[data-alert-inbox-tab="recent"]') as HTMLElement)
+    const recentRow = document.querySelector('[data-alert-inbox-tabpanel="recent"] [data-alert-inbox-entry]')
+    expect(recentRow?.textContent).toContain(occ(5))
+    expect(recentRow?.textContent).not.toContain(occ(76))
   })
 
   it('反裁切: 面板对话框带 .panel 类 + 源字面宽度（单栏全宽行，768px 反裁切约束随双栏退役）', () => {
@@ -491,6 +518,7 @@ describe('AlertInboxBadge 改判 G 行内详情展开', () => {
       cause,
       lastAt: NOW - index * 1_000,
       count: 1,
+      count24h: 1,
       unread: true,
       archived: false,
       deliveredAt: NOW - index * 1_000,

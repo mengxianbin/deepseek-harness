@@ -351,6 +351,38 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     expect(report?.entries[0]?.unread).toBe(false)
     expect(report?.unread).toBe(0) // 未投递不亮红信封 (徽标计数同源照旧)
   })
+
+  it('readside① Q7乙 写侧+读侧: 复活族 recentAts 登记+按 fold 时刻剪枝 → count24h = 窗口内次数; 源事实族 = attempts', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-q7b-'))
+    vi.stubEnv('DSH_HOME', home)
+    const start = 1_700_000_000_000
+    // 第一次失败: 族出生, 窗口索引 = [start] → count24h = 1, 与族累计同值.
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(start)), 'utf8')
+    const first = syncAlertInbox(start)?.entries[0]
+    expect(first?.count).toBe(1)
+    expect(first?.count24h).toBe(1)
+    // 25h 后第二次失败: attempts 累计 2; 第一次已出窗 (fold 按 now 剪枝) → count24h = 1 不是 2.
+    const later = start + 25 * 3_600_000
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(later)), 'utf8')
+    const second = syncAlertInbox(later)?.entries[0]
+    expect(second?.count).toBe(2)
+    expect(second?.count24h).toBe(1)
+    // 窗内再失败一次 → 窗口内恰 2 次 (族累计照旧涨到 3 —— 两个口径各走各的).
+    const third = later + 60 * 60 * 1000
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(third)), 'utf8')
+    const recent = syncAlertInbox(third)?.entries[0]
+    expect(recent?.count).toBe(3)
+    expect(recent?.count24h).toBe(2)
+    // 源事实族 (sessionIds 空): attempts 本就是窗口读数 (rle24 刷新) → count24h = attempts.
+    writeFileSync(join(home, 'restart-alert-source.json'), JSON.stringify({
+      at: third, schema: 'restart-alert-source/1',
+      facts: { 'restart-no-reason': { lastAt: third, count24h: 5, rle24: 3 } },
+    }), 'utf8')
+    const report = syncAlertInbox(third)
+    const source = report?.entries.find(entry => entry.cause === 'restart-no-reason')
+    expect(source?.count).toBe(3)
+    expect(source?.count24h).toBe(3)
+  })
 })
 
 describe('三通道写侧 API (人工确认 + 结论回填, §七 行动面回路)', () => {

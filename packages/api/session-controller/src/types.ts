@@ -1190,6 +1190,13 @@ export interface AlertInboxEntryView {
   readonly lastAt: number
   /** Class count (count24h / rle24 for source facts, attempts otherwise). */
   readonly count: number
+  /**
+   * 窗口计数 (缺口① Q7乙, alert-inbox-readside-1231, 2026-12-31 裁定): 「最近24h」
+   * tab 行内显示的口径 —— 复活失败族 = 窗口内发生次数（fold `recentAts` 剪枝计数），
+   * 源事实/修复类族 = `attempts` 本就是窗口读数。未读 tab 无窗口语义，仍显 `count`
+   * （族累计）——渲染用例钉「显示值 = 所标窗口口径」。
+   */
+  readonly count24h: number
   /** Unread = in the left column (未读). */
   readonly unread: boolean
   /** Archived = human 已读 (right column within 24h; never a physical delete). */

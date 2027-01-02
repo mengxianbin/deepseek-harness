@@ -165,6 +165,13 @@ export interface AlertInboxEntry {
   readonly sessionIds: readonly string[]
   /** 处置与消耗: failure observations folded into this family (复活几次的聚类计数). */
   readonly attempts: number
+  /**
+   * 最近 24h 内的发生时刻 (缺口① Q7乙, alert-inbox-readside-1231): 复活失败族逐次
+   * 折叠时登记、按 fold 时刻剪枝（>24h 即弃 —— 视图窗永不作存储限，剪的只是这份
+   * 窗口索引，条目本体与累计 attempts 不动）——发布面据此算窗口计数 `count24h`。
+   * 源事实/修复类族恒 `[]`（其 `attempts` 本就是窗口读数 count24h/rle24 刷新）。
+   */
+  readonly recentAts: readonly number[]
   /** 处置与消耗: summed failure tokens. */
   readonly tokens: number
   /** 自愈方式: `auto` (网络恢复) / `relay` (接力) / `manual` (人工介入); null while unresolved. */
@@ -344,6 +351,7 @@ function canonicalEntry(entry: AlertInboxEntry): AlertInboxEntry {
     deliveredAt: entry.deliveredAt,
     sessionIds: entry.sessionIds,
     attempts: entry.attempts,
+    recentAts: entry.recentAts,
     tokens: entry.tokens,
     heal: entry.heal,
     investigationSessionId: entry.investigationSessionId,
@@ -393,6 +401,11 @@ function normalizeEntry(raw: unknown): AlertInboxEntry | undefined {
     deliveredAt: typeof entry.deliveredAt === 'number' ? entry.deliveredAt : null,
     sessionIds: entry.sessionIds.filter((id): id is string => typeof id === 'string'),
     attempts: numberOr(entry.attempts, 0),
+    // 容错读 (缺口① Q7乙): 旧文档无此字段 → []（窗口计数读 0，不编造历史）；
+    // 非数组/非有限数元素一律滤掉，窗口索引坏了绝不连累条目本体（结论不能删）。
+    recentAts: Array.isArray(entry.recentAts)
+      ? entry.recentAts.filter((at): at is number => typeof at === 'number' && Number.isFinite(at))
+      : [],
     tokens: numberOr(entry.tokens, 0),
     heal: typeof entry.heal === 'string' ? entry.heal : null,
     investigationSessionId: typeof entry.investigationSessionId === 'string' ? entry.investigationSessionId : null,
@@ -457,6 +470,7 @@ function makeEntry(
     at: number
     sessionId: string
     attempts: number
+    recentAts: readonly number[]
     tokens: number
   },
 ): AlertInboxEntry {
@@ -469,6 +483,7 @@ function makeEntry(
     deliveredAt: null,
     sessionIds: [fields.sessionId],
     attempts: fields.attempts,
+    recentAts: fields.recentAts,
     tokens: fields.tokens,
     heal: null,
     investigationSessionId: null,
@@ -490,7 +505,7 @@ function deliver(entry: AlertInboxEntry, now: number): AlertInboxEntry {
  * the heat signal (`lastAt` refresh floats the class to the top) and the counts
  * live in `attempts`.
  */
-function applyAttempt(entries: readonly AlertInboxEntry[], event: AttemptEvent): AlertInboxEntry[] {
+function applyAttempt(entries: readonly AlertInboxEntry[], event: AttemptEvent, now: number): AlertInboxEntry[] {
   let target: AlertInboxEntry | undefined
   for (const entry of entries) {
     if (entry.archived || entry.cause !== event.cause) continue
@@ -502,6 +517,7 @@ function applyAttempt(entries: readonly AlertInboxEntry[], event: AttemptEvent):
       at: event.at,
       sessionId: event.sessionId,
       attempts: 1,
+      recentAts: [event.at],
       tokens: event.tokens,
     })]
   }
@@ -511,6 +527,9 @@ function applyAttempt(entries: readonly AlertInboxEntry[], event: AttemptEvent):
       startedAt: Math.min(entry.startedAt, event.at),
       lastAt: Math.max(entry.lastAt, event.at),
       attempts: entry.attempts + 1,
+      // 缺口① Q7乙: 窗口发生时刻登记 + 按 fold 时刻剪枝 —— 只剪这份索引，
+      // 条目本体/累计 attempts 不动（视图窗永不作存储限）。
+      recentAts: [...entry.recentAts, event.at].filter(at => at >= now - REPORT_WINDOW_MS),
       tokens: entry.tokens + event.tokens,
       sessionIds: entry.sessionIds.includes(event.sessionId)
         ? entry.sessionIds
@@ -545,7 +564,7 @@ function deliverFamily(
   // a persistent `stopped` must not resurrect a filed entry every tick; only a
   // fresh family (fed by a fresh failure) may re-deliver.
   if (entries.some(entry => entry.sessionIds.includes(sessionId))) return entries
-  const created = makeEntry(entries, { cause, at: now, sessionId, attempts: 0, tokens: 0 })
+  const created = makeEntry(entries, { cause, at: now, sessionId, attempts: 0, recentAts: [], tokens: 0 })
   return [...entries, deliver(created, now)]
 }
 
@@ -598,6 +617,7 @@ function deliverSourceFact(
     deliveredAt: now,
     sessionIds: [],
     attempts: count,
+    recentAts: [],
     tokens: 0,
     heal: null,
     investigationSessionId: null,
@@ -805,6 +825,7 @@ function makeRepairEntry(entries: readonly AlertInboxEntry[], fact: RepairCauseF
     // session family — the delivery machinery must never cross into it.
     sessionIds: [],
     attempts: fact.count,
+    recentAts: [],
     tokens: 0,
     heal: null,
     investigationSessionId: null,
@@ -954,7 +975,7 @@ export function foldAlertInbox(
       }
       nextSeen[sessionId] = { failureAt: Math.max(failureAt, previous.failureAt), probeRed }
     }
-    for (const event of events) entries = applyAttempt(entries, event)
+    for (const event of events) entries = applyAttempt(entries, event, now)
 
     // --- delivery (投递门槛 = 影响了任务的告警才进): stopped sessions deliver
     // their family; probe-alarm families are born delivered with the rise.
@@ -1059,6 +1080,13 @@ function reportOf(doc: AlertInboxDocument, now: number): AlertInboxReport {
       cause: entry.cause,
       lastAt: entry.lastAt,
       count: entry.attempts,
+      // 缺口① Q7乙 (alert-inbox-readside-1231, 2026-12-31 裁定): 「最近24h」tab
+      // 行内口径 —— 复活失败族 = 窗口内发生次数（recentAts 按 fold 时刻剪枝后计数）；
+      // 源事实/修复类族（sessionIds 空）= attempts 本就是窗口读数（count24h/rle24
+      // 刷新）。未读 tab 无窗口语义，仍显 `count`（族累计）。
+      count24h: entry.sessionIds.length === 0
+        ? entry.attempts
+        : entry.recentAts.filter(at => at >= cutoff).length,
       unread: entry.unread,
       archived: entry.archived,
       // readside-1231 缺口② 丙裁定 (2026-12-31): publish the delivery stamp the

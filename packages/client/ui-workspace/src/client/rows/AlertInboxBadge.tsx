@@ -16,6 +16,11 @@
  *             分支 A 设计如此的内部族) stay OUT of this list — a delivery gate
  *             added to the Recent filter ONLY; the 未读 tab and the badge count
  *             keep the untouched red-green predicate `unread && !archived`.
+ *   **缺口① Q7乙裁定 (alert-inbox-readside-1231, 2026-12-31)**: each row's
+ *             occurrence number follows ITS TAB's口径 — 最近24h tab shows the
+ *             window count (`entry.count24h`, fold-computed), 未读 tab keeps the
+ *             family cumulative (`entry.count`); 显示值 = 所标窗口口径, 红绿谓词
+ *             与 24h 视图窗语义都不动.
  * One list at a time = each row gets the full width and the timestamp never
  * truncates. Tab labels carry BOTH counts (切走也能看到另一维状态); the default
  * tab is decided AT OPEN from the current state (有未读 → 未读, else → 最近 24h),
@@ -117,8 +122,10 @@ type PanelAction = (id: string, action: 'read' | 'restore') => void
  * swallowed too (the detail is content to read and select, not a close target).
  */
 function AlertInboxRow(
-  { entry, t, onAction, expanded, onToggle }: {
+  { entry, count, t, onAction, expanded, onToggle }: {
     entry: AlertInboxEntryView
+    /** The tab's口径 number: 最近24h tab = `entry.count24h` (窗口计数), 未读 tab = `entry.count` (族累计) — 缺口① Q7乙, 显示值 = 所标窗口口径. */
+    count: number
     t: WorkspaceBrowserProps['t']
     onAction: PanelAction
     expanded: boolean
@@ -151,7 +158,7 @@ function AlertInboxRow(
         >
           <span className={css.cause}>{causeLabel(t, entry.cause)}</span>
           <span className={css.meta}>
-            {t('alertInbox.occurrences').replace('{n}', String(entry.count))}
+            {t('alertInbox.occurrences').replace('{n}', String(count))}
             {' · '}
             {stampOf(entry.lastAt)}
           </span>
@@ -263,6 +270,9 @@ function AlertInboxPanel(
             <AlertInboxRow
               key={entry.id}
               entry={entry}
+              // 缺口① Q7乙 (alert-inbox-readside-1231): 每行显示值 = 本 tab 所标
+              // 口径 —— 最近24h tab 显窗口计数、未读 tab 显族累计。
+              count={tab === 'recent' ? entry.count24h : entry.count}
               t={t}
               onAction={onAction}
               expanded={expandedId === entry.id}
