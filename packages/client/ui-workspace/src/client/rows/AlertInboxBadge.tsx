@@ -11,7 +11,11 @@
  *             `lastAt` descending, 【已读】 flips it out;
  *   最近24h tab = every entry whose `lastAt` fell in the trailing 24h (read ones
  *             included — 误点不丢 / 过夜可见), `lastAt` descending, 【恢复】
- *             flips it back into 未读.
+ *             flips it back into 未读. **缺口② 丙裁定 (alert-inbox-readside-1231,
+ *             2026-12-31)**: entries never delivered (`deliveredAt === null`,
+ *             分支 A 设计如此的内部族) stay OUT of this list — a delivery gate
+ *             added to the Recent filter ONLY; the 未读 tab and the badge count
+ *             keep the untouched red-green predicate `unread && !archived`.
  * One list at a time = each row gets the full width and the timestamp never
  * truncates. Tab labels carry BOTH counts (切走也能看到另一维状态); the default
  * tab is decided AT OPEN from the current state (有未读 → 未读, else → 最近 24h),
@@ -208,7 +212,10 @@ function AlertInboxPanel(
   const byRecency = (left: AlertInboxEntryView, right: AlertInboxEntryView) => right.lastAt - left.lastAt
   const unread = entries.filter(entry => entry.unread && !entry.archived).sort(byRecency)
   const cutoff = Date.now() - VIEW_WINDOW_MS
-  const recent = entries.filter(entry => entry.lastAt >= cutoff).sort(byRecency)
+  // 缺口② 丙裁定 (alert-inbox-readside-1231, 2026-12-31): 未投递条目不进 Recent
+  // 列表 — `deliveredAt === null` = 从未投递红信封 (分支 A 设计如此的内部族不展示)。
+  // ⛔ 只加这一道投递门: 红绿谓词 (未读 tab / 徽标计数) 与 24h 窗语义都不动。
+  const recent = entries.filter(entry => entry.lastAt >= cutoff && entry.deliveredAt !== null).sort(byRecency)
   // 改判 E: default tab judged AT OPEN (每次打开按当前 unread 状态); 打开后手动切换即时生效.
   const [tab, setTab] = useState<'unread' | 'recent'>(unread.length > 0 ? 'unread' : 'recent')
   // 改判 G: single-open accordion state lives HERE (one id → at most one detail;

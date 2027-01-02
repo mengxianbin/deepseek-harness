@@ -932,7 +932,16 @@ export function foldAlertInbox(
       const failureAt = numberOr(session.lastFailureAt, 0)
       const cause = stringOr(session.lastFailureForm) ?? stringOr(session.stopped) ?? 'unknown'
       if (failureAt > previous.failureAt) {
-        events.push({ sessionId, at: failureAt, cause, tokens: numberOr(session.lastFailureTokens, 0) })
+        // 入族口径修订（2026-12-31 裁定 D + 甲'，m-note 板行 #revive-fail-drift；
+        // 设计档 session-revival-v2-alert-inbox-1116.md §三「告警入族口径修订」）：
+        // `spend-progress` = 花钱且有进展 = 复活已生效——非停摆的进度死亡只走分诊
+        // （冷却 + 补试），不产生信箱事件；仅会话停摆（stopped 非空 = 补试耗尽
+        // progress-retry-failed，§三 第 4 行「停在原地 + 清单」）才作为失败入族，
+        // 留原族。其余形态照旧入族；seen 水位照常推进（count-only drift 既有口径）。
+        const stopped = stringOr(session.stopped)
+        if (cause !== 'spend-progress' || stopped !== undefined) {
+          events.push({ sessionId, at: failureAt, cause, tokens: numberOr(session.lastFailureTokens, 0) })
+        }
       }
       const probeRed = session.probeRedAlarmed === true
       if (probeRed && !previous.probeRed) {
@@ -1052,6 +1061,10 @@ function reportOf(doc: AlertInboxDocument, now: number): AlertInboxReport {
       count: entry.attempts,
       unread: entry.unread,
       archived: entry.archived,
+      // readside-1231 缺口② 丙裁定 (2026-12-31): publish the delivery stamp the
+      // document already holds — the Recent list filters `deliveredAt !== null`
+      // (未投递不进列表); read side only, writer shape untouched.
+      deliveredAt: entry.deliveredAt,
       // 改判 G (2026-11-30): the row accordion's detail payload — publish the
       // facts the document already holds; the writer shape stays untouched.
       startedAt: entry.startedAt,

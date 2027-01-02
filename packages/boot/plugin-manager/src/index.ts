@@ -105,6 +105,20 @@ const INSPECT_FIELDS = ['name', 'version', 'description', 'dsh'] as const
 /** pnpm's colour escapes, which a JSON answer may be wrapped in. */
 const ANSI_SEQUENCE = /\x1b\[[0-9;]*m/g
 
+/**
+ * Yield one event-loop turn — the read-path slice (降载, session-list-host-slow-0102).
+ *
+ * The bundle/meta readers walk the filesystem synchronously (manifest reads, locale/icon
+ * meta, install-target probes); one unbroken pass over every bundle blocks the loop for
+ * seconds — the measured duty-cycle dominant of the slow `session/list` windows (归因读数
+ * = m-note `content/tech/ai/dsh/session-list-host-slow-0102.md`). Yielding per bundle
+ * keeps every slice to one bundle's cost so interleaved readers answer in their own turn.
+ * Order-preserving and read-only; results are byte-identical to the sync pass.
+ */
+function yieldLoop(): Promise<void> {
+  return new Promise((resolve) => { setImmediate(resolve) })
+}
+
 /** Preserve the exact observed diagnostic, including non-Error failures. */
 function messageOf(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
@@ -503,15 +517,15 @@ export class PluginManager extends TypertRemoteService {
    *   installation manifest cannot be read; Remote callers receive `gateway/internal`.
    */
   @Remote
-  listBundles(): Promise<BundleInfo[]> {
-    return Promise.resolve(this.readBundles().map((bundle) => {
+  async listBundles(): Promise<BundleInfo[]> {
+    return (await this.readBundles()).map((bundle) => {
       const target = updateRefusal(bundle, bundle.name)
       return typeof target === 'string' ? bundle : { ...bundle, update: target.kind }
-    }))
+    })
   }
 
   /** The bundle inventory before update eligibility, which is derived from each listed bundle. */
-  private readBundles(): Omit<BundleInfo, 'update'>[] {
+  private async readBundles(): Promise<Omit<BundleInfo, 'update'>[]> {
     const { manifest, exemptions, installation } = readProfileState(() => ({
       manifest: readProfileManifest('dsh', this.profile.dir),
       exemptions: readProfileVersionExemptions(this.profile.dir),
@@ -525,6 +539,10 @@ export class PluginManager extends TypertRemoteService {
     const bundles: Omit<BundleInfo, 'update'>[] = []
     const runtimeVersion = getDshRuntimeVersion()
     for (const name of names) {
+      // 降载分片（session-list-host-slow-0102）：每 bundle 让出一 turn——manifest/meta/
+      // install-target 的同步 FS 读是事件循环秒级占空源（归因读数 = m-note 详情档），
+      // 分片后同批 session/list/seal-check 只等一个 bundle 的代价，不再整段排队。
+      await yieldLoop()
       const installed = dependencies.includes(name)
       const optional = OPTIONAL_BUNDLES.includes(name)
       const enabled = selected.includes(name)

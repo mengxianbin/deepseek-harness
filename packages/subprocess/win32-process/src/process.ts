@@ -1,5 +1,8 @@
 /** Typed Win32 process operations over the shared binding table. */
 
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { findProgramRoot } from '@deepseek-ai/dsh-home-paths'
 import * as abi from './abi.ts'
 import { inheritedControlStdio } from './control-stdio.ts'
 import {
@@ -341,23 +344,115 @@ export function waitForProcessExit(api: Win32ProcessBindings, process: NativePtr
 export const DEFAULT_JOB_MEMORY_LIMIT_MB = 2048
 /** Environment variable that overrides the Job memory ceiling in MB. */
 export const JOB_MEMORY_LIMIT_ENV = 'DSH_JOB_MEM_LIMIT_MB'
+/** Config file names that may carry the Job memory ceiling, highest precedence first
+ * （F' 配置插层同族，dsh-home-configfile-1113：本机覆盖 `job-ceiling.local.json`
+ * 先于入仓模板 `job-ceiling.json`，与 `data-root*.json` 同形同序）. */
+export const JOB_MEMORY_CEILING_CONFIG_FILES = ['job-ceiling.local.json', 'job-ceiling.json'] as const
+/** JSON key holding the ceiling (positive integer MB) inside a job-ceiling*.json file. */
+export const JOB_MEMORY_CEILING_CONFIG_KEY = 'jobMemoryCeilingMB'
+
+/** Program-root override for the config read（测试/探针缝；undefined = 自定位）. */
+let jobCeilingConfigRoot: string | undefined
 
 /**
- * Resolve the Job memory ceiling in MB from the environment.
- * @returns positive ceiling in MB; invalid values warn loudly and fall back to the default.
+ * Pin the directory holding `job-ceiling*.json`（测试/探针缝，同 home-paths
+ * `resolveDshHome` 第三参先例——机器本机配置不得翻转测试断言；生产代码不调用）。
+ * @param root - directory to read the config family from, or undefined to self-locate.
  */
-function jobMemoryCeilingMB(): number {
-  const raw = process.env[JOB_MEMORY_LIMIT_ENV]?.trim()
-  if (raw === undefined || raw === '') return DEFAULT_JOB_MEMORY_LIMIT_MB
-  const parsed = Number(raw)
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+export function setJobMemoryCeilingConfigRoot(root: string | undefined): void {
+  jobCeilingConfigRoot = root
+}
+
+/**
+ * Read the Job memory ceiling from `<programRoot>/job-ceiling*.json`.
+ *
+ * **归因（ceiling-knob-1230）**：`DSH_JOB_MEM_LIMIT_MB` 经 `scrubbedParentEnv()` 剥除
+ * 所有 `DSH_*` 键后，在 runner / 一切 harness 子进程的 env 中**结构性不可达**（设计 =
+ * harness identity 不外泄）→ 生产链上 env 读径恒落默认 2048，顶钮改走 F' 配置文件读径
+ * （配置 > 默认；env 降为宿主侧进程内覆盖层，F' 口径 显式参 > env > 配置 > 默认）。
+ * 缺文件 = 正常缺省态（由 {@link resolveJobMemoryCeilingMB} 回落默认并响亮 warn）；
+ * 坏 JSON / 非法值 = 响亮 warn 后按缺层处理（ceiling 是 best-effort 面，⛔ 不抛——
+ * 抛出会把 spawn 一起带崩，与「拒绝顶只 warn 不 fail」的既有契约同向）。
+ * @param programRoot - directory holding the config files; undefined skips the layer.
+ * @returns the configured ceiling in MB, or undefined when no layer provides a valid one.
+ */
+function readJobCeilingConfig(programRoot: string | undefined): number | undefined {
+  if (programRoot === undefined) return undefined
+  for (const name of JOB_MEMORY_CEILING_CONFIG_FILES) {
+    const file = join(programRoot, name)
+    if (!existsSync(file)) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(file, 'utf8'))
+    } catch (error) {
+      console.warn(
+        `[dsh-win32-process] ${file}: ${(error as Error).message}; ` +
+        'ignoring this Job memory ceiling config layer',
+      )
+      continue
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      console.warn(
+        `[dsh-win32-process] ${file}: expected a JSON object; ` +
+        'ignoring this Job memory ceiling config layer',
+      )
+      continue
+    }
+    const value = (parsed as Record<string, unknown>)[JOB_MEMORY_CEILING_CONFIG_KEY]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+      console.warn(
+        `[dsh-win32-process] ${file}: ${JOB_MEMORY_CEILING_CONFIG_KEY}=${String(value)} ` +
+        'is not a positive integer; ignoring this Job memory ceiling config layer',
+      )
+      continue
+    }
+    return value
+  }
+  return undefined
+}
+
+/**
+ * Resolve the Job memory ceiling in MB: env > 配置文件 > 默认 2048
+ * （F' 口径 显式参 > env > 配置 > 默认；child 侧 env 被 scrub = 结构上无效，不作依赖）。
+ * @param env - environment mapping used to read {@link JOB_MEMORY_LIMIT_ENV}.
+ * @param programRoot - config directory; defaults to the test seam, then self-location.
+ * @returns positive ceiling in MB; invalid values warn loudly and fall back.
+ */
+export function resolveJobMemoryCeilingMB(
+  env: Record<string, string | undefined> = process.env,
+  programRoot?: string,
+): number {
+  const raw = env[JOB_MEMORY_LIMIT_ENV]?.trim()
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+    const configured = readJobCeilingConfig(programRoot ?? jobCeilingConfigRoot ?? findProgramRoot())
+    const fallback = configured ?? DEFAULT_JOB_MEMORY_LIMIT_MB
     console.warn(
       `[dsh-win32-process] ${JOB_MEMORY_LIMIT_ENV}=${raw} is not a positive integer; ` +
-      `using the default ${DEFAULT_JOB_MEMORY_LIMIT_MB} MB Job memory ceiling`,
+      `using ${configured === undefined ? `the default ${fallback}` : `the configured ${fallback}`} ` +
+      'MB Job memory ceiling',
     )
-    return DEFAULT_JOB_MEMORY_LIMIT_MB
+    return fallback
   }
-  return parsed
+  const configured = readJobCeilingConfig(programRoot ?? jobCeilingConfigRoot ?? findProgramRoot())
+  if (configured !== undefined) return configured
+  console.warn(
+    `[dsh-win32-process] no ${JOB_MEMORY_CEILING_CONFIG_FILES.join(' / ')} providing ` +
+    `${JOB_MEMORY_CEILING_CONFIG_KEY} and ${JOB_MEMORY_LIMIT_ENV} unset; ` +
+    `using the default ${DEFAULT_JOB_MEMORY_LIMIT_MB} MB Job memory ceiling ` +
+    '(DSH_* env keys are scrubbed in child processes — the config file is the reachable knob, ceiling-knob-1230)',
+  )
+  return DEFAULT_JOB_MEMORY_LIMIT_MB
+}
+
+/**
+ * Resolve the Job memory ceiling for this process.
+ * @returns positive ceiling in MB.
+ */
+function jobMemoryCeilingMB(): number {
+  return resolveJobMemoryCeilingMB()
 }
 
 /**

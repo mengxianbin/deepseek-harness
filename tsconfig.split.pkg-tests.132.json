@@ -65,6 +65,7 @@
     "packages/client/ui-settings-general/tests/restart-stamp-watchface.host.spec.ts",
     "packages/session/session-persistence-jsonl/tests/cold-read-trace.spec.ts",
     "packages/subprocess/win32-process/tests/job-memory-ceiling.spec.ts",
+    "packages/core/agent-loop/tests/dispatch-journal.spec.ts",
     "scripts/typecheck-split-vehicle.ts",
     "packages/workflow/workflow-ptc/tests/setup.ts",
     "packages/settings/settings/tests/profile-composition.ts",

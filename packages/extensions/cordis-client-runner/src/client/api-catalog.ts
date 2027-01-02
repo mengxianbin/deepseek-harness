@@ -341,9 +341,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'target', description: 'known Session identity or durable direct-parent subagent address to display.' }],
       },
       {
-        signature: 'openWorkspace( workspaceId: WorkspaceId, beforeOpen?: (sessionId: SessionId) => void, options?: Pick<StartSessionOptions, \'agentPreset\'>, ): Promise<void>',
+        signature: 'openWorkspace( workspaceId: WorkspaceId, beforeOpen?: (sessionId: SessionId) => void, options?: Pick<StartSessionOptions, \'agentPreset\'>, origin?: string, ): Promise<void>',
         description: 'Connect a Workspace and open its Session unless a later navigation supersedes it.',
-        parameters: [{ name: 'workspaceId', description: 'target Workspace.' }, { name: 'beforeOpen', description: 'optional synchronous preparation for the selected Session, skipped after supersession; a throw aborts the open and releases the retained reference.' }, { name: 'options', description: 'choices for the Session the connection creates or reuses.' }],
+        parameters: [{ name: 'workspaceId', description: 'target Workspace.' }, { name: 'beforeOpen', description: 'optional synchronous preparation for the selected Session, skipped after supersession; a throw aborts the open and releases the retained reference.' }, { name: 'options', description: 'choices for the Session the connection creates or reuses.' }, { name: 'origin', description: 'create-intent source label recorded on the Host\'s access line for this Session (create-origin-instr-1204); defaults to the Workspace-open path when a caller has no finer label.' }],
         returns: 'completion; a superseded request may create a Session but does not open it.',
         throws: ['on failure; a refused creation is also shown through the Workspace notice unless a later navigation or disposal superseded the request.'],
       },
@@ -365,14 +365,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'workspaceId', description: 'explicit target; absent inherits the current or most recent Workspace.' }, { name: 'options', description: 'initial content, the blank\'s preset, and `whenDraftExists`, which decides whether existing text or attachments are kept, replaced, or followed by the prompt.' }],
       },
       {
-        signature: 'archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>',
+        signature: 'archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource }): Promise<void>',
         description: 'Archive a Session and clear it when it is the current selection.',
         parameters: [{ name: 'sessionId', description: 'Session to archive.' }, { name: 'options', description: '`stopActivity` asks the Host to stop the Session\'s running work instead of refusing.' }],
       },
       {
-        signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
+        signature: 'unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void>',
         description: 'Unarchive a Session, restoring it to its recorded Workspace position.',
-        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }],
+        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }, { name: 'options', description: '`source` 件2 归因：本条解档的发起腿自报（缺省 = 本原生 UI 面）。' }],
       },
       {
         signature: 'pickDirectory(): Promise<string | null>',
@@ -417,15 +417,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'workspaceId', description: 'target Workspace.' }],
       },
       {
-        signature: 'archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>',
+        signature: 'archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean; readonly source?: ArchiveDriverSource }): Promise<void>',
         description: 'Archive a Session from Workspace grouping surfaces.',
         parameters: [{ name: 'sessionId', description: 'Session to archive.' }, { name: 'options', description: '`stopActivity` asks the Host to stop the Session\'s running work instead of refusing.' }],
         throws: ['{WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with running work fails as `workspace/session-active`, its details naming what runs.'],
       },
       {
-        signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
+        signature: 'unarchiveSession(sessionId: SessionId, options?: { readonly source?: ArchiveDriverSource }): Promise<void>',
         description: 'Unarchive a Session from the archived Session list.',
-        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }],
+        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }, { name: 'options', description: '`source` 件2 归因：本条解档的发起腿自报（archive-driver-single-source-1230）。' }],
       },
       {
         signature: 'insertSessionBefore( workspaceId: WorkspaceId, sessionId: SessionId, beforeSessionId?: SessionId, ): Promise<WorkspaceView>',

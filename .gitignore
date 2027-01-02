@@ -91,5 +91,7 @@ packages/test-support/session-snapshot/src/*.d.ts*
 /restart-signal-runtime.json
 # dsh 数据根本机覆盖（键同入库 data-root.json，机器相关取值；dsh-home-configfile-1113）
 data-root.local.json
+# Job 物理顶本机覆盖（键 jobMemoryCeilingMB，机器相关取值；ceiling-knob-1230 顶钮配置化）
+job-ceiling.local.json
 # Generated company-signed CUA release record.
 /packages/experimental/cua-macos/cua-helper.json
