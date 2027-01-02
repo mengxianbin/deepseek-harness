@@ -50,7 +50,8 @@
     "scripts/ssh-helper/worker-probe.ts",
     "scripts/heavy-io-timeslice.ts",
     "scripts/heavy-io-tiers.ts",
-    "scripts/heavy-io-gate.impl.ts"
+    "scripts/heavy-io-gate.impl.ts",
+    "scripts/heavy-io-selfgate.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",

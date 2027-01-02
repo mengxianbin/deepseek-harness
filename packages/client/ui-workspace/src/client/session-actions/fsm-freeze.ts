@@ -63,6 +63,17 @@ const FSM_WAKE_ROUTE = '/api/session-freeze/wake'
 /** Request ceiling for the wake POST: local and tiny; five seconds is a wedged host. */
 const FSM_TIMEOUT_MS = 5_000
 
+/**
+ * The ceiling's rejection reason: the abort carries why it fired, so a failed
+ * freeze/thaw toast names the timeout instead of surfacing the browser's
+ * reasonless "signal is aborted without reason" — every failure the row shows
+ * must state its cause, a timeout included (freeze-toast-1230 盲区).
+ * @returns the Error handed to `AbortController.abort`; fetch rejects with it.
+ */
+function timeoutReason(): Error {
+  return new Error(`request timed out after ${String(FSM_TIMEOUT_MS)}ms`)
+}
+
 /** One frozen (or locked) record as a row badge sees it. */
 export interface FrozenSessionView {
   /**
@@ -234,11 +245,12 @@ export function wakeTrigger(reason: string): 'quota-free' | 'prereq-terminal' {
  * Release one frozen Session through the wake route, then ask the source for
  * ONE list refresh so the badge disappears without a page event.
  * @param view - the badge's record (its `taskRef` is the Session id).
- * @returns success, or the server's own error message; never rejects.
+ * @returns success, the server's own error message, or the ceiling's timeout
+ *   label; never rejects.
  */
 export async function wakeFrozen(view: FrozenSessionView): Promise<WakeResult> {
   const controller = new AbortController()
-  const timer = setTimeout(() => { controller.abort() }, FSM_TIMEOUT_MS)
+  const timer = setTimeout(() => { controller.abort(timeoutReason()) }, FSM_TIMEOUT_MS)
   try {
     const response = await fetch(FSM_WAKE_ROUTE, {
       method: 'POST',
@@ -280,11 +292,12 @@ const FREEZE_ROUTE = '/api/session-freeze/freeze'
  * anything is written — never a half-open gear-without-frozen. Never rejects.
  * @param sessionId - the Session to freeze (sent as `taskRef`, the route's key).
  * @param reason - the frozen reason the badge and composer will show.
- * @returns success, or the server's own error message.
+ * @returns success, the server's own error message, or the ceiling's timeout
+ *   label.
  */
 export async function freezeSession(sessionId: string, reason: string): Promise<WakeResult> {
   const controller = new AbortController()
-  const timer = setTimeout(() => { controller.abort() }, FSM_TIMEOUT_MS)
+  const timer = setTimeout(() => { controller.abort(timeoutReason()) }, FSM_TIMEOUT_MS)
   try {
     const response = await fetch(FREEZE_ROUTE, {
       method: 'POST',
