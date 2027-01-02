@@ -80,7 +80,8 @@
     "scripts/heavy-io-timeslice.ts",
     "scripts/heavy-io-tiers.ts",
     "scripts/heavy-io-gate.impl.ts",
-    "scripts/heavy-io-selfgate.ts"
+    "scripts/heavy-io-selfgate.ts",
+    "scripts/web-prebuild-check.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
