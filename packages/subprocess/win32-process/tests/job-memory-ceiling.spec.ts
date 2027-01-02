@@ -1,9 +1,15 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import koffi from 'koffi'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_JOB_MEMORY_LIMIT_MB,
   jobMemoryCeilingNotice,
   probeCurrentTokenJobSupport,
   queryPressedJobMemoryCeiling,
+  resolveJobMemoryCeilingMB,
+  setJobMemoryCeilingConfigRoot,
   spawnCurrentTokenJobProcess,
   Win32Error,
 } from '../src/index.ts'
@@ -85,9 +91,25 @@ function ceilingApi(
   return { api, setCalls, setInformationJobObject }
 }
 
+const tempDirs: string[] = []
+
+/** Feed the config read from an isolated temp dir（机器本机 job-ceiling*.json 不得翻转断言）. */
+function configDir(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-job-ceiling-spec-'))
+  tempDirs.push(dir)
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
+  return dir
+}
+
+beforeEach(() => {
+  setJobMemoryCeilingConfigRoot(configDir({}))
+})
+
 afterEach(() => {
   vi.restoreAllMocks()
   delete process.env.DSH_JOB_MEM_LIMIT_MB
+  setJobMemoryCeilingConfigRoot(undefined)
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
 describe('Job memory ceiling (层3 2G 物理顶)', () => {
@@ -190,5 +212,64 @@ describe('pressed-ceiling readout and ruling notice', () => {
     expect(notice).toContain('请用户裁定：降规模 / 提顶 / 冻结')
     expect(notice).toContain('不自动杀')
     expect(notice.endsWith('\n')).toBe(true)
+  })
+})
+
+describe('Job ceiling config file (F\' 配置插层, ceiling-knob-1230)', () => {
+  it('reads job-ceiling.local.json over job-ceiling.json (本机覆盖先于入仓模板)', () => {
+    const dir = configDir({
+      'job-ceiling.json': JSON.stringify({ jobMemoryCeilingMB: 2048 }),
+      'job-ceiling.local.json': JSON.stringify({ jobMemoryCeilingMB: 2560 }),
+    })
+    expect(resolveJobMemoryCeilingMB({}, dir)).toBe(2560)
+  })
+
+  it('falls back to job-ceiling.json when the local layer is absent', () => {
+    const dir = configDir({ 'job-ceiling.json': JSON.stringify({ jobMemoryCeilingMB: 3072 }) })
+    expect(resolveJobMemoryCeilingMB({}, dir)).toBe(3072)
+  })
+
+  it('falls back to the default 2048 MB when no config file exists (响亮 warn)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const dir = configDir({})
+    expect(resolveJobMemoryCeilingMB({}, dir)).toBe(DEFAULT_JOB_MEMORY_LIMIT_MB)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('using the default 2048 MB'))
+  })
+
+  it('lets a valid env override the config file (env > 配置)', () => {
+    const dir = configDir({ 'job-ceiling.local.json': JSON.stringify({ jobMemoryCeilingMB: 2560 }) })
+    expect(resolveJobMemoryCeilingMB({ DSH_JOB_MEM_LIMIT_MB: '512' }, dir)).toBe(512)
+  })
+
+  it('falls back to the configured value (not the hardcoded default) on an invalid env', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const dir = configDir({ 'job-ceiling.local.json': JSON.stringify({ jobMemoryCeilingMB: 2560 }) })
+    expect(resolveJobMemoryCeilingMB({ DSH_JOB_MEM_LIMIT_MB: 'not-a-number' }, dir)).toBe(2560)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('DSH_JOB_MEM_LIMIT_MB=not-a-number'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the configured 2560'))
+  })
+
+  it('warns loudly and falls back to the default on broken JSON (坏 JSON 不抛)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const dir = configDir({ 'job-ceiling.local.json': '{ not json' })
+    expect(resolveJobMemoryCeilingMB({}, dir)).toBe(DEFAULT_JOB_MEMORY_LIMIT_MB)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ignoring this Job memory ceiling config layer'))
+  })
+
+  it('warns loudly and falls back on a non-integer config value', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const dir = configDir({ 'job-ceiling.local.json': JSON.stringify({ jobMemoryCeilingMB: '2560' }) })
+    expect(resolveJobMemoryCeilingMB({}, dir)).toBe(DEFAULT_JOB_MEMORY_LIMIT_MB)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('jobMemoryCeilingMB=2560 is not a positive integer'))
+  })
+
+  it('spawn path applies the pinned config root to the real Job ceiling (穿 spawn 读径)', () => {
+    const dir = configDir({ 'job-ceiling.local.json': JSON.stringify({ jobMemoryCeilingMB: 2560 }) })
+    setJobMemoryCeilingConfigRoot(dir)
+    const { api, setCalls } = ceilingApi()
+    spawnCurrentTokenJobProcess(api, spawnOptions())
+    const ceiling = setCalls[1] as Buffer
+    expect(ceiling.readBigUInt64LE(PROCESS_MEMORY_OFFSET)).toBe(2560n * MB)
+    expect(ceiling.readBigUInt64LE(JOB_MEMORY_OFFSET)).toBe(2560n * MB)
   })
 })

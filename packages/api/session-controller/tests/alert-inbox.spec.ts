@@ -135,7 +135,7 @@ describe('foldAlertInbox (写侧聚类 + 三通道, 设计档 §七)', () => {
     base = foldAlertInbox(
       stateOf({
         'sess-1': { lastFailureAt: start + 7 * 60 * 60 * 1000, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 },
-        'sess-2': { lastFailureAt: start + 7 * 60 * 60 * 1000 + 60_000, lastFailureForm: 'spend-progress', stopped: null, lastSuccessAt: 0 },
+        'sess-2': { lastFailureAt: start + 7 * 60 * 60 * 1000 + 60_000, lastFailureForm: 'spend-progress', stopped: 'progress-retry-failed', lastSuccessAt: 0 },
       }),
       base,
       start + 7 * 60 * 60 * 1000 + 60_000,
@@ -146,6 +146,36 @@ describe('foldAlertInbox (写侧聚类 + 三通道, 设计档 §七)', () => {
     const family = base?.entries.find(entry => entry.cause === 'zero-token')
     expect(family?.attempts).toBe(2)
     expect(family?.lastAt).toBe(start + 7 * 60 * 60 * 1000)
+  })
+
+  it('入族口径修订（裁定 D + 甲案，#revive-fail-drift）: 非停摆 spend-progress 不入族, 停摆才入族恰计一次', () => {
+    const start = 1_700_000_000_000
+    // ① 进度死亡但会话未停摆 → 不产生信箱事件（复活已生效, 只走分诊补试）。
+    let base = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: start, lastFailureForm: 'spend-progress', stopped: null, lastSuccessAt: 0 } }),
+      undefined,
+      start,
+    )?.doc
+    expect(base?.entries).toHaveLength(0)
+    // ② 同会话再次进度死亡且已停摆（progress-retry-failed, §三「停在原地 + 清单」）
+    //    → 入族恰一次（水位推进只计停摆事件）。
+    base = foldAlertInbox(
+      stateOf({ 'sess-1': { lastFailureAt: start + 60_000, lastFailureForm: 'spend-progress', stopped: 'progress-retry-failed', lastSuccessAt: 0 } }),
+      base,
+      start + 60_000,
+    )?.doc
+    expect(base?.entries).toHaveLength(1)
+    expect(base?.entries[0]?.cause).toBe('spend-progress')
+    expect(base?.entries[0]?.attempts).toBe(1)
+    expect(base?.entries[0]?.tokens).toBe(0)
+    // ③ 其余形态不受修订影响: zero-token 非停摆照常入族（既有聚类口径）。
+    base = foldAlertInbox(
+      stateOf({ 'sess-2': { lastFailureAt: start + 120_000, lastFailureForm: 'zero-token', stopped: null, lastSuccessAt: 0 } }),
+      base,
+      start + 120_000,
+    )?.doc
+    expect(base?.entries).toHaveLength(2)
+    expect(base?.entries.map(entry => entry.cause).sort()).toEqual(['spend-progress', 'zero-token'])
   })
 
   it('改判 C: 会话复活完成 turn 不再自动归档——红由人工已读才消（条目体永在）', () => {
@@ -292,6 +322,9 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     expect(view?.heal).toBeNull()
     expect(view?.escalated).toBe(false)
     expect(view?.resolution).toBeNull()
+    // 投递戳 (readside-1231 缺口② 丙裁定): 发布面带上文档已持有的 deliveredAt —
+    // Recent 列表靠它过滤「未投递不进列表」; 读侧扩字段, 写者形状不动.
+    expect(view?.deliveredAt).toBe(start)
     // The six-field baseline stays intact (改判 A/B shapes ride along).
     expect(view?.id).toBeDefined()
     expect(view?.cause).toBe('zero-token')
@@ -299,6 +332,56 @@ describe('syncAlertInbox (读写 + change-only + 对账基准)', () => {
     expect(view?.unread).toBe(true)
     expect(view?.archived).toBe(false)
     expect(typeof view?.lastAt).toBe('number')
+  })
+
+  it('readside② 丙 读侧: 未投递族 report.entries 发布 deliveredAt=null (Recent 过滤依据, 分支A内部族)', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-'))
+    vi.stubEnv('DSH_HOME', home)
+    const start = 1_700_000_000_000
+    // 没有 stopped 的失败 = 只聚类不投递 (投递门槛设计, 分支 A) — 发布面必须
+    // 如实带 null, Recent 才滤得掉 (缺了字段 = 过滤静默放行 = 缺口②回潮).
+    writeFileSync(
+      join(home, 'session-revive-v2-state.json'),
+      JSON.stringify(stateOf({ 'sess-1': { lastFailureAt: start, lastFailureForm: 'zero-token', lastFailureTokens: 100, stopped: null, lastSuccessAt: 0 } })),
+      'utf8',
+    )
+    const report = syncAlertInbox(start)
+    expect(report?.entries).toHaveLength(1)
+    expect(report?.entries[0]?.deliveredAt).toBeNull()
+    expect(report?.entries[0]?.unread).toBe(false)
+    expect(report?.unread).toBe(0) // 未投递不亮红信封 (徽标计数同源照旧)
+  })
+
+  it('readside① Q7乙 写侧+读侧: 复活族 recentAts 登记+按 fold 时刻剪枝 → count24h = 窗口内次数; 源事实族 = attempts', () => {
+    home = mkdtempSync(join(tmpdir(), 'alert-inbox-q7b-'))
+    vi.stubEnv('DSH_HOME', home)
+    const start = 1_700_000_000_000
+    // 第一次失败: 族出生, 窗口索引 = [start] → count24h = 1, 与族累计同值.
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(start)), 'utf8')
+    const first = syncAlertInbox(start)?.entries[0]
+    expect(first?.count).toBe(1)
+    expect(first?.count24h).toBe(1)
+    // 25h 后第二次失败: attempts 累计 2; 第一次已出窗 (fold 按 now 剪枝) → count24h = 1 不是 2.
+    const later = start + 25 * 3_600_000
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(later)), 'utf8')
+    const second = syncAlertInbox(later)?.entries[0]
+    expect(second?.count).toBe(2)
+    expect(second?.count24h).toBe(1)
+    // 窗内再失败一次 → 窗口内恰 2 次 (族累计照旧涨到 3 —— 两个口径各走各的).
+    const third = later + 60 * 60 * 1000
+    writeFileSync(join(home, 'session-revive-v2-state.json'), JSON.stringify(stoppedState(third)), 'utf8')
+    const recent = syncAlertInbox(third)?.entries[0]
+    expect(recent?.count).toBe(3)
+    expect(recent?.count24h).toBe(2)
+    // 源事实族 (sessionIds 空): attempts 本就是窗口读数 (rle24 刷新) → count24h = attempts.
+    writeFileSync(join(home, 'restart-alert-source.json'), JSON.stringify({
+      at: third, schema: 'restart-alert-source/1',
+      facts: { 'restart-no-reason': { lastAt: third, count24h: 5, rle24: 3 } },
+    }), 'utf8')
+    const report = syncAlertInbox(third)
+    const source = report?.entries.find(entry => entry.cause === 'restart-no-reason')
+    expect(source?.count).toBe(3)
+    expect(source?.count24h).toBe(3)
   })
 })
 

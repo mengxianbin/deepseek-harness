@@ -152,6 +152,8 @@ const DEFAULT_BUILD_COMMAND = 'pnpm run build:artifacts:shard && pnpm run build:
  * 谓词认票得优先类（欠构建产物腿原意，D1=A）。两腿各注入一次 ⇒
  * `grep -c DSH_HEAVY_IO_STREAM scripts/auto-build-exec.ts` ≥ 2。
  * ⛔ 不往命令字面里加任何 build 字面：谓词不认字面，认票。
+ * 夜窗让位（nightqueue-lockchain-0101 件1）：两处注入改走 `nightAwareStreamTicket()` ——
+ * 夜窗 [05:00,07:00) 给**空票**（= 无票，公平轮转）、白日给本常量；词面仍在 ⇒ 上句 ≥2 照旧。
  */
 const AUTO_BUILD_STREAM_TICKET = 'auto-build-exec'
 
@@ -179,7 +181,7 @@ const AUTO_BUILD_STREAM_TICKET = 'auto-build-exec'
  * that package.json is the source of truth for the split; this constant only
  * inlines it because the gate never sees through a pnpm key to its body.
  */
-const DEFAULT_LINKED_COMMAND = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
+const DEFAULT_LINKED_COMMAND = 'pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
 
 /** Failure cooldown mirrored from the watchdog judgment (10 min after a fail). */
 const FAILURE_COOLDOWN_MS = 10 * 60_000
@@ -850,7 +852,7 @@ async function runOwnBuild(reason: string, o: NormalizedExec): Promise<number> {
     windowsHide: true,
     // 身份票注入（自建腿，heavyio-priority-ticket-1223）：闸据此把本腿登记为
     // 带票 entry → P4 选举谓词认票得优先类（跳过公平轮转的排队顺位）。
-    env: { ...process.env, DSH_HEAVY_IO_STREAM: AUTO_BUILD_STREAM_TICKET },
+    env: { ...process.env, DSH_HEAVY_IO_STREAM: nightAwareStreamTicket() },
     cwd: o.repositoryRoot,
   }
   o.journal(`dispatch reason=${reason} cmd=${command}`)
@@ -928,6 +930,19 @@ function linkedCommandLine(o: NormalizedExec): string {
   const tsxCli = join(o.repositoryRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs')
   const gate = join(o.repositoryRoot, 'scripts', 'heavy-io-gate.ts')
   return `node "${tsxCli}" "${gate}" "${o.linkedCommand}"`
+}
+
+/** 身份票取值（件1 · 夜窗让位，nightqueue-lockchain-0101）：夜窗 [05:00,07:00) 内注入
+ * **空票**（空 = 无票，与闸侧「绝不产生空票」同口径）→ 夜窗全员走公平轮转，auto-build 的
+ * 欠建腿不再无限插队夜建 leg1 与夜队列消费方（2027-01-01 夜窗实测 `jump` 77 次、`bypassed`
+ * 最多 8，consume 首条 exec 拖到 start 后 56.5 min）。白日照旧带票 = 欠建腿优先语义零改；
+ * 时钟走闸自身的 fixture 缝（与 `deferRetryReady` 同源），窗值与判据面零改。
+ * ⛔ 只改「注入什么」，不碰选举谓词 `isPriorityTicketedEntry`（认票不认字面，不打补丁）。
+ * @param env - Environment supplying the clock seam (`DSH_FULLSCAN_NOW_MS`).
+ * @returns 票值：夜窗内 `''`（= 无票），其余时间 `AUTO_BUILD_STREAM_TICKET`。
+ */
+export function nightAwareStreamTicket(env: NodeJS.ProcessEnv = process.env): string {
+  return inNightlyWindow(fullScanNowMs(env)) ? '' : AUTO_BUILD_STREAM_TICKET
 }
 
 /** Does the nightly queue ledger still hold an entry for THIS command in THIS
@@ -1122,7 +1137,7 @@ async function runLinkedLeg(o: NormalizedExec): Promise<number> {
     // 不改 linked 腿的命令形态 / defer-skip / 灯文案 —— 那些归 1224）。
     const result = await o.runCaptured(linkedCommandLine(o), {
       cwd: repo,
-      env: { ...process.env, DSH_HEAVY_IO_STREAM: AUTO_BUILD_STREAM_TICKET },
+      env: { ...process.env, DSH_HEAVY_IO_STREAM: nightAwareStreamTicket() },
     })
     if (result.code !== 0) {
       // Gate defer (linked-defer-fail-1219): the heavy-io gate QUEUED this build

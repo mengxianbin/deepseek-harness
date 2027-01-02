@@ -1190,10 +1190,24 @@ export interface AlertInboxEntryView {
   readonly lastAt: number
   /** Class count (count24h / rle24 for source facts, attempts otherwise). */
   readonly count: number
+  /**
+   * 窗口计数 (缺口① Q7乙, alert-inbox-readside-1231, 2026-12-31 裁定): 「最近24h」
+   * tab 行内显示的口径 —— 复活失败族 = 窗口内发生次数（fold `recentAts` 剪枝计数），
+   * 源事实/修复类族 = `attempts` 本就是窗口读数。未读 tab 无窗口语义，仍显 `count`
+   * （族累计）——渲染用例钉「显示值 = 所标窗口口径」。
+   */
+  readonly count24h: number
   /** Unread = in the left column (未读). */
   readonly unread: boolean
   /** Archived = human 已读 (right column within 24h; never a physical delete). */
   readonly archived: boolean
+  /**
+   * 投递时刻 (alert-inbox-readside-1231 缺口② 丙裁定, 2026-12-31): null = 从未
+   * 投递红信封 — Recent 列表以它过滤「未投递不进列表」。Read side only: the
+   * writer document already holds this field, reportOf just publishes it
+   * (改判 G 发布面扩展同先例); 红绿谓词 `unread && !archived` 不动.
+   */
+  readonly deliveredAt: number | null
 
   // ── 改判 G (2026-11-30, detail view): everything the row's accordion needs.
   // Read side only — the writer document (foldAlertInbox / alert-inbox.json)

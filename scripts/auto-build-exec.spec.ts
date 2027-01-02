@@ -41,6 +41,7 @@ import { defaultAutoBuildJournalLine } from '../packages/client/ui-settings-gene
 import {
   acquireSingleInstance,
   instanceNameFor,
+  nightAwareStreamTicket,
   runAutoBuildExec,
   STDERR_CAPTURE_FILE,
   STDOUT_CAPTURE_FILE,
@@ -884,7 +885,7 @@ describe('auto-build exec: linked leg account (① linked 腿随迁)', () => {
     expect(captured[0]?.command).toContain('heavy-io-gate.ts')
     // 甲案 default (autobuild-linked-leg-daily-1224): the dsh-web stage split —
     // the whole-run `pnpm build` key was S3-deferred on every daytime attempt.
-    expect(captured[0]?.command).toContain('"pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate"')
+    expect(captured[0]?.command).toContain('"pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate"')
     expect(captured[0]?.cwd).toBe(tree)
     // In-flight pre-claim visible DURING the run: the intermediate `building`
     // state, no failure booked yet (fire-preclaim-1207 — the watchdog hook
@@ -1259,7 +1260,7 @@ describe('auto-build exec: linked alignment gate (linked-build-retry-align-1201)
 describe('auto-build exec: defer-retry unlock (autobuild-linked-leg-daily-1224 乙案)', () => {
   /** The command the current default dispatches — kept verbatim beside the
    * default-command assertion above (one string, two faces). */
-  const LINKED_DEFAULT = 'pnpm -r --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
+  const LINKED_DEFAULT = 'pnpm -r --workspace-concurrency=2 --filter=!@linxin666/dsh-web-all build && pnpm run build:stage-aggregate'
   const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString()
 
   /** The production defer signature: linked-defer-fail-1219 keeps `outcome=null`
@@ -1371,5 +1372,24 @@ describe('auto-build exec: defer-retry unlock (autobuild-linked-leg-daily-1224 �
     await expect(h.run()).resolves.toBe(0)
     expect(h.lines.some(line => line.includes('linked-skip deferred-pending'))).toBe(true)
     expect(h.lines.some(line => line.includes('linked-build repo='))).toBe(false)
+  })
+})
+
+describe('auto-build exec: 夜窗身份票让位（件1 · nightqueue-lockchain-0101）', () => {
+  const night = String(new Date(2026, 11, 15, 5, 30).getTime()) // 本地 05:30 ∈ 夜窗
+  const dawnEdge = String(new Date(2026, 11, 15, 4, 59).getTime()) // 本地 04:59 窗外
+  const day = String(new Date(2026, 11, 15, 12, 0).getTime()) // 本地 12:00 窗外
+
+  it('夜窗内注入空票（空 = 无票 → 公平轮转），白日照旧带票（欠建腿优先零改）', () => {
+    expect(nightAwareStreamTicket({ DSH_FULLSCAN_NOW_MS: night })).toBe('')
+    expect(nightAwareStreamTicket({ DSH_FULLSCAN_NOW_MS: day })).toBe('auto-build-exec')
+    expect(nightAwareStreamTicket({ DSH_FULLSCAN_NOW_MS: dawnEdge })).toBe('auto-build-exec')
+  })
+
+  it('只改「注入什么」：票值常量本身不动，选举谓词不参与本函数', () => {
+    // 白日返回的必须仍是 heavyio-priority-ticket-1223 的原票值（认票不认字面那张票）。
+    expect(nightAwareStreamTicket({ DSH_FULLSCAN_NOW_MS: day })).toBe('auto-build-exec')
+    // 夜窗空串在闸侧 = 未设（resolveTicket 返回 undefined / resolveStreamId 跳过）→ 无票。
+    expect(nightAwareStreamTicket({ DSH_FULLSCAN_NOW_MS: night })).toBe('')
   })
 })

@@ -75,6 +75,22 @@ export class PluginInventoryGateway extends TypertRemoteService {
 
 export default PluginInventoryGateway
 
+/**
+ * Yield one event-loop turn — the read-path slice (降载, session-list-host-slow-0102).
+ *
+ * Each row's `metaOf` runs sync FS + module resolution (readFileSync / readdirSync /
+ * resolveSync over the pnpm forest), and one unbroken pass over every entry blocks the
+ * loop for seconds — the measured duty-cycle dominant of the slow `session/list` windows
+ * (归因读数 = m-note `content/tech/ai/dsh/session-list-host-slow-0102.md`). Yielding per
+ * row keeps every slice to one row's cost, so interleaved readers (session/list, seal-check
+ * lamps) answer within their own turn instead of queueing behind the whole pass. Read-only
+ * and order-preserving; a change landing mid-pass re-arms the client's own refresh
+ * (`plugin-manager/changed`), so freshness semantics stay as documented above.
+ */
+function yieldLoop(): Promise<void> {
+  return new Promise((resolve) => { setImmediate(resolve) })
+}
+
 /** Read current Loader entries and optional preset compositions.
  * @param ctx Context with the Loader service.
  * @returns Current inventory with optional display metadata and no separate runtime cache.
@@ -100,12 +116,14 @@ export async function readPluginInventory(ctx: Context): Promise<PluginInventory
       ...diagnostic === undefined ? {} : { diagnostic },
       ...meta === undefined ? {} : { meta },
     })
+    await yieldLoop()
   }
   const presets = ctx.get('agentPresets')
   const management = ctx.get('pluginManager') === undefined ? {} : { managementAvailable: true }
   if (presets === undefined) return { entries, ...management }
-  const agentPresets: AgentPresetPluginGroup[] = (await presets.compositionInventory()).map(
-    composition => ({
+  const agentPresets: AgentPresetPluginGroup[] = []
+  for (const composition of await presets.compositionInventory()) {
+    agentPresets.push({
       ...composition,
       rows: composition.rows.map(({ fiberState, ...row }) => {
         const meta = ctx.baseUrl === undefined ? undefined : packages?.metaOf(row.moduleName, ctx.baseUrl)
@@ -115,7 +133,8 @@ export async function readPluginInventory(ctx: Context): Promise<PluginInventory
           ...meta === undefined ? {} : { meta },
         }
       }),
-    }),
-  )
+    })
+    await yieldLoop()
+  }
   return { entries, agentPresets, ...management }
 }

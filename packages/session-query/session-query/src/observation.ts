@@ -145,6 +145,9 @@ export class SessionObservationReader {
         const built = await this.coldEntryShared(persistence, sessionId, snapshot, signal)
         if (built === undefined) continue
         if ('live' in built) return this.live(built.live, projectionMode)
+        // 刀A2：joiner 的 stat 若晚于 builder 的 stat（其间有追加），共享体
+        // 的 cut 落不到本读的 revision —— 重走一圈取新 cut，保住 revision 钉准。
+        if (built.revision !== snapshot.revision) continue
         entry = built
       }
 
@@ -163,18 +166,21 @@ export class SessionObservationReader {
   }
 
   /**
-   * Build one cold entry, joining an identical in-flight build when the hot
-   * claim path (no signal) arrives while another decode of the same session
-   * is still running (revive-bigtx-resume-lag-1229 刀A single-flight).
+   * Build one cold entry, joining an identical in-flight build for the same
+   * session (revive-bigtx-resume-lag-1229 刀A single-flight + 刀A2).
    *
-   * Sharing is limited to signal-less reads so a shared load never inherits
-   * one caller's cancellation; a signal-carrying read keeps the exact
-   * single-caller semantics. The builder stores the entry before resolving,
-   * so every joiner observes the same revision-keyed cut.
+   * Every read shares, signal-carrying ones included: the shared build runs
+   * signal-free so one caller's cancellation can never kill another caller's
+   * load (刀A2 — the history path always carries a signal, so the former
+   * signal-less-only rule left every UI read decoding on its own), and each
+   * signal-carrying caller races its own signal below: an abort stops that
+   * caller's wait while the build keeps warming the cache. The builder stores
+   * the entry before resolving, so every joiner observes the same
+   * revision-keyed cut; `read` re-checks that cut against its own stat.
    * @param persistence - the mounted persistence service.
    * @param sessionId - the stored session to build for.
    * @param snapshot - the stat snapshot this read judged current.
-   * @param signal - optional cancellation for a non-shared build.
+   * @param signal - optional cancellation for this caller's wait only.
    * @returns the built entry, a live owner to observe instead, or a retry signal.
    */
   private async coldEntryShared(
@@ -183,20 +189,17 @@ export class SessionObservationReader {
     snapshot: SessionPersistenceSnapshot,
     signal: AbortSignal | undefined,
   ): Promise<ColdEntryResult> {
-    const shareable = signal === undefined
-    let pending: Promise<ColdEntryResult> | undefined
-    if (shareable) pending = this.inflight.get(sessionId)
+    let pending = this.inflight.get(sessionId)
     if (pending === undefined) {
-      pending = this.buildColdEntry(persistence, sessionId, snapshot, signal)
-      if (shareable) {
-        this.inflight.set(sessionId, pending)
-        const clear = (): void => {
-          if (this.inflight.get(sessionId) === pending) this.inflight.delete(sessionId)
-        }
-        void pending.then(clear, clear)
+      pending = this.buildColdEntry(persistence, sessionId, snapshot, undefined)
+      this.inflight.set(sessionId, pending)
+      const clear = (): void => {
+        if (this.inflight.get(sessionId) === pending) this.inflight.delete(sessionId)
       }
+      void pending.then(clear, clear)
     }
-    return pending
+    if (signal === undefined) return pending
+    return await raceObservationAbort(pending, signal)
   }
 
   /**
@@ -429,6 +432,42 @@ function throwIfObservationAborted(signal: AbortSignal | undefined): void {
     'SESSION_QUERY_ABORTED',
     { cause: signal.reason },
   )
+}
+
+/**
+ * Settle a shared build unless the caller's signal aborts first (刀A2).
+ * An abort rejects only this caller's wait with the canonical observation
+ * abort error; the shared build itself never observes the signal and keeps
+ * warming the cache for the remaining joiners.
+ * @param pending - the shared in-flight build.
+ * @param signal - this caller's cancellation.
+ * @returns the build outcome, or the caller's abort rejection.
+ */
+function raceObservationAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const fail = (): void => {
+      try {
+        throwIfObservationAborted(signal)
+      } catch (error: unknown) {
+        reject(error)
+      }
+    }
+    if (signal.aborted) {
+      fail()
+      return
+    }
+    signal.addEventListener('abort', fail, { once: true })
+    void pending.then(
+      (value) => {
+        signal.removeEventListener('abort', fail)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', fail)
+        reject(error)
+      },
+    )
+  })
 }
 
 function mapPersistenceFailure(sessionId: SessionId, error: unknown): SessionQueryError {

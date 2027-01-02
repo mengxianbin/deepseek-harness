@@ -81,7 +81,8 @@
     "scripts/heavy-io-tiers.ts",
     "scripts/heavy-io-gate.impl.ts",
     "scripts/heavy-io-selfgate.ts",
-    "scripts/web-prebuild-check.ts"
+    "scripts/web-prebuild-check.ts",
+    "scripts/web-prebuild-check.spec.ts"
   ],
   "exclude": [
     "apps/desktop/tests/keyboard.spec.ts",
