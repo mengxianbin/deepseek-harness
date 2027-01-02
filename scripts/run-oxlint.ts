@@ -305,8 +305,36 @@ async function openLintBypass(command: string, env: NodeJS.ProcessEnv): Promise<
   return status
 }
 
+/**
+ * Expand `--files-from <path>` into the file arguments it lists (one per line,
+ * `#` comments and blank lines ignored). The lint chunk tables
+ * (lint-premise-drift C+B, test-lint-granularity-1214) stay data files instead
+ * of multi-kilobyte argv walls, and spawn's argument array carries paths with
+ * spaces without any shell quoting.
+ * @param argv - Arguments as passed on the command line.
+ * @returns the arguments with every `--files-from <path>` pair replaced by the listed targets.
+ */
+async function expandFilesFrom(argv: readonly string[]): Promise<string[]> {
+  const out: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg !== '--files-from') {
+      out.push(arg)
+      continue
+    }
+    const path = argv[++i]
+    if (path === undefined) throw new Error('run-oxlint: --files-from needs a path argument.')
+    const text = await readFile(path, 'utf8')
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed !== '' && !trimmed.startsWith('#')) out.push(trimmed)
+    }
+  }
+  return out
+}
+
 async function main(): Promise<void> {
-  const invocation = resolveOxlintInvocation(process.argv.slice(2), process.env)
+  const invocation = resolveOxlintInvocation(await expandFilesFrom(process.argv.slice(2)), process.env)
   // 纯排队 sink（2026-11-12 定稿）：oxlint+tsgolint 在最内层入口进机器级锁——
   // `lint:contracts-ready` 直调、裸 `run-oxlint.ts .`、外层包装三种形态一并
   // 拦截（会话裸调是 2026-11-12 五代 respawn 的根因）。pre-commit staged 检查
